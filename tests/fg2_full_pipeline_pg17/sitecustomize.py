@@ -87,6 +87,7 @@ def _record_api_response(method: str, url: str, status: int) -> None:
         return
     event = {
         "boundary": "postgrest_api",
+        "run_id": os.environ.get("GITHUB_RUN_ID", "unknown"),
         "method": method.upper(),
         "resource": parsed.path.removeprefix("/rest/v1/")[:100],
         "status": int(status),
@@ -202,13 +203,28 @@ async def _synthetic_budget_requester(_session, url, prepared, _impersonate, _ti
     return response
 
 
-from scripts.core import fg2_bounded_run as _bounded
-from scripts.shared import db_client as _db_client
-from scripts.shared import utils as _script_utils
-import shared.db_client as _legacy_import_path_db_client
-import shared.utils as _legacy_utils
-from scripts.shared import site_diagnostics as _diagnostics
-from curl_cffi import CurlOpt
+if os.environ.get("FG2_FIXTURE_CAPTURE_STARTUP_DIAGNOSTICS") == "1":
+    # The CLI regression validates stdout as a strict JSON protocol. The
+    # fixture's startup imports can print DB_CLIENT diagnostics before the CLI
+    # main() redirect is active, so preserve those diagnostics on stderr too.
+    from contextlib import redirect_stdout
+
+    with redirect_stdout(sys.stderr):
+        from scripts.core import fg2_bounded_run as _bounded
+        from scripts.shared import db_client as _db_client
+        from scripts.shared import utils as _script_utils
+        import shared.db_client as _legacy_import_path_db_client
+        import shared.utils as _legacy_utils
+        from scripts.shared import site_diagnostics as _diagnostics
+        from curl_cffi import CurlOpt
+else:
+    from scripts.core import fg2_bounded_run as _bounded
+    from scripts.shared import db_client as _db_client
+    from scripts.shared import utils as _script_utils
+    import shared.db_client as _legacy_import_path_db_client
+    import shared.utils as _legacy_utils
+    from scripts.shared import site_diagnostics as _diagnostics
+    from curl_cffi import CurlOpt
 
 if os.environ.get("FG2_FIXTURE_RECOVERY_SOURCE") == "1":
     # Keep the worker's normal pinned-provenance validation active, but bind

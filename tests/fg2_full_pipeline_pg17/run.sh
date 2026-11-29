@@ -683,6 +683,7 @@ printf 'phase=postgrest_readiness|result=PASS|network=internal_no_egress\n'
 
 # Exercise actual onboarding classifier for all supported source types with
 # synthetic HTTP fixtures before the database-backed workflow stages.
+if [[ "${FG2_CLI_SUBPROCESS_ONLY:-0}" != "1" ]]; then
 diagnostic_log="$out/diagnostic_modes.log"
 if ! docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=8999999 \
     "$APP_IMAGE" /opt/venv/bin/python -c 'import json; from scripts.shared.site_diagnostics import diagnose_site; expected={"ssr.fg2.example":("verified","traditional_ssr","sitemap_bfs"),"spa.fg2.example":("verified","spa_js_heavy","catalog_link_extraction"),"ecommerce.fg2.example":("verified","ecommerce","paginated_catalog"),"ambiguous.fg2.example":("review_required","traditional_ssr","hardcoded_urls")}; results=[];
@@ -1415,6 +1416,344 @@ cat "$out/utec_reviewed_exact_cleansing_zero_postflight.log"
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
   -f /fixture/assert_fill_only_recovery.sql >"$out/fg2_fill_only_recovery.log"
 cat "$out/fg2_fill_only_recovery.log"
+fi
 
-printf 'phase=fg2_full_pipeline_pg17|result=PASS|initial_courses=6|post272_recovery_stations=Enrichment+Sync|post272_refresh_synced=5|out_of_scope_excluded=1|discovery_only_unchanged=2|utec_reviewed_exact=Harvest+Cleansing+Enrichment+Sync+Admin|public_effective=0|provider_boundary=synthetic_loopback_openai|harvest_cleansing_replayed=false\n'
+# Exercise the exact workflow CLI as fresh module subprocesses. The child env
+# clears inherited PYTHONPATH and sets only controlled fixture/bootstrap paths
+# for the synthetic PostgREST/provider boundary. Commands still run via `-m`
+# from the repository root, matching the workflow's module invocation.
+cli_course_id='76000000-0000-0000-0000-000000000001'
+cli_staging_id='76000000-0000-0000-0000-000000000002'
+cli_cleansed_id='76000000-0000-0000-0000-000000000003'
+cli_enriched_id='76000000-0000-0000-0000-000000000004'
+cli_url='https://analytics.fg2.example/programa/cli-mode'
+docker exec -i "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 <<SQL >/dev/null
+INSERT INTO public.staging_raw (
+  id,institution_id,url,canonical_url,effective_url,raw_name,raw_description,
+  raw_html,status,content_hash,metadata
+) VALUES (
+  '$cli_staging_id','20000000-0000-0000-0000-000000000001','$cli_url','$cli_url','$cli_url',
+  'Synthetic CLI mode course','Synthetic CLI source description',
+  '<html><body>synthetic CLI mode source</body></html>','processed',
+  encode(sha256(convert_to('<html><body>synthetic CLI mode source</body></html>','UTF8')),'hex'),
+  '{"fixture_case":"fg2_fill_only_cli_subprocess"}'::jsonb
+);
+INSERT INTO public.cleansed_programs (
+  id,staging_id,institution_id,url,canonical_url,effective_url,
+  clean_name,clean_description,modality,status,metadata
+) VALUES (
+  '$cli_cleansed_id','$cli_staging_id','20000000-0000-0000-0000-000000000001',
+  '$cli_url','$cli_url','$cli_url','Synthetic CLI mode course',
+  'Synthetic CLI source description',NULL,'enriched',
+  '{"fixture_case":"fg2_fill_only_cli_subprocess"}'::jsonb
+);
+INSERT INTO public.enriched_programs (
+  id,cleansed_id,institution_id,url,official_name,duration_text,
+  curriculum_summary,modality,status,metadata,provider_used,is_mock_data
+) VALUES (
+  '$cli_enriched_id','$cli_cleansed_id','20000000-0000-0000-0000-000000000001',
+  '$cli_url','Synthetic CLI mode course',NULL,NULL,NULL,'synced',
+  '{"field_provenance":{}}'::jsonb,'OpenAI',false
+);
+INSERT INTO public.courses (
+  id,institution_id,name,slug,url,mode,duration,is_active,is_verified,
+  last_404_at,provider_used,is_mock_data
+) VALUES (
+  '$cli_course_id','20000000-0000-0000-0000-000000000001',
+  'Synthetic CLI mode course','synthetic-cli-mode-course','$cli_url',
+  NULL,NULL,true,true,NULL,'OpenAI',false
+);
+INSERT INTO public.course_editorial_state (
+  course_id,editorial_status,quality_status,manual_overrides,missing_fields,
+  field_sources,field_timestamps,version
+) VALUES (
+  '$cli_course_id','pending_review','pending','{}'::jsonb,
+  ARRAY['category','mode','duration'],'{}'::jsonb,'{}'::jsonb,1
+);
+SQL
+cli_seed_count="$(docker exec "$pg" psql -X -U postgres -d "$DATABASE" -Atqc \
+  "SELECT count(*) FROM public.staging_raw WHERE id='$cli_staging_id'::uuid AND status='processed'")"
+[[ "$cli_seed_count" == "1" ]] || fail fg2_fill_only_cli_seed PG17_ROW_NOT_COMMITTED
+printf 'phase=fg2_fill_only_cli_seed|result=PASS|pg_rows=1|status=processed\n'
+
+cli_docker_args=()
+for ((index = 0; index < ${#common_docker_args[@]}; index++)); do
+  argument="${common_docker_args[$index]}"
+  if [[ "$argument" == '--env' ]]; then
+    ((index += 1))
+    value="${common_docker_args[$index]}"
+    case "$value" in
+      PYTHONPATH=*) value='PYTHONPATH=/workspace/tests/fg2_full_pipeline_pg17:/workspace/scripts:/workspace' ;;
+      FG2_FIXTURE_PROVIDER_ADAPTER=1) value='FG2_FIXTURE_PROVIDER_HTTP=1' ;;
+      GITHUB_EVENT_NAME=schedule) value='GITHUB_EVENT_NAME=workflow_dispatch' ;;
+      AUTOMATION_ENABLED=true) value='AUTOMATION_ENABLED=false' ;;
+    esac
+    cli_docker_args+=(--env "$value")
+  else
+    cli_docker_args+=("$argument")
+  fi
+done
+cli_docker_args+=(--mount "type=bind,src=$run_dir,dst=/workspace/.context/operaciones/fg2_fill_only/manifests")
+cli_docker_args+=(--env FG2_FIXTURE_CAPTURE_STARTUP_DIAGNOSTICS=1)
+cli_stdout="$run_dir/fg2_fill_only_cli_subprocess.stdout"
+cli_stderr="$run_dir/fg2_fill_only_cli_subprocess.stderr"
+if ! docker run --interactive "${cli_docker_args[@]}" \
+    --env GITHUB_RUN_ID=9000008 --env OPENAI_API_KEY=synthetic-offline-provider-key \
+    --env CF_API_TOKEN=unused --env CF_ACCOUNT_ID=synthetic-unused-account \
+    --env FG2_FIXTURE_PROVIDER_HTTP=1 --env FG2_FIXTURE_PROVIDER_ADAPTER=0 \
+    --env FG2_FIXTURE_CAPTURE_STARTUP_DIAGNOSTICS=1 \
+    --env FG2_FIXTURE_RESPONSE_FILE=/workspace/tests/fg2_full_pipeline_pg17/responses_initial.json \
+    "$APP_IMAGE" /opt/venv/bin/python - >"$cli_stdout" 2>"$cli_stderr" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path.cwd()
+if root != Path('/workspace'):
+    raise SystemExit(f"cli_fixture_root_mismatch:{root}")
+source_sha = os.environ['GITHUB_SHA']
+manifest_path = '.context/operaciones/fg2_fill_only/manifests/FG2-FILL-CLI-PG17-SUBPROCESS.json'
+request_path = Path('/run/fg2-fill-only-cli-request-set.json')
+request_path.write_text(json.dumps({
+    'requests': [{
+        'request_id': 'FG2-CLI-PG17-SUBPROCESS-000001',
+        'course_id': '76000000-0000-0000-0000-000000000001',
+        'staging_id': '76000000-0000-0000-0000-000000000002',
+        'cleansed_id': '76000000-0000-0000-0000-000000000003',
+        'enriched_id': '76000000-0000-0000-0000-000000000004',
+        'allowed_fields': ['mode'],
+    }],
+    'limits': {
+        'max_entries': 1,
+        'max_enrichment_requests': 1,
+        'max_provider_attempts': 1,
+        'max_http_requests': 0,
+    },
+}, separators=(',', ':')), encoding='utf-8')
+
+child_env = os.environ.copy()
+child_env.pop('PYTHONPATH', None)
+# These explicit paths load the fixture boundary and imports; none is inherited
+# from the caller. The subprocess cwd remains the repository root.
+child_env['PYTHONPATH'] = '/workspace/tests/fg2_full_pipeline_pg17:/workspace/scripts:/workspace'
+if child_env['PYTHONPATH'].split(os.pathsep) != [
+    '/workspace/tests/fg2_full_pipeline_pg17', '/workspace/scripts', '/workspace',
+]:
+    raise SystemExit('cli_fixture_pythonpath_is_not_isolated')
+child_env['FG2_FIXTURE_PROVIDER_HTTP'] = '1'
+child_env['FG2_FIXTURE_PROVIDER_ADAPTER'] = '0'
+child_env['FG2_FIXTURE_CAPTURE_STARTUP_DIAGNOSTICS'] = '1'
+child_env['GITHUB_RUN_ID'] = '9000008'
+python = '/opt/venv/bin/python'
+module = 'scripts.core.fg2_fill_only_recovery'
+base = [python, '-m', module, '--manifest', manifest_path]
+events_path = Path('/run/fg2-http-events.jsonl')
+
+from scripts.shared.db_client import get_db_client
+staging_probe = get_db_client().select_pipeline_raise(
+    'staging_raw',
+    filters='id=eq.76000000-0000-0000-0000-000000000002',
+    columns='id,institution_id,url,status,raw_name,raw_html,content_hash',
+    limit=2,
+)
+if not isinstance(staging_probe, list) or len(staging_probe) != 1:
+    raise SystemExit(f'CLI fixture staging seed is not visible through PostgREST: rows={staging_probe!r}')
+print('phase=fg2_fill_only_cli_seed_readback|result=PASS|rows=1|source=postgrest')
+
+def events():
+    rows = []
+    if events_path.exists():
+        for line in events_path.read_text(encoding='utf-8').splitlines():
+            if line.strip():
+                row = json.loads(line)
+                if row.get('run_id') == '9000008':
+                    rows.append(row)
+    return rows
+
+def run_cli(label, args, env, expected_code):
+    result = subprocess.run(
+        args, cwd=root, env=env, text=True, encoding='utf-8',
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+    )
+    # Keep diagnostics byte-for-byte visible on the harness stderr. Nothing is
+    # filtered or rewritten, and the CLI stdout is validated independently.
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+        sys.stderr.flush()
+    if result.returncode != expected_code:
+        sys.stderr.write(f'CLI {label} exit={result.returncode}, expected={expected_code}\n')
+        sys.stderr.write(f'CLI {label} stdout:\n{result.stdout}\n')
+        raise SystemExit(2)
+    return result
+
+def parse_json_stdout(label, result):
+    if not result.stdout.endswith('\n') or result.stdout.count('\n') != 1:
+        sys.stderr.write(f'CLI {label} stdout is not exactly one JSON line:\n{result.stdout}\n')
+        raise SystemExit(2)
+    try:
+        value = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f'CLI {label} stdout is not parseable JSON: {exc}\n{result.stdout}\n')
+        raise SystemExit(2)
+    if not isinstance(value, dict):
+        raise SystemExit(f'CLI {label} JSON root is not an object')
+    return value
+
+builder = run_cli('builder', [
+    python, '-m', module, '--build-from-requests', str(request_path),
+    '--candidate-sha', source_sha, '--manifest-id', 'FG2-FILL-CLI-PG17-SUBPROCESS',
+    '--manifest-output', manifest_path,
+], child_env, 0)
+builder_json = parse_json_stdout('builder', builder)
+manifest_file = root / manifest_path
+manifest_raw = manifest_file.read_bytes()
+digest = hashlib.sha256(manifest_raw).hexdigest()
+if builder_json.get('manifest_sha256') != digest or builder_json.get('entry_count') != 1:
+    raise SystemExit('CLI builder JSON digest/count differs from actual manifest bytes')
+print(f"phase=fg2_fill_only_cli_builder|result=PASS|entries=1|manifest_sha256={digest}")
+
+workflow_args = base + ['--manifest-sha256', digest, '--candidate-sha', source_sha]
+workflow_env = child_env.copy()
+workflow_env.update({
+    'MANIFEST_PATH': manifest_path,
+    'MANIFEST_SHA256': digest,
+    'PAYLOAD_SHA': source_sha,
+    'SUPABASE_URL': 'http://postgrest:3000',
+    'NEXT_PUBLIC_SUPABASE_URL': 'http://postgrest:3000',
+    'NEXT_SUPABASE_PUBLISHABLE_KEY': os.environ['FG2_FIXTURE_PUBLISHABLE_API_KEY'],
+    'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY': os.environ['FG2_FIXTURE_PUBLISHABLE_API_KEY'],
+    'NEXT_SUPABASE_SECRET_KEY': os.environ['FG2_FIXTURE_SECRET_API_KEY'],
+    'OPENAI_API_KEY': 'synthetic-offline-provider-key',
+    'CF_API_TOKEN': 'unused',
+    'CF_ACCOUNT_ID': 'synthetic-unused-account',
+    'GITHUB_EVENT_NAME': 'workflow_dispatch',
+    'GITHUB_REF': 'refs/heads/main',
+    'GITHUB_SHA': source_sha,
+    'FG2_FILL_ONLY_EXECUTION_SHA': source_sha,
+    'FG2_FILL_ONLY_APPLY_AUTHORIZED': 'true',
+    'FG2_FILL_ONLY_AUTHORIZATION_ID': 'FG2-FILL-DML-PG17-CLI-000001',
+    'FG2_FILL_ONLY_AUTHORIZED_MANIFEST_SHA256': digest,
+    'FG2_FILL_ONLY_AUTHORIZED_PAYLOAD_SHA': source_sha,
+    'AUTOMATION_ENABLED': 'false',
+    'PRODUCTION_WRITERS_PAUSED': 'false',
+})
+
+before_negative = events()
+bad_digest_args = base + [
+    '--manifest-sha256', '0' * 64, '--candidate-sha', source_sha, '--preflight',
+]
+bad_digest = run_cli('negative_digest', bad_digest_args, child_env, 1)
+if bad_digest.stdout or 'fill-only manifest digest mismatch' not in bad_digest.stderr:
+    raise SystemExit('CLI bad-digest negative did not fail closed on stderr with empty stdout')
+if events() != before_negative:
+    raise SystemExit('CLI bad-digest negative caused a database/provider event')
+print('phase=fg2_fill_only_cli_negative_digest|result=PASS|exit=1|stdout=empty|effects=0')
+
+before_negative = events()
+unauthorized_env = workflow_env.copy()
+unauthorized_env['FG2_FILL_ONLY_APPLY_AUTHORIZED'] = 'false'
+unauthorized = run_cli('negative_apply_gate', workflow_args + ['--apply'], unauthorized_env, 1)
+if unauthorized.stdout or 'fill-only apply authorization gate is false' not in unauthorized.stderr:
+    raise SystemExit('CLI unauthorized Apply did not fail closed on stderr with empty stdout')
+if events() != before_negative:
+    raise SystemExit('CLI unauthorized Apply caused a database/provider event')
+print('phase=fg2_fill_only_cli_negative_apply|result=PASS|exit=1|stdout=empty|effects=0')
+
+preflight = run_cli('preflight', workflow_args + ['--preflight'], workflow_env, 0)
+preflight_json = parse_json_stdout('preflight', preflight)
+if not preflight_json.get('read_only') or preflight_json.get('enrichment_requests_required') != 1:
+    raise SystemExit('CLI preflight did not identify exactly one provider-backed request')
+if 'DB_CLIENT: Falling back to standard dotenv search' not in preflight.stderr:
+    raise SystemExit('CLI preflight DB diagnostic was not preserved on stderr')
+print('phase=fg2_fill_only_cli_workflow_preflight|result=PASS|exit=0|json=valid|provider_requests=1|stderr_diagnostic=visible')
+
+apply = run_cli('apply', workflow_args + ['--apply'], workflow_env, 0)
+apply_json = parse_json_stdout('apply', apply)
+outcomes = apply_json.get('outcomes')
+if not isinstance(outcomes, list) or len(outcomes) != 1:
+    raise SystemExit('CLI Apply returned an unexpected result shape')
+outcome = outcomes[0]
+if (
+    outcome.get('result') != 'applied'
+    or outcome.get('provider_attempts') != 1
+    or not isinstance(outcome.get('writes'), int)
+    or outcome['writes'] < 1
+):
+    raise SystemExit(f'CLI Apply did not perform the exact synthetic fill: {outcome}')
+provider_events = [
+    row for row in events()
+    if row.get('boundary') == 'provider_loopback' and row.get('provider') == 'OpenAI'
+]
+if len(provider_events) != 1 or provider_events[0].get('status') != 200 or not provider_events[0].get('valid_schema_request'):
+    raise SystemExit(f'CLI Apply did not use one valid synthetic provider call: {provider_events}')
+if 'DB_CLIENT: Falling back to standard dotenv search' not in apply.stderr:
+    raise SystemExit('CLI Apply DB diagnostic was not preserved on stderr')
+print(
+    'phase=fg2_fill_only_cli_workflow_apply|result=PASS|exit=0|json=valid|'
+    f'provider=synthetic_openai|attempts=1|logical_write_rows={outcome["writes"]}'
+)
+
+verify = run_cli('verify', workflow_args + ['--verify'], workflow_env, 0)
+verify_json = parse_json_stdout('verify', verify)
+verified = verify_json.get('outcomes')
+if not verify_json.get('read_only') or not isinstance(verified, list) or len(verified) != 1:
+    raise SystemExit('CLI Verify returned an unexpected result shape')
+if verified[0].get('status') != 'applied' or verified[0].get('applied_fields') != ['mode']:
+    raise SystemExit(f'CLI Verify did not confirm exact mode-only ledger result: {verified}')
+if any(verified[0].get(key) != 'PASS' for key in (
+    'course_preserved_snapshot', 'enriched_preserved_snapshot',
+    'editorial_status_and_overrides', 'h2_quality_v2',
+)):
+    raise SystemExit(f'CLI Verify did not confirm preservation/quality: {verified[0]}')
+if 'DB_CLIENT: Falling back to standard dotenv search' not in verify.stderr:
+    raise SystemExit('CLI Verify DB diagnostic was not preserved on stderr')
+print('phase=fg2_fill_only_cli_workflow_verify|result=PASS|exit=0|json=valid|status=applied|fields=mode|read_only=true')
+print('phase=fg2_fill_only_cli_subprocess|result=PASS|cwd=repo_root|module_invocation=true|inherited_pythonpath=cleared|provider=synthetic|database=ephemeral_pg17')
+PY
+then
+  cat "$cli_stderr" >&2
+  cat "$cli_stdout"
+  fail fg2_fill_only_cli_subprocess VALIDATION_FAILED
+fi
+cat "$cli_stderr" >&2
+cat "$cli_stdout"
+docker exec -i "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 <<SQL >"$out/fg2_fill_only_cli_postflight.log"
+DO \$\$
+DECLARE
+  course_row public.courses%ROWTYPE;
+  enriched_row public.enriched_programs%ROWTYPE;
+  editorial_row public.course_editorial_state%ROWTYPE;
+  ledger_row public.fg2_fill_only_recovery_requests%ROWTYPE;
+BEGIN
+  SELECT * INTO STRICT course_row FROM public.courses WHERE id='$cli_course_id'::uuid;
+  SELECT * INTO STRICT enriched_row FROM public.enriched_programs WHERE id='$cli_enriched_id'::uuid;
+  SELECT * INTO STRICT editorial_row FROM public.course_editorial_state WHERE course_id='$cli_course_id'::uuid;
+  SELECT * INTO STRICT ledger_row FROM public.fg2_fill_only_recovery_requests
+    WHERE request_id='FG2-CLI-PG17-SUBPROCESS-000001';
+  IF course_row.mode IS DISTINCT FROM 'Remoto'
+     OR enriched_row.modality IS DISTINCT FROM 'Remoto'
+     OR enriched_row.metadata->'field_provenance'->'modality'->>'source' IS DISTINCT FROM 'provider'
+     OR enriched_row.metadata->'field_provenance'->'modality'->>'cleansed_id' IS DISTINCT FROM '$cli_cleansed_id'
+     OR enriched_row.metadata->'field_provenance'->'modality'->>'staging_id' IS DISTINCT FROM '$cli_staging_id'
+     OR enriched_row.metadata->'field_provenance'->'modality'->>'institution_id' IS DISTINCT FROM '20000000-0000-0000-0000-000000000001'
+     OR editorial_row.editorial_status IS DISTINCT FROM 'pending_review'
+     OR editorial_row.manual_overrides IS DISTINCT FROM '{}'::jsonb
+     OR ledger_row.state IS DISTINCT FROM 'applied'
+     OR ledger_row.applied_fields IS DISTINCT FROM ARRAY['mode']::text[]
+     OR EXISTS (SELECT 1 FROM public.courses_public_effective WHERE id='$cli_course_id'::uuid) THEN
+    RAISE EXCEPTION 'fg2_fill_only_cli_postflight_assertion_failed';
+  END IF;
+END \$\$;
+SELECT 'phase=fg2_fill_only_cli_postflight|result=PASS|field=mode|lineage=exact|editorial=pending_review|public=0|ledger=applied';
+SQL
+cat "$out/fg2_fill_only_cli_postflight.log"
+
+if [[ "${FG2_CLI_SUBPROCESS_ONLY:-0}" == "1" ]]; then
+  printf 'phase=fg2_fill_only_cli_pg17|result=PASS|database=ephemeral_pg17|production=untouched\n'
+else
+  printf 'phase=fg2_full_pipeline_pg17|result=PASS|initial_courses=6|post272_recovery_stations=Enrichment+Sync|post272_refresh_synced=5|out_of_scope_excluded=1|discovery_only_unchanged=2|utec_reviewed_exact=Harvest+Cleansing+Enrichment+Sync+Admin|public_effective=0|provider_boundary=synthetic_loopback_openai|harvest_cleansing_replayed=false\n'
+fi
 printf 'phase=limits|result=LOCAL_EVIDENCE_ONLY|network=internal_no_egress|db=ephemeral_pg17|production=untouched\n'
