@@ -178,7 +178,9 @@ revalida tras claim y no pisa el valor.
 
 La ruta nueva es opt-in, manual y fuera del scheduler. Manifest, límites, hash
 de migration, JIT DDL/DML, backup, flags y autorización de Production son
-gates separados. El piloto general no contiene IDs reales ni autoriza provider,
+gates separados. El [paquete local de piloto](../operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md)
+contiene un único ID real para `mode` con manifest versionado y DML pendiente,
+además de un lote ordinario distinto. Su validación local no autoriza provider,
 escritura remota, publicación o activación.
 
 ## FG3: cohorte pública y transición atómica — candidato local 2026-11-15

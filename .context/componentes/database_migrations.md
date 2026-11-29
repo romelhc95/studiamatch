@@ -169,11 +169,14 @@ finalizar el claim como `no_op` sin escribir el curso ni llamar un proveedor.
 
 La migration no ejecuta ni cambia filas. Está incluida en el manifest cerrado
 `fg2-fill-only-recovery`, separado de las migrations instaladas de modalidad y
-onboarding. Tras validación en el runner PostgreSQL 17 efímero, su SHA-256
-local está fijado como `7a997ed025a16674033716198b593b35479d6bb1f6787ca1ea98bfcc2739bad1`.
-No se ha aplicado en ningún ambiente. La ruta manual exige futuro JIT
-DDL/DML específico, `main` y gates Production; instalar el schema no autoriza
-workflow, provider ni schedule.
+onboarding. Tras validación en PostgreSQL 17, su SHA-256 es
+`7a997ed025a16674033716198b593b35479d6bb1f6787ca1ea98bfcc2739bad1`. El run
+protegido #108 aplicó una migración en Pro y `Verify target schema` confirmó el
+ledger, RLS, grants/RPC y dependencias; `public.supabase_migrations` confirma
+`20261128000100_fg2_fill_only_recovery` aplicada. Esto acredita instalación,
+no un piloto DML ni ejecución del pipeline. El próximo piloto requiere un
+manifest exacto y JIT DML pendiente/vinculado; su Apply, provider, aceptación
+funcional y schedule conservan gates independientes.
 
 ## h3-pro-promotion-manifest
 

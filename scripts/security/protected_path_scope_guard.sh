@@ -152,6 +152,8 @@ H1_LOCAL_PATHS
 .context/database.md
 .context/estado_del_proyecto.md
 .context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md
+.context/operaciones/dml_authorizations/FG2-FILL-DML-MODE-DATA-ANALYTICS-20261129.md
+.context/operaciones/fg2_fill_only/manifests/FG2-FILL-MODE-DATA-ANALYTICS-20261129.json
 .context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md
 .context/pruebas.md
 .context/evidencias_cliente/sprint_1/paquete_hito_001.md

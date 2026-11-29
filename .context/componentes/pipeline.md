@@ -1148,9 +1148,11 @@ resuelve como no-op sin provider ni write al curso.
 Report es read-only, Apply requiere autorización JIT ligada al payload y al
 manifest, gates Production y pausa temporal de writers, y Verify vuelve a
 cerrar writers. El SQL validado en PostgreSQL 17 efímero tiene un hash local
-fijado en el manifest cerrado. La propuesta del piloto general permanece sin
-IDs reales ni selección Pro: una simulación local no autoriza consumo,
-provider, push, PR, DDL ni ejecución productiva.
+fijado en el manifest cerrado; #108 acredita su instalación y Verify en Pro.
+El [paquete local del 2026-11-29](../operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md)
+prepara un manifest exact-ID `mode` y un lote ordinario UTEC separado. El
+registro DML sigue `PENDING_HUMAN_APPROVAL`; no se autorizan provider, Apply,
+push, PR, merge, flags o schedule por esos ensayos locales.
 
 ## Navegación relacionada
 
