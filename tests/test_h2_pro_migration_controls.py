@@ -304,6 +304,8 @@ def test_fg2_fill_only_workflow_is_manual_exact_id_and_separately_gated() -> Non
     assert "provider_needed" in workflow
     assert "xwhtiqmboljkshrtviyw.supabase.co" in workflow
     assert "--preflight" in workflow and "--verify" in workflow and "--apply" in workflow
+    assert workflow.count("python -m scripts.core.fg2_fill_only_recovery ") == 3
+    assert "python scripts/core/fg2_fill_only_recovery.py" not in workflow
     assert "actions/runs?branch=main&status=in_progress" in workflow
 
 

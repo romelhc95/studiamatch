@@ -224,7 +224,7 @@ jobs:
           PAYLOAD_SHA: ${{ needs.validate.outputs.payload_sha }}
         run: |
           set -euo pipefail
-          result="$(python scripts/core/fg2_fill_only_recovery.py --manifest "$MANIFEST_PATH" --manifest-sha256 "$MANIFEST_SHA256" --candidate-sha "$PAYLOAD_SHA" --preflight)"
+          result="$(python -m scripts.core.fg2_fill_only_recovery --manifest "$MANIFEST_PATH" --manifest-sha256 "$MANIFEST_SHA256" --candidate-sha "$PAYLOAD_SHA" --preflight)"
           PREFLIGHT_JSON="$result" python3 - "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PY'
           import json
           import os
@@ -328,7 +328,7 @@ jobs:
             test -n "${CF_ACCOUNT_ID:-}"
             test -n "${OPENAI_API_KEY:-}"
           fi
-          python scripts/core/fg2_fill_only_recovery.py --manifest "$MANIFEST_PATH" --manifest-sha256 "$MANIFEST_SHA256" --candidate-sha "$PAYLOAD_SHA" --apply
+          python -m scripts.core.fg2_fill_only_recovery --manifest "$MANIFEST_PATH" --manifest-sha256 "$MANIFEST_SHA256" --candidate-sha "$PAYLOAD_SHA" --apply
 
   verify:
     name: Verify exact-ID recovery ledger and preserved state
@@ -386,4 +386,4 @@ jobs:
           PAYLOAD_SHA: ${{ needs.validate.outputs.payload_sha }}
         run: |
           set -euo pipefail
-          python scripts/core/fg2_fill_only_recovery.py --manifest "$MANIFEST_PATH" --manifest-sha256 "$MANIFEST_SHA256" --candidate-sha "$PAYLOAD_SHA" --verify
+          python -m scripts.core.fg2_fill_only_recovery --manifest "$MANIFEST_PATH" --manifest-sha256 "$MANIFEST_SHA256" --candidate-sha "$PAYLOAD_SHA" --verify

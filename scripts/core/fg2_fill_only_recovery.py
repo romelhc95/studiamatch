@@ -9,6 +9,7 @@ module.
 from __future__ import annotations
 
 import argparse
+from contextlib import redirect_stdout
 import hashlib
 import json
 import os
@@ -1247,85 +1248,85 @@ def main(argv: list[str] | None = None) -> int:
     if sum(modes) != 1:
         parser.error("choose exactly one planner, builder, preflight, apply, or verify operation")
     try:
-        if args.plan_wp_rem_03:
-            from scripts.shared.db_client import get_db_client
+        # The workflow captures stdout as one JSON protocol document. Database
+        # clients and workers can emit diagnostics while importing or running;
+        # preserve them verbatim on stderr instead of corrupting that document.
+        with redirect_stdout(sys.stderr):
+            if args.plan_wp_rem_03:
+                from scripts.shared.db_client import get_db_client
 
-            plan = build_wp_rem_03_plan_from_db(get_db_client())
-            print(json.dumps(plan, ensure_ascii=False, sort_keys=True, indent=2))
-            return 0
-        if args.build_from_requests:
-            if not args.candidate_sha or not args.manifest_id or not args.manifest_output:
-                parser.error("manifest builder requires candidate SHA, manifest ID, and output path")
-            request_set = json.loads(Path(args.build_from_requests).read_text(encoding="utf-8"))
-            if not isinstance(request_set, dict) or set(request_set) != {"requests", "limits"}:
-                raise FillOnlyRecoveryError("exact request-set file has an unexpected shape")
-            from scripts.shared.db_client import get_db_client
+                output = build_wp_rem_03_plan_from_db(get_db_client())
+            elif args.build_from_requests:
+                if not args.candidate_sha or not args.manifest_id or not args.manifest_output:
+                    parser.error("manifest builder requires candidate SHA, manifest ID, and output path")
+                request_set = json.loads(Path(args.build_from_requests).read_text(encoding="utf-8"))
+                if not isinstance(request_set, dict) or set(request_set) != {"requests", "limits"}:
+                    raise FillOnlyRecoveryError("exact request-set file has an unexpected shape")
+                from scripts.shared.db_client import get_db_client
 
-            payload, raw, digest = build_fill_only_manifest_from_db(
-                get_db_client(),
-                source_sha=args.candidate_sha,
-                manifest_id=args.manifest_id,
-                request_specs=request_set["requests"],
-                limits=request_set["limits"],
-            )
-            target = _manifest_output_target(args.manifest_output)
-            descriptor, temporary_name = tempfile.mkstemp(
-                prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
-            )
-            try:
-                with os.fdopen(descriptor, "wb") as temporary:
-                    temporary.write(raw)
-                    temporary.flush()
-                    os.fsync(temporary.fileno())
-                os.link(temporary_name, target)
-                os.unlink(temporary_name)
-                directory_fd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                payload, raw, digest = build_fill_only_manifest_from_db(
+                    get_db_client(),
+                    source_sha=args.candidate_sha,
+                    manifest_id=args.manifest_id,
+                    request_specs=request_set["requests"],
+                    limits=request_set["limits"],
+                )
+                target = _manifest_output_target(args.manifest_output)
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+                )
                 try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
-            finally:
-                try:
+                    with os.fdopen(descriptor, "wb") as temporary:
+                        temporary.write(raw)
+                        temporary.flush()
+                        os.fsync(temporary.fileno())
+                    os.link(temporary_name, target)
                     os.unlink(temporary_name)
-                except FileNotFoundError:
-                    pass
-            print(json.dumps({
-                "manifest_id": payload["manifest_id"],
-                "manifest_sha256": digest,
-                "entry_count": len(payload["entries"]),
-                "source_sha": payload["source_sha"],
-                "read_only": True,
-            }, sort_keys=True))
-            return 0
-        if not args.manifest or not args.manifest_sha256 or not args.candidate_sha:
-            parser.error("manifest, manifest SHA-256, and candidate SHA are required for preflight/apply/verify")
-        if not _SHA256.fullmatch(args.manifest_sha256):
-            parser.error("--manifest-sha256 must be lowercase SHA-256")
-        raw = Path(args.manifest).read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        if digest != args.manifest_sha256:
-            raise FillOnlyRecoveryError("fill-only manifest digest mismatch")
-        payload = validate_fill_only_manifest(json.loads(raw), expected_source_sha=args.candidate_sha)
-        from scripts.shared.db_client import get_db_client
+                    directory_fd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                    try:
+                        os.fsync(directory_fd)
+                    finally:
+                        os.close(directory_fd)
+                finally:
+                    try:
+                        os.unlink(temporary_name)
+                    except FileNotFoundError:
+                        pass
+                output = {
+                    "manifest_id": payload["manifest_id"],
+                    "manifest_sha256": digest,
+                    "entry_count": len(payload["entries"]),
+                    "source_sha": payload["source_sha"],
+                    "read_only": True,
+                }
+            else:
+                if not args.manifest or not args.manifest_sha256 or not args.candidate_sha:
+                    parser.error("manifest, manifest SHA-256, and candidate SHA are required for preflight/apply/verify")
+                if not _SHA256.fullmatch(args.manifest_sha256):
+                    parser.error("--manifest-sha256 must be lowercase SHA-256")
+                raw = Path(args.manifest).read_bytes()
+                digest = hashlib.sha256(raw).hexdigest()
+                if digest != args.manifest_sha256:
+                    raise FillOnlyRecoveryError("fill-only manifest digest mismatch")
+                payload = validate_fill_only_manifest(json.loads(raw), expected_source_sha=args.candidate_sha)
+                from scripts.shared.db_client import get_db_client
 
-        db = get_db_client()
-        if args.preflight:
-            result = preflight_fill_only_manifest(db, payload, manifest_sha256=digest)
-            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-            return 0
-        if args.verify:
-            result = verify_fill_only_manifest(db, payload, manifest_sha256=digest)
-            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
-            return 0
-        _authorized_apply_environment(payload, args.candidate_sha, digest)
-        from scripts.core.enrichment_worker import EnrichmentWorker
+                db = get_db_client()
+                if args.preflight:
+                    output = preflight_fill_only_manifest(db, payload, manifest_sha256=digest)
+                elif args.verify:
+                    output = verify_fill_only_manifest(db, payload, manifest_sha256=digest)
+                else:
+                    _authorized_apply_environment(payload, args.candidate_sha, digest)
+                    from scripts.core.enrichment_worker import EnrichmentWorker
 
-        worker = EnrichmentWorker()
-        outcomes = apply_fill_only_manifest(db, worker, payload, manifest_sha256=digest)
-        print(json.dumps({"schema_version": 1, "manifest_id": payload["manifest_id"], "outcomes": outcomes}, sort_keys=True))
+                    worker = EnrichmentWorker()
+                    outcomes = apply_fill_only_manifest(db, worker, payload, manifest_sha256=digest)
+                    output = {"schema_version": 1, "manifest_id": payload["manifest_id"], "outcomes": outcomes}
+        print(json.dumps(output, ensure_ascii=False, sort_keys=True))
         return 0
     except Exception as exc:
-        print(f"FG2_FILL_ONLY_RECOVERY_FAIL category={type(exc).__name__}", file=sys.stderr)
+        print(f"FG2_FILL_ONLY_RECOVERY_FAIL category={type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
 
