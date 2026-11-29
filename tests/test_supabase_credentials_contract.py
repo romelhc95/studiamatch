@@ -91,6 +91,13 @@ APPROVED_BEARERS = {
         "provider_env": "GITHUB_TOKEN",
         "derivation_marker": "GITHUB_TOKEN: ${{ github.token }}",
     },
+    ".github/workflows/fg2-fill-only-recovery.yml": {
+        "identities": {"token"},
+        "provider": "github-actions-api",
+        "provider_marker": "api.github.com",
+        "provider_env": "GH_TOKEN",
+        "derivation_marker": 'token = os.environ["GH_TOKEN"]',
+    },
     "scripts/core/enrichment_worker.py": {
         "identities": {"CF_API_TOKEN", "OPENAI_API_KEY"},
         "providers": {
@@ -357,7 +364,9 @@ DIRECT_SUPABASE_CONSUMERS = {
     ".github/workflows/fg1_inventory.yml": "supabase-ci",
     ".github/workflows/fg3_integrity.yml": "supabase-ci",
     ".github/workflows/db-sync-to-pro.yml": "supabase-ci",
+    ".github/workflows/fg2-fill-only-recovery.yml": "supabase-ci",
     "db/migrations/apply_cleansing_fix_pro.py": "supabase-management-api",
+    "scripts/core/fg2_fill_only_recovery.py": "supabase-data-api",
 }
 
 SUPABASE_CONSUMER_MARKERS = (

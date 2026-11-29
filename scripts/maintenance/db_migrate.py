@@ -39,8 +39,10 @@ from maintenance.pro_h3_migration_manifest import (
     H3_PRO_MANIFEST_NAME,
     H3_PRO_MIGRATIONS,
     FG2_MODALITY_PROVENANCE_MANIFEST_NAME,
+    FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME,
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME,
     validate_fg2_modality_provenance_manifest_tree,
+    validate_fg2_fill_only_recovery_manifest_tree,
     validate_fg2_profile_onboarding_manifest_tree,
     validate_h3_manifest_tree,
     validate_h2_cohort_inputs,
@@ -152,6 +154,11 @@ def resolve_requested_migrations(args, parser):
     if args.manifest == FG2_MODALITY_PROVENANCE_MANIFEST_NAME:
         try:
             validate_fg2_modality_provenance_manifest_tree(MIGRATIONS_DIR)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    if args.manifest == FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME:
+        try:
+            validate_fg2_fill_only_recovery_manifest_tree(MIGRATIONS_DIR)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
 

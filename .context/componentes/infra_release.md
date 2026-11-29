@@ -147,6 +147,25 @@ Rollback: revertir el delta por el flujo protegido; no se ha desplegado ni
 activado esta opción. La fase `contract` se mantiene pendiente hasta acreditar
 resultados funcionales y las ventanas de observación del plan.
 
+### workflow-fg2-fill-only-recovery
+
+Fuente: `.github/workflows/fg2-fill-only-recovery.yml`. Este workflow nuevo
+declara solo `workflow_dispatch`; no agrega un cron ni se importa desde
+`production_pipeline.yml`. `report` ejecuta el planner exacto de WP-REM-03 y el
+preflight read-only de manifest. `apply` está separado en el Environment
+`Production`, vuelve a cotejar SHA, manifest, autorización de DML, backup
+declarado y controles, y pasa solo IDs exactos al executor. `verify` es read-only
+y se ejecuta con writers pausados. El grupo de concurrencia coincide con
+FG2 ordinario y no cancela el run vigente. El YAML no se ha ejecutado en GitHub;
+la presencia de un Environment o sus reviewers no se infiere desde el source.
+
+La pausa y `AUTOMATION_ENABLED=false` son controles que debe revalidar el
+operador; el workflow no los cambia. `Apply` requiere autorización humana y un
+backup/PITR vigente comprobado justo antes, además de la revisión de Production.
+El verificador restaura/espera writers cerrados; no activa el scheduler ni
+programa una corrida natural. El piloto general sigue siendo una propuesta
+local sin IDs reales ni selección tomada de Pro.
+
 ### workflow-opencode
 
 Fuente: `.github/workflows/opencode.yml`. Sus eventos declarados son `issue_comment` y `pull_request_review_comment`; ejecuta la acción externa `anomalyco/opencode/github@latest`. No se encontró un caller local adicional en workflows, scripts, tests o código en ninguno de los dos checkouts. Esto acredita el grafo local de archivos, no la instalación/configuración de la app, su ejecución remota o el contenido de comentarios. No se trata como un endpoint de StudIAMatch ni como parte del pipeline de datos.

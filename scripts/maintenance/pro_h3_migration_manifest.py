@@ -130,6 +130,13 @@ FG2_MODALITY_PROVENANCE_MIGRATION_SHA256 = (
     "66061202f44ecb429caf93b41303215adb02ded0c04e7bbcae2c4a27fb0d1db2"
 )
 
+# One-shot FG2 recovery DDL is a separate Pro manifest. It is never included in
+# FG2 profile/modality installation and needs its own DDL authorization.
+FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME = "fg2-fill-only-recovery"
+FG2_FILL_ONLY_RECOVERY_MIGRATION = "20261128000100_fg2_fill_only_recovery"
+FG2_FILL_ONLY_RECOVERY_MIGRATIONS = (FG2_FILL_ONLY_RECOVERY_MIGRATION,)
+FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256 = "7a997ed025a16674033716198b593b35479d6bb1f6787ca1ea98bfcc2739bad1"
+
 
 # Shared by the runtime migrator and the dependency-free workflow preflight.
 # Importing this registry never loads database clients, environment files or keys.
@@ -156,6 +163,7 @@ PRO_MIGRATION_MANIFESTS = {
     H3_PRO_MANIFEST_NAME: H3_PRO_MIGRATIONS,
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME: FG2_PROFILE_ONBOARDING_MIGRATIONS,
     FG2_MODALITY_PROVENANCE_MANIFEST_NAME: FG2_MODALITY_PROVENANCE_MIGRATIONS,
+    FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME: FG2_FILL_ONLY_RECOVERY_MIGRATIONS,
 }
 
 
@@ -180,6 +188,18 @@ def validate_fg2_modality_provenance_manifest_tree(migrations_dir: str | Path) -
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     if digest != FG2_MODALITY_PROVENANCE_MIGRATION_SHA256:
         raise ValueError("FG2 modality provenance migration hash differs from its pinned manifest")
+    return digest
+
+
+def validate_fg2_fill_only_recovery_manifest_tree(migrations_dir: str | Path) -> str:
+    """Fail closed unless the separate FG2 fill-only recovery SQL is pinned."""
+    root = Path(migrations_dir)
+    path = root / f"{FG2_FILL_ONLY_RECOVERY_MIGRATION}.sql"
+    if not path.is_file():
+        raise ValueError("FG2 fill-only recovery migration is missing from its pinned manifest")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest != FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256:
+        raise ValueError("FG2 fill-only recovery migration hash differs from its pinned manifest")
     return digest
 
 

@@ -195,6 +195,7 @@ CANARY_RUN_METADATA_KEYS = (
     ("F10_PRODUCTION_CANARY_RUN_ID", "f10_production_canary_run_id"),
     ("F99_CERTIFICATION_CANARY_RUN_ID", "f99_certification_canary_run_id"),
 )
+from scripts.core.fg2_payload_contract import staging_payload_invalid_reason
 
 
 def _active_canary_marker():
@@ -1386,28 +1387,25 @@ class UniversalHarvester:
         return self._discovered_rows_by_url[normalized]
 
     def _validate_pending_payload(self, row, item):
-        if not isinstance(item, dict):
-            raise HarvesterPartialError("pending payload is malformed")
-        url = normalize_url(item.get("url") or "")
-        if url != normalize_url(row.get("url") or ""):
-            raise HarvesterPartialError("pending payload URL does not match discovered row")
-        if item.get("institution_id") != self.institution.get("id"):
-            raise HarvesterPartialError("pending payload institution mismatch")
-        if item.get("status") != "pending":
-            raise HarvesterPartialError("pending payload status is not pending")
-        raw_html = item.get("raw_html")
-        raw_name = item.get("raw_name")
-        content_hash = item.get("content_hash")
-        if not isinstance(raw_html, str) or not raw_html.strip():
-            raise HarvesterPartialError("pending payload raw_html is empty")
-        if "<html" not in raw_html[:1000].lower() and "<!doctype html" not in raw_html[:1000].lower():
-            raise HarvesterPartialError("pending payload raw_html is not HTML")
-        if not isinstance(raw_name, str) or not raw_name.strip():
-            raise HarvesterPartialError("pending payload raw_name is empty")
-        if not isinstance(content_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", content_hash):
-            raise HarvesterPartialError("pending payload content_hash is invalid")
-        if content_hash != self._generate_hash(raw_html):
-            raise HarvesterPartialError("pending payload content_hash does not match raw_html")
+        reason = staging_payload_invalid_reason(
+            item,
+            expected_url=row.get("url") or "",
+            expected_institution_id=self.institution.get("id") or "",
+            expected_status="pending",
+        )
+        messages = {
+            "payload_malformed": "pending payload is malformed",
+            "url_mismatch": "pending payload URL does not match discovered row",
+            "institution_mismatch": "pending payload institution mismatch",
+            "status_mismatch": "pending payload status is not pending",
+            "raw_html_empty": "pending payload raw_html is empty",
+            "raw_html_not_html": "pending payload raw_html is not HTML",
+            "raw_name_empty": "pending payload raw_name is empty",
+            "content_hash_invalid": "pending payload content_hash is invalid",
+            "content_hash_mismatch": "pending payload content_hash does not match raw_html",
+        }
+        if reason is not None:
+            raise HarvesterPartialError(messages[reason])
 
     def _promote_discovered_to_pending(self, row, item):
         self._validate_pending_payload(row, item)

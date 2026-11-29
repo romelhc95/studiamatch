@@ -45,6 +45,18 @@ desechable con fixtures sintéticos; E5 en pruebas unitarias Docker de FG3. Los
 logs e intentos/fixes se resumen allí; no se reescriben como si hubieran estado
 disponibles en el corte inicial.
 
+## FG2 fill-only general — candidato local 2026-11-28
+
+La matriz y los comandos del candidato local se registran en
+[FG2 recuperación general fill-only](evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md).
+El [borrador del piloto general](operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md) fija límites y gates futuros sin autorizar su ejecución.
+El caso amplía el runner PG17/PostgREST con una migration y un fixture sintético
+para la RPC de fill-only; el runner usa red interna sin egress e imágenes por
+digest. El runner PG17 terminó exit 0; el focal fill-only + controles Pro
+reportó 129 passed; el scope guard, actionlint y el set offline (711 passed,
+8 subtests) pasaron. La comparación documental completa debe repetirse
+después de actualizar esta evidencia. FAIL348 no se eleva a PASS.
+
 ## Correspondencia suite → componente → entorno → resultado
 
 | Suite/caso | Componente/criterio | Entorno e input | Resultado vigente para el cierre | Evidencia y límites |

@@ -1120,6 +1120,38 @@ Tablas/RPC están descritas en [database.md](../database.md). `tests/test_fase12
 
 Al cambiar filtros/config de discovery, renovar `test_fg2_bounded_orchestration.py` y `test_fg2_bounded_run.py`, revisar tests de canario por path y conservar R18 solo como evidencia histórica mientras falte su fuente; extracción, `test_fase121_extractors.py`/pipeline walk (no `test_harvester.py`, que es live); locking/estados/promoción, harnesses de persistencia y atomicidad; proveedor, validación sintética de prompt/fallback sin credenciales reales; sync/publicación, consumidores ROI/editoriales y el contrato efectivo H2/H3. Schema nuevo: migration expand, compatibilidad mientras se promociona, contracción con rollback verificable y permiso SQL separado.
 
+## FG2 recuperación general fill-only — candidato local 2026-11-28
+
+`scripts/core/fg2_fill_only_recovery.py` añade un camino opt-in por manifest
+exacto para reparar únicamente `duration`, `mode`, `syllabus` y `objectives`
+faltantes. El generador toma snapshots de los cuatro IDs de lineage, URLs y
+aliases, hash de contenido, targets, ownership y estado editorial. Preflight y
+WP-REM-03 son de solo lectura. El planner usa el predicado de payload del
+harvester y clasifica cada `processing` como `discovered`, `pending`,
+`processed`, `HOLD_DEPENDENCY_CONFLICT` o `HOLD_MANUAL`; no contiene una orden
+de reset/requeue y no cambia el camino ordinario del scheduler.
+
+La reparación solo llama enrichment para campos autorizados que faltan también
+en el dato enriquecido persistido. En la misma entrada no hace HTTP; el límite
+del manifest es como máximo 10 IDs, 10 requests de enrichment, 20 intentos de
+proveedor y 0 requests HTTP. No se asigna un tope monetario que el runtime no
+puede imponer. Las respuestas pasan por el contrato del proveedor existente y
+la normalización compartida; valores vacíos, placeholders, mocks, modality sin
+provenance y campos fuera del allowlist quedan rechazados. El RPC actualiza
+solo targets que aún faltan, vuelve a validar en transacción el lineage,
+contenido, aliases, ownership, estado y snapshot editorial, y conserva
+publicación y manual overrides. El claim no se puede repetir; el verify coteja
+ledger, valores, quality-v2 y trazabilidad. Una edición concurrente completa se
+resuelve como no-op sin provider ni write al curso.
+
+`fg2-fill-only-recovery.yml` es un workflow manual separado, sin schedule. Su
+Report es read-only, Apply requiere autorización JIT ligada al payload y al
+manifest, gates Production y pausa temporal de writers, y Verify vuelve a
+cerrar writers. El SQL validado en PostgreSQL 17 efímero tiene un hash local
+fijado en el manifest cerrado. La propuesta del piloto general permanece sin
+IDs reales ni selección Pro: una simulación local no autoriza consumo,
+provider, push, PR, DDL ni ejecución productiva.
+
 ## Navegación relacionada
 
 [Datos del pipeline](datos_pipeline.md) · [Database](../database.md) · [Operación](../operacion.md) · [CI/CD](../ci_cd.md) · [Seguridad](../seguridad.md) · [Pruebas](../pruebas.md) · [HITO-001/002](../hitos/README.md) · [Requerimientos](../requerimientos/README.md) · [Registro](../trazabilidad/registro_fuentes_componentes.md#pipeline)
