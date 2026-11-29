@@ -396,11 +396,16 @@ def test_fg2_fill_only_apply_gate_rejects_pending_and_accepts_exact_isolated_rec
     pending = run_gate()
     assert pending.returncode != 0
 
-    auth_path.write_text(authorization("APPROVED_FOR_PRODUCTION_DML", True), encoding="utf-8")
+    # The versioned record cannot attest a future backup read. The Apply
+    # dispatch must independently provide BACKUP_PITR_VERIFIED=true.
+    auth_path.write_text(authorization("APPROVED_FOR_PRODUCTION_DML", False), encoding="utf-8")
     subprocess.run(["git", "add", auth_relative], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "fixture approved exact fill-only package"], cwd=repo, check=True, capture_output=True)
     exact = run_gate()
     assert exact.returncode == 0, exact.stderr
+
+    no_jit_backup = run_gate({"BACKUP_PITR_VERIFIED": "false"})
+    assert no_jit_backup.returncode != 0
 
     wrong_digest = subprocess.run(
         ["bash", "-euo", "pipefail", "-c", script],

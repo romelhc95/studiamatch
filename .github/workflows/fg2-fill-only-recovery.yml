@@ -123,7 +123,8 @@ jobs:
               grep -Fxq "Manifest ID: $manifest_id" "$auth_file"
               grep -Fxq "Manifest SHA-256: $actual" "$auth_file"
               grep -Fxq "Payload SHA: $PAYLOAD_SHA" "$auth_file"
-              grep -Fxq 'Backup/PITR verified immediately before Apply: true' "$auth_file"
+              # The approved record documents the latest observed backup state;
+              # freshness is enforced by this dispatch's JIT input above.
               grep -Fxq 'AUTOMATION_ENABLED: false' "$auth_file"
               grep -Fxq 'PRODUCTION_WRITERS_PAUSED before Apply: true' "$auth_file"
               ;;

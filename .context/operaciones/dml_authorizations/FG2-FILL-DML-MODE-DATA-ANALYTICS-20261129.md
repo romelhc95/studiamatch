@@ -1,6 +1,6 @@
 # FG2 fill-only DML authorization — Data Analytics mode only
 
-Status: PENDING_HUMAN_APPROVAL
+Status: APPROVED_FOR_PRODUCTION_DML
 Pro project ref: xwhtiqmboljkshrtviyw
 Operation: FG2 fill-only apply
 DML authorization ID: FG2-FILL-DML-MODE-DATA-ANALYTICS-20261129
@@ -21,18 +21,40 @@ Preflight snapshot SHA-256: source content 7b100d155aaa15111d61fd880f902d4229b8e
 Ownership: mode=hybrid_manual_preferred
 Editorial snapshot: pending_review; version=2; manual_overrides={}
 
-## Pending impact and controls
+## Approved DML scope and preservation
 
-The only requested business field is `courses.mode`; the worker also records the corresponding existing modality/provenance and audit/claim ledger data required by the installed fill-only contract. It must preserve all non-target course/enriched fields, current URL/content identity, institution and lineage bindings, existing duration and syllabus, editorial status, manual overrides and public state. `objectives` remains NULL and out of scope. No new identity or row may be accepted.
+The only requested business field is courses.mode. The worker may also write the corresponding modality/provenance and audit/claim ledger records required by the installed fill-only contract. It must preserve every non-target courses/enriched field, source URL and content identity, institution and lineage bindings, duration, syllabus, editorial status, manual_overrides and public state. objectives remains NULL and out of scope. No new identity or row is accepted. The target mode is currently NULL; existing duration and syllabus data are present.
 
-Current builder preflight is read-only and reports one ready request for `mode`. Provider order is OpenAI `gpt-6-luna`, then Cloudflare `@cf/google/gemma-4-26b-a4b-it`; maximum two attempts total. Estimated variable cost is approximately USD 0.00644 at the observed 24,000-byte input / 2,048-output-token limits and current public standard rates. This is an estimate, not a hard runtime spend cap. No provider call has been made.
+## Provider and variable cost
 
-Backup/PITR verified immediately before Apply: false (must be revalidated immediately before any future Apply).
+The read-only builder preflight reports one ready request for mode, one enrichment request, and no unresolved inputs. Provider order is OpenAI gpt-6-luna followed by Cloudflare @cf/google/gemma-4-26b-a4b-it, with at most two attempts total and zero HTTP requests.
+
+Worker limits are 24,000 prompt bytes and 2,048 output tokens per attempt. Current public standard rates are OpenAI USD 0.10/M input and USD 0.50/M output; Cloudflare USD 0.10/M input and USD 0.30/M output. Treating 24,000 bytes as an approximate 24,000-token input for both attempts gives:
+- OpenAI: 24,000 * 0.10 / 1,000,000 + 2,048 * 0.50 / 1,000,000 = USD 0.003424.
+- Cloudflare: 24,000 * 0.10 / 1,000,000 + 2,048 * 0.30 / 1,000,000 = USD 0.0030144.
+- Estimated two-attempt total: USD 0.0064384 (about USD 0.00644).
+
+This is a variable-cost estimate, not a hard runtime spend cap. Actual token usage, provider wrappers, and execution may change the amount. No provider call or spend has occurred. Rate references: https://developers.openai.com/api/docs/models/gpt-6-luna and https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/.
+
+## Backup evidence observed now; not Apply-time verification
+
+Pro project metadata was read through the Supabase Pro connector at 2026-11-29 18:24:27 UTC: project xwhtiqmboljkshrtviyw, ACTIVE_HEALTHY, PostgreSQL 17.6.1.111. The Supabase Dashboard backup page was read at the same time. It lists a PHYSICAL backup from 2026-11-29 05:59:04 UTC (about 12 hours 25 minutes earlier) and displays a Restore action. No restore was launched or tested. The Point in Time Recovery page states that the PITR add-on is disabled.
+
+Backup/PITR verified immediately before Apply: false
 AUTOMATION_ENABLED: false
 PRODUCTION_WRITERS_PAUSED before Apply: true
 
-The two control lines above state future Apply requirements; they do not certify current environment values. Apply requires a separate human DML authorization, `apply_authorized=true`, a fresh recoverable-backup check with `backup_pitr_verified=true`, no overlapping writers, present secret bindings checked by name, and human approval of the `Production` environment. The workflow must re-read the pinned project and exact manifest. Its post-Apply Verify must pass before the pilot can be accepted. No Report, Apply, Verify, SQL, provider, dispatch, flag change or schedule change is authorized by this pending record.
+The three lines above record the present authorization artifact and observed controls; they do not certify a future backup read or current environment variables. The backup line remains false because this is not the just-in-time pre-Apply check. Re-read the backup and controls immediately before any Apply; do not infer a future check from this observation. The workflow enforces freshness through the separate Apply dispatch input `backup_pitr_verified=true`; the approved record does not claim that the future check has already happened.
 
-## Human decision
+## Required Report → Apply → Verify sequence
 
-No approval has been recorded. Change this record to `APPROVED_FOR_PRODUCTION_DML` only after a later explicit decision binds the exact manifest bytes, payload, IDs, effects, estimated spend, fresh backup/control evidence and rollback/recovery steps. The existing DDL approval and its consumed dispatch do not authorize this DML operation.
+1. Report first, read-only: operation=report; apply_authorized=false; backup_pitr_verified=false; ddl_authorization_id empty; keep AUTOMATION_ENABLED=false and PRODUCTION_WRITERS_PAUSED=true. Confirm final main ancestry, manifest/snapshots, readiness and no overlapping FG2/DB production workflow. Report does not authorize Apply.
+2. Before Apply, re-read the current Pro backup/recovery metadata, secrets by presence only, Production controls and concurrency. Require a current accepted backup decision and a separate execution authorization. Keep AUTOMATION_ENABLED=false. Only for the approved Apply window, set Production PRODUCTION_WRITERS_PAUSED=false; use operation=apply, apply_authorized=true, backup_pitr_verified=true and this exact DML authorization ID. The Production environment requires human approval.
+3. Restore Production PRODUCTION_WRITERS_PAUSED=true immediately after Apply and before Verify; keep AUTOMATION_ENABLED=false. Run/read Verify with operation=verify, apply_authorized=false, backup_pitr_verified=false and empty ddl_authorization_id. Accept only after the exact ledger, mode/modality provenance, identity, preservation, and editorial state verify.
+4. Keep Production-Scheduled-FG2 closed throughout this pilot. This record does not authorize scheduler flags.
+
+Report, Apply, Verify, provider calls and production writes require their separate action gates. An Apply failure means hold the pause, inspect run/ledger state before any retry, and do not repeat writes. A restore would require separate authorization; recovery has not been tested and PITR is disabled.
+
+## Human decision scope
+
+This record binds human approval to the exact DML content, target, effects, preservation rules, manifest bytes, identities, limits, observed backup state, and estimated variable cost above. That content approval does not authorize Report, Apply, Verify, SQL, provider calls, workflow dispatch, flag changes, scheduler activation, or merge. The backup/PITR check must be repeated immediately before Apply and recorded then; no future check is asserted here.
