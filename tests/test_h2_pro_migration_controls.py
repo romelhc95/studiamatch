@@ -307,6 +307,126 @@ def test_fg2_fill_only_workflow_is_manual_exact_id_and_separately_gated() -> Non
     assert "actions/runs?branch=main&status=in_progress" in workflow
 
 
+def test_fg2_fill_only_apply_gate_rejects_pending_and_accepts_exact_isolated_record(tmp_path: Path) -> None:
+    import hashlib
+    import json
+
+    workflow = read(".github/workflows/fg2-fill-only-recovery.yml")
+    step = workflow.split("      - name: Bind execution and manifest bytes\n", 1)[1].split(
+        "      - name:", 1
+    )[0]
+    run_body = step.split("        run: |\n", 1)[1]
+    script_lines = []
+    for line in run_body.rstrip("\n").splitlines():
+        if line and len(line) - len(line.lstrip(" ")) < 10:
+            break
+        script_lines.append(line[10:] if line.startswith("          ") else "")
+    script = "\n".join(script_lines) + "\n"
+
+    repo = tmp_path / "fixture-repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "--initial-branch=main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "FG2 Fixture"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "fg2-fixture@example.invalid"], cwd=repo, check=True)
+    (repo / "fixture-base.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "fixture-base.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "fixture base"], cwd=repo, check=True, capture_output=True)
+    payload_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    manifest_relative = ".context/operaciones/fg2_fill_only/manifests/FG2-FILL-MODE-DATA-ANALYTICS-20261129.json"
+    auth_id = "FG2-FILL-DML-MODE-DATA-ANALYTICS-20261129"
+    auth_relative = f".context/operaciones/dml_authorizations/{auth_id}.md"
+    manifest_path = repo / manifest_relative
+    auth_path = repo / auth_relative
+    manifest_path.parent.mkdir(parents=True)
+    auth_path.parent.mkdir(parents=True)
+    manifest_bytes = json.dumps(
+        {
+            "schema_version": 1,
+            "manifest_id": "FG2-FILL-MODE-DATA-ANALYTICS-20261129",
+            "selection_mode": "exact_ids",
+            "source_sha": payload_sha,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    manifest_path.write_bytes(manifest_bytes)
+    manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+
+    def authorization(status: str, backup_verified: bool) -> str:
+        return "\n".join(
+            (
+                f"Status: {status}",
+                "Operation: FG2 fill-only apply",
+                "Manifest ID: FG2-FILL-MODE-DATA-ANALYTICS-20261129",
+                f"Manifest SHA-256: {manifest_sha}",
+                f"Payload SHA: {payload_sha}",
+                f"Backup/PITR verified immediately before Apply: {str(backup_verified).lower()}",
+                "AUTOMATION_ENABLED: false",
+                "PRODUCTION_WRITERS_PAUSED before Apply: true",
+                "",
+            )
+        )
+
+    auth_path.write_text(authorization("PENDING_HUMAN_APPROVAL", False), encoding="utf-8")
+    subprocess.run(["git", "add", manifest_relative, auth_relative], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "fixture pending fill-only package"], cwd=repo, check=True, capture_output=True)
+
+    gh_output = tmp_path / "github-output.txt"
+    gh_output.write_text("", encoding="utf-8")
+
+    def run_gate(overrides: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        env = {
+            **os.environ,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
+            "GITHUB_OUTPUT": str(gh_output),
+            "MANIFEST_PATH": manifest_relative,
+            "EXPECTED_MANIFEST_SHA256": manifest_sha,
+            "PAYLOAD_SHA": payload_sha,
+            "OPERATION": "apply",
+            "APPLY_AUTHORIZED": "true",
+            "BACKUP_PITR_VERIFIED": "true",
+            "DML_AUTHORIZATION_ID": auth_id,
+        }
+        if overrides:
+            env.update(overrides)
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", script], cwd=repo, env=env, text=True, capture_output=True)
+
+    pending = run_gate()
+    assert pending.returncode != 0
+
+    auth_path.write_text(authorization("APPROVED_FOR_PRODUCTION_DML", True), encoding="utf-8")
+    subprocess.run(["git", "add", auth_relative], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "fixture approved exact fill-only package"], cwd=repo, check=True, capture_output=True)
+    exact = run_gate()
+    assert exact.returncode == 0, exact.stderr
+
+    wrong_digest = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script],
+        cwd=repo,
+        env={
+            **os.environ,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_SHA": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip(),
+            "GITHUB_OUTPUT": str(gh_output),
+            "MANIFEST_PATH": manifest_relative,
+            "EXPECTED_MANIFEST_SHA256": "0" * 64,
+            "PAYLOAD_SHA": payload_sha,
+            "OPERATION": "apply",
+            "APPLY_AUTHORIZED": "true",
+            "BACKUP_PITR_VERIFIED": "true",
+            "DML_AUTHORIZATION_ID": auth_id,
+        },
+        text=True,
+        capture_output=True,
+    )
+    assert wrong_digest.returncode != 0
+
+    wrong_id = run_gate({"DML_AUTHORIZATION_ID": auth_id + "-EXTRA"})
+    assert wrong_id.returncode != 0
+
+
 def test_fg2_fill_only_workflow_never_changes_production_controls() -> None:
     workflow = read(".github/workflows/fg2-fill-only-recovery.yml")
     for forbidden in (

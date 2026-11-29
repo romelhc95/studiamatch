@@ -163,8 +163,11 @@ La pausa y `AUTOMATION_ENABLED=false` son controles que debe revalidar el
 operador; el workflow no los cambia. `Apply` requiere autorización humana y un
 backup/PITR vigente comprobado justo antes, además de la revisión de Production.
 El verificador restaura/espera writers cerrados; no activa el scheduler ni
-programa una corrida natural. El piloto general sigue siendo una propuesta
-local sin IDs reales ni selección tomada de Pro.
+programa una corrida natural. El [paquete local del 2026-11-29](../operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md)
+contiene un manifest exact-ID de modalidad construido desde lecturas Pro, un
+registro DML `PENDING_HUMAN_APPROVAL`, su clasificación exacta y un lote
+ordinario UTEC separado. No se ejecutó ningún writer/provider y el lote
+ordinario exige refrescar sus snapshots si cambia `main`.
 
 ### workflow-opencode
 

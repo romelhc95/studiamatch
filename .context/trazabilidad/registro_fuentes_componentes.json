@@ -591,6 +591,22 @@
       },
       "retention": "Se conserva el archivo existente como salida/historia; el writer puede sobrescribir el destino fijo y no se ejecutó en esta sesión.",
       "evidence": "El path coincide con el destino del writer local; su presencia no demuestra fecha/input/run vigente."
+    },
+    {
+      "pattern": ".context/operaciones/fg2_fill_only/manifests/FG2-FILL-MODE-DATA-ANALYTICS-20261129.json",
+      "paths": [
+        ".context/operaciones/fg2_fill_only/manifests/FG2-FILL-MODE-DATA-ANALYTICS-20261129.json"
+      ],
+      "kind": "manifest operativo exact-ID, generado desde snapshots Pro",
+      "reason": "Bytes canónicos versionados para un único piloto fill-only de modalidad. No es código mantenido ni sustituye el registro DML pendiente; cualquier cambio de snapshot exige reconstrucción, revisión y nuevo digest.",
+      "document": {
+        "path": ".context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md",
+        "anchor": "piloto-fill-only-exacto-solo-mode",
+        "label": "Paquete FG2 fill-only"
+      },
+      "retention": "Preservar junto a su digest solo para la revisión del candidato; no reutilizar tras drift de filas, perfil, payload o main.",
+      "evidence": "El builder real validó IDs, ownership, aliases, hashes, lineage y preservación. Preflight local read-only PASS; no hubo Apply ni proveedor.",
+      "exact_path": true
     }
   ],
   "artifact_families": [
@@ -21532,18 +21548,20 @@
       },
       "data": {
         "state": "verified",
-        "note": "Read paths bind staging, cleansing, enrichment, course and editorial snapshots; writes are delegated to the atomic exact-ID RPC. No real rows were read or changed in this cycle.",
+        "note": "Read paths bind staging, cleansing, enrichment, course and editorial snapshots; writes are delegated to the atomic exact-ID RPC. This cycle captured the exact Pro row through read-only Codex Apps and fed sanitized bytes to the local builder; no Pro row changed.",
         "evidence": [
           "path:scripts/core/fg2_fill_only_recovery.py",
-          "path:db/migrations/20261128000100_fg2_fill_only_recovery.sql"
+          "path:db/migrations/20261128000100_fg2_fill_only_recovery.sql",
+          "path:.context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md"
         ]
       },
       "tests_evidence": {
         "state": "verified",
-        "note": "New contracts and fixtures are mapped below; their current execution result is pending and no PASS is claimed here.",
+        "note": "The extracted exact Apply shell step passed an isolated Git fixture: PENDING rejected, synthetic exact approval accepted, wrong digest and ID rejected. The 42-test H2 controls module and full protected-path guard passed in Docker. The documentation self-test passed; the full checker remains FAIL348 with 348 unchanged, zero new and zero resolved. No remote workflow ran.",
         "evidence": [
-          "path:tests/test_fg2_fill_only_recovery.py",
-          "path:tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql"
+          "path:tests/test_h2_pro_migration_controls.py",
+          "path:tests/test_protected_path_scope_guard.sh",
+          "path:.context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md"
         ]
       },
       "operations": {
@@ -21888,7 +21906,8 @@
     ".context/transferencia.md",
     ".context/trazabilidad/protocolo_constructor.md",
     ".context/trazabilidad/registro_fuentes_componentes.md",
-    ".context/waivers/waiver_h3_static_export.md"
+    ".context/waivers/waiver_h3_static_export.md",
+    ".context/operaciones/dml_authorizations/FG2-FILL-DML-MODE-DATA-ANALYTICS-20261129.md"
   ],
   "document_exclusions": [
     {
