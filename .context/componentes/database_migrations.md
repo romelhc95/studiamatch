@@ -2040,3 +2040,7 @@ Evidencia preservada por proceso; cada catálogo enlaza sus documentos históric
 - [Evidencia histórica de requerimientos e hitos](../catalogos_historicos/requerimientos_hitos.md#documentos-preservados)
 - [Seguimiento y handoffs históricos](../catalogos_historicos/seguimiento_historico.md#documentos-preservados)
 - [Documentación DB sustituida](../catalogos_historicos/database_legacy.md#documentos-preservados)
+
+### Registro JIT fill-only
+
+El [registro JIT fill-only](../operaciones/ddl_authorizations/DDL-FG2-FILL-ONLY-RECOVERY-PRO-20261128.md) vincula el paquete de instalación. Su presencia no ejecuta Apply ni sustituye los gates de Production y backup.
