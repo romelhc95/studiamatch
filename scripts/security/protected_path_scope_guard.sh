@@ -175,6 +175,7 @@ scripts/maintenance/check_db_parity.py
 scripts/maintenance/db_migrate.py
 scripts/maintenance/pro_h3_migration_manifest.py
 scripts/security/protected_path_scope_guard.sh
+scripts/shared/editorial_contract.py
 scripts/shared/site_diagnostics.py
 scripts/shared/enrichment_values.py
 scripts/shared/site_profile_policy.py
