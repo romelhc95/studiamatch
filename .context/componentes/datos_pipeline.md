@@ -155,6 +155,32 @@ Administración permanece como pendiente separado: el artefacto local de #275
 contiene logs de jobs, no un postflight por campos que permita acreditar su
 duración. No se consultó de nuevo la fuente ni se inventó un valor.
 
+## FG2: reparación general fill-only — candidato local 2026-11-28
+
+El mecanismo admite solo solicitudes `exact_ids` para uno a diez cursos ya
+activos/verificados con lineage `staging_raw → cleansed_programs →
+enriched_programs → courses` completo. La primera allowlist contiene duración,
+modalidad, syllabus y objetivos; no reabre filas `discarded`, no cambia el
+selector ordinario, no barre el histórico y no requeuea estados de forma masiva.
+WP-REM-03 clasifica `processing` mediante el predicado vigente del harvester y
+retiene en hold los payloads inválidos con descendientes y cadenas ambiguas.
+
+La escritura no reutiliza el upsert completo de Sync. Una RPC transaccional
+vuelve a comprobar IDs, institución, URLs/aliases, hashes, status, flags de
+curso, ownership editorial, overrides y versión. Escribe solo los campos que
+siguen faltando, recalcula calidad con `h2-quality-v2`, deja la publicación y
+los overrides intactos y registra auditoría/ledger. Valores persistidos
+válidos se pueden reutilizar sin provider; de faltar, el enrichment existente
+opera sin HTTP institucional, con máximo dos intentos por request y valores
+placeholder rechazados. La evidencia de modalidad/provenance debe seguir
+ligada a IDs y URL. Un segundo run completo es no-op; un llenado concurrente se
+revalida tras claim y no pisa el valor.
+
+La ruta nueva es opt-in, manual y fuera del scheduler. Manifest, límites, hash
+de migration, JIT DDL/DML, backup, flags y autorización de Production son
+gates separados. El piloto general no contiene IDs reales ni autoriza provider,
+escritura remota, publicación o activación.
+
 ## FG3: cohorte pública y transición atómica — candidato local 2026-11-15
 
 El candidato selecciona IDs y valores efectivos desde `courses_public_effective`.

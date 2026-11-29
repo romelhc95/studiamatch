@@ -617,7 +617,7 @@ class ProviderOrchestrator:
             self.logger.info(f"Degraded providers moved to end: {', '.join(degraded_names)}")
         return normal + degraded
 
-    def call_with_fallback(self, prompt, clean_fn, validate_fn=None):
+    def call_with_fallback(self, prompt, clean_fn, validate_fn=None, *, max_attempts=None, on_attempt=None):
         """Iterate active providers, apply clean_fn, try jsonrepair on failure.
         Optionally validate parsed payloads before accepting a provider result.
         Returns (parsed_dict, provider_name) on success, or (None, None) if all fail."""
@@ -632,8 +632,14 @@ class ProviderOrchestrator:
                 return False
 
         active = self.get_active_providers()
+        if max_attempts is not None:
+            if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 0:
+                raise ValueError("max_attempts must be a non-negative integer")
+            active = active[:max_attempts]
         for provider in active:
             try:
+                if callable(on_attempt):
+                    on_attempt(provider.name)
                 t0 = time.time()
                 raw = provider.call_fn(prompt)
                 elapsed_ms = int((time.time() - t0) * 1000)

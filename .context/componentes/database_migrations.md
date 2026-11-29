@@ -152,6 +152,29 @@ contrato, mantener la pausa, no reintentar Apply ni hacer DROP; el rollback
 inmediato es volver el código por PR y cualquier DDL compensatorio requiere
 otro JIT. No se ejecutó Report/Apply/Verify remoto en este ciclo.
 
+### migration-20261128000100-fg2-fill-only-recovery
+
+**Path:** [`20261128000100_fg2_fill_only_recovery.sql`](../../db/migrations/20261128000100_fg2_fill_only_recovery.sql)
+
+La migration candidata agrega un ledger de claims exactos y RPCs de
+`claim/apply/fail/read`, junto con un contrato de solo lectura. Depende de los
+helpers `h2_required_missing_fields` y `h2_update_course_quality_impl` de
+`h2-quality-v2`; falla cerrado si no existen. El ledger activa RLS, no tiene
+policies ni grants directos y sus RPCs son `SECURITY DEFINER`, con
+`search_path=pg_catalog` y ejecución exclusiva de `service_role`. `apply`
+revalida identidad/lineage, URL aliases, hash, ownership y estado editorial en
+la misma transacción del write; rellena solo los campos permitidos que siguen
+faltando, y conserva publicación/overrides. Un fill concurrente completo puede
+finalizar el claim como `no_op` sin escribir el curso ni llamar un proveedor.
+
+La migration no ejecuta ni cambia filas. Está incluida en el manifest cerrado
+`fg2-fill-only-recovery`, separado de las migrations instaladas de modalidad y
+onboarding. Tras validación en el runner PostgreSQL 17 efímero, su SHA-256
+local está fijado como `7a997ed025a16674033716198b593b35479d6bb1f6787ca1ea98bfcc2739bad1`.
+No se ha aplicado en ningún ambiente. La ruta manual exige futuro JIT
+DDL/DML específico, `main` y gates Production; instalar el schema no autoriza
+workflow, provider ni schedule.
+
 ## h3-pro-promotion-manifest
 
 ### Preflight offline del registro compartido — corrección P1 de PR 514

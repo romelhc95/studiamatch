@@ -128,9 +128,9 @@
     "integration_projection": {
       "name": "bootstrap inicial del primer Admin — candidato local 2026-11-05",
       "source_set": "Base main 96eb696d53a7f90279afdc4d37fadec10c2056c4 más cinco fuentes nuevas exactas del paquete bootstrap, el path existente del scope guard reclasificado como candidate-only por su cambio y cinco fuentes nuevas exactas del candidato local FG2 H1: scripts/core/fg2_bounded_run.py y sus cuatro pruebas. Las ediciones del manifest y tests existentes siguen asignadas una sola vez en sus grupos originales; no se incorpora otro WIP.; isolated FG3 atomic follow-up adds exactly five new paths: one migration and four PG17/static test paths. Reconciliación 2026-11-18: base desarrollo 9435bdfd5121e804ef5bfe361cc94db6f5481c6b (tree 12087f431ccdc6c3c89d20e784c0170cd1b81067), igual a main 0037f11d0b058158b244d1bb2e1d8a487e2f62c5; cinco paths FG3 nuevos sobre esa base. Los conteos anteriores 328/774/446 siguen siendo el corte histórico 2026-11-15.",
-      "candidate_only_path_count_at_cut": 348,
-      "note": "Corte historico local 2026-11-22: 790 fuentes, 344 candidate-only y 446 relevantes en la proyeccion. Reconciliacion 2026-11-24 del candidato local FG2: 793 fuentes, 347 candidate-only y 446 relevantes. En este candidato de correccion #283, `scripts/shared/site_profile_policy.py` agrega una fuente compartida del runtime; el corte actual se recalcula a 795 fuentes, 348 candidate-only y 447 fuentes proyectadas. Los helpers sinteticos post-#272 siguen siendo candidate-only y no son runtime ni evidencia remota. Los valores 328/774/446 del corte historico 2026-11-15 se conservan como historia. El FAIL integral historico se compara por separado y no se convierte en PASS.",
-      "refresh": "Para el candidato local FG2/H1REQ1 #283, el corte vigente del inventario es 795 fuentes asignadas, 348 candidate-only y 447 fuentes proyectadas. Recalcular al cambiar el paquete; conservar los cortes 2026-11-15, 2026-11-22 y 2026-11-24 como evidencia historica.",
+      "candidate_only_path_count_at_cut": 355,
+      "note": "Corte historico local 2026-11-22: 790 fuentes, 344 candidate-only y 446 relevantes en la proyeccion. Reconciliacion 2026-11-24 del candidato local FG2: 793 fuentes, 347 candidate-only y 446 relevantes. En este candidato de correccion #283, `scripts/shared/site_profile_policy.py` agrega una fuente compartida del runtime; el corte actual se recalcula a 795 fuentes, 348 candidate-only y 447 fuentes proyectadas. Los helpers sinteticos post-#272 siguen siendo candidate-only y no son runtime ni evidencia remota. Los valores 328/774/446 del corte historico 2026-11-15 se conservan como historia. El FAIL integral historico se compara por separado y no se convierte en PASS. El candidato fill-only local del 2026-11-28 agrega siete fuentes candidate-only: el corte vigente queda en 802 fuentes, 355 candidate-only y 447 proyectadas; no altera los cortes históricos anteriores.",
+      "refresh": "Para el candidato local FG2 fill-only del 2026-11-28, el corte vigente es 802 fuentes asignadas, 355 candidate-only y 447 fuentes proyectadas. Recalcular ante cualquier cambio del paquete y conservar los cortes históricos anteriores.",
       "projected_relevant_source_paths_at_cut": 447
     }
   },
@@ -21492,6 +21492,273 @@
           "path:.context/componentes/pipeline.md"
         ]
       }
+    },
+    {
+      "component": "pipeline",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "id": "pipeline-fg2-fill-only-general-recovery",
+      "purpose": "Opt-in exact-ID fill-only FG2 recovery and shared payload/value contracts.",
+      "paths": [
+        "scripts/core/fg2_fill_only_recovery.py",
+        "scripts/core/fg2_payload_contract.py",
+        "scripts/shared/enrichment_values.py"
+      ],
+      "source_document": {
+        "path": ".context/componentes/pipeline.md",
+        "anchor": "fuentes-y-relaciones"
+      },
+      "candidate_only_paths": [
+        "scripts/core/fg2_fill_only_recovery.py",
+        "scripts/core/fg2_payload_contract.py",
+        "scripts/shared/enrichment_values.py"
+      ],
+      "contracts": {
+        "state": "verified",
+        "note": "The opt-in manifest permits exact IDs and four fill-only fields; WP-REM-03 uses the harvester payload predicate and only classifies processing rows. No global queue reset is added.",
+        "evidence": [
+          "path:scripts/core/fg2_fill_only_recovery.py",
+          "path:scripts/core/fg2_payload_contract.py"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "Only the dedicated manual fill-only workflow/CLI consumes this module; the ordinary scheduler does not import it. The workflow has not been executed remotely.",
+        "evidence": [
+          "path:.github/workflows/fg2-fill-only-recovery.yml",
+          "path:.github/workflows/production_pipeline.yml"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "Read paths bind staging, cleansing, enrichment, course and editorial snapshots; writes are delegated to the atomic exact-ID RPC. No real rows were read or changed in this cycle.",
+        "evidence": [
+          "path:scripts/core/fg2_fill_only_recovery.py",
+          "path:db/migrations/20261128000100_fg2_fill_only_recovery.sql"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "New contracts and fixtures are mapped below; their current execution result is pending and no PASS is claimed here.",
+        "evidence": [
+          "path:tests/test_fg2_fill_only_recovery.py",
+          "path:tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "No provider, Pro write, dispatch, workflow publication or scheduler change is authorized in this local cycle.",
+        "evidence": [
+          "path:.context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md",
+          "path:AGENTS.md"
+        ],
+        "resolution": "Cualquier proveedor, DDL, DML, dispatch o configuración permanece bloqueado hasta una autorización humana separada, candidate pin y los controles Production del piloto."
+      },
+      "provenance": {
+        "state": "verified",
+        "note": "Local-only candidate for the authorized general FG2 fill-only recovery cycle; no publication or adoption is implied.",
+        "evidence": [
+          "path:.context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md"
+        ]
+      }
+    },
+    {
+      "component": "database",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "id": "database-migration-20261128000100-fg2-fill-only-recovery",
+      "purpose": "Exact claim ledger and transactional FG2 fill-only recovery RPCs requiring H2 quality-v2.",
+      "paths": [
+        "db/migrations/20261128000100_fg2_fill_only_recovery.sql"
+      ],
+      "source_document": {
+        "path": ".context/componentes/database_migrations.md",
+        "anchor": "migration-20261128000100-fg2-fill-only-recovery"
+      },
+      "candidate_only_paths": [
+        "db/migrations/20261128000100_fg2_fill_only_recovery.sql"
+      ],
+      "contracts": {
+        "state": "verified",
+        "note": "Migration source defines service-role-only security-definer RPCs, exact lineage checks, fill-only writes, audit and ledger. SQL compilation and PG17 transaction/ACL evidence remain pending; migration hash is deliberately unpinned.",
+        "evidence": [
+          "path:db/migrations/20261128000100_fg2_fill_only_recovery.sql",
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "The closed manifest is registered with the DB migrator/workflow and parity verifier; it is not included in another manifest. The manual workflow is local source only.",
+        "evidence": [
+          "path:scripts/maintenance/pro_h3_migration_manifest.py",
+          "path:scripts/maintenance/db_migrate.py",
+          "path:.github/workflows/db-sync-to-pro.yml"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "The SQL file creates schema objects only; no course data, ledger row or Pro schema was changed.",
+        "evidence": [
+          "path:db/migrations/20261128000100_fg2_fill_only_recovery.sql"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "A disposable PG17 SQL fixture is wired to the existing offline runner; it has not yet been executed in this agent sandbox.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "The migration SHA stays fail-closed until PG17 validation. Pro DDL requires a separate future JIT and protected Apply; no SQL ran in this cycle.",
+        "evidence": [
+          "path:scripts/maintenance/pro_h3_migration_manifest.py",
+          "path:.github/workflows/db-sync-to-pro.yml"
+        ],
+        "resolution": "Fijar el hash solo tras PASS PG17; instalar únicamente con JIT DDL y Apply protegido de Production. En este ciclo solo se valida localmente."
+      },
+      "provenance": {
+        "state": "verified",
+        "note": "New local migration for the approved fill-only recovery slice; it does not repeat or alter the installed modality migration.",
+        "evidence": [
+          "path:db/migrations/20261128000100_fg2_fill_only_recovery.sql"
+        ]
+      }
+    },
+    {
+      "component": "infra-release",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "id": "workflow-fg2-fill-only-recovery",
+      "purpose": "Manual main-only Report/Apply/Verify workflow for an exact-ID FG2 fill-only manifest.",
+      "paths": [
+        ".github/workflows/fg2-fill-only-recovery.yml"
+      ],
+      "source_document": {
+        "path": ".context/componentes/infra_release.md",
+        "anchor": "workflow-fg2-fill-only-recovery"
+      },
+      "candidate_only_paths": [
+        ".github/workflows/fg2-fill-only-recovery.yml"
+      ],
+      "contracts": {
+        "state": "verified",
+        "note": "Workflow source is workflow_dispatch-only, shares FG2 concurrency, separates read-only report, reviewed apply and paused verify. It declares no schedule or flag mutation.",
+        "evidence": [
+          "path:.github/workflows/fg2-fill-only-recovery.yml"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "The workflow calls only the dedicated exact-ID CLI and DB RPCs; the ordinary scheduled workflow does not consume it.",
+        "evidence": [
+          "path:.github/workflows/fg2-fill-only-recovery.yml",
+          "path:scripts/core/fg2_fill_only_recovery.py"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "Workflow stages read or write only the named manifest identities through their declared RPC; no workflow was dispatched.",
+        "evidence": [
+          "path:.github/workflows/fg2-fill-only-recovery.yml"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "Static workflow contract cases were added; YAML parser/actionlint execution remains pending.",
+        "evidence": [
+          "path:tests/test_h2_pro_migration_controls.py"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "No dispatch or environment mutation is authorized in this cycle; the workflow has not been published or run.",
+        "evidence": [
+          "path:.github/workflows/fg2-fill-only-recovery.yml",
+          "path:AGENTS.md"
+        ],
+        "resolution": "Esperar revisión/merge humano y autorización separada por corrida; no despachar ni cambiar flags en este ciclo local."
+      },
+      "provenance": {
+        "state": "verified",
+        "note": "A separate manual recovery route was added for the authorized local cycle, without changing the ordinary FG2 schedule.",
+        "evidence": [
+          "path:.github/workflows/fg2-fill-only-recovery.yml",
+          "path:.github/workflows/production_pipeline.yml"
+        ]
+      }
+    },
+    {
+      "component": "pruebas-evidencia",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "id": "tests-fg2-fill-only-general-recovery",
+      "purpose": "Unit, workflow-contract and synthetic PG17 tests for exact-ID fill-only recovery.",
+      "paths": [
+        "tests/test_fg2_fill_only_recovery.py",
+        "tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql"
+      ],
+      "source_document": {
+        "path": ".context/pruebas.md",
+        "anchor": "fg2-fill-only-general-candidato-local-2026-11-28"
+      },
+      "candidate_only_paths": [
+        "tests/test_fg2_fill_only_recovery.py",
+        "tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql"
+      ],
+      "contracts": {
+        "state": "verified",
+        "note": "The tests assert bounded exact IDs, source/payload predicates, four targets, preservation, replay rejection, security and concurrent no-op behavior. Execution results are pending.",
+        "evidence": [
+          "path:tests/test_fg2_fill_only_recovery.py",
+          "path:tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "The Python unit test is selected by the standard test selector; the SQL fixture is called by the existing offline PG17 E2E runner.",
+        "evidence": [
+          "path:tests/test_fg2_fill_only_recovery.py",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "Only deterministic synthetic identities are inserted in a transaction and rolled back by the PG17 fixture; no Pro or provider data is used.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "New cases exist; no execution PASS is claimed until pytest and the offline PG17 runner complete.",
+        "evidence": [
+          "path:tests/test_fg2_fill_only_recovery.py",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "The runner is designed for internal no-egress networking and ephemeral PG17; execution remains pending in this session.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ],
+        "resolution": "La ejecución local del runner PG17 y suites offline quedará registrada con sus resultados; no prueba Pro ni aceptación productiva."
+      },
+      "provenance": {
+        "state": "verified",
+        "note": "Added only to validate the exact local fill-only recovery candidate; these fixtures do not represent actual course IDs.",
+        "evidence": [
+          "path:tests/test_fg2_fill_only_recovery.py",
+          "path:.context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md"
+        ]
+      }
     }
   ],
   "active_documents": [
@@ -21539,6 +21806,7 @@
     ".context/decisiones/ADR-0028_target_release_governance.md",
     ".context/decisiones/README.md",
     ".context/estado_del_proyecto.md",
+    ".context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md",
     ".context/evidencia/h3req1_d04_onboarding_forbidden_2026-10-25.md",
     ".context/evidencia/h3req1_development_integration_package_2026-10-13_r15.md",
     ".context/evidencia/h3req1_development_integration_package_2026-10-14_r16.md",
@@ -21603,10 +21871,11 @@
     ".context/matrices/matriz_hito_004.md",
     ".context/matrices/matriz_hito_005.md",
     ".context/operacion.md",
-    ".context/operaciones/ddl_authorizations/DDL-FG2-PROFILE-ONBOARDING-PRO-20261121.md",
     ".context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126.md",
+    ".context/operaciones/ddl_authorizations/DDL-FG2-PROFILE-ONBOARDING-PRO-20261121.md",
     ".context/operaciones/ddl_authorizations/DDL-H3-EDITORIAL-EXPAND-PRO-20261101.md",
     ".context/operaciones/estandar_prompts_retroalimentados.md",
+    ".context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md",
     ".context/operaciones/matriz_adopcion_db.md",
     ".context/operaciones/plan_maestro_sprint1_h2_h5.md",
     ".context/operaciones/plan_vinculante_nuevo_pedido_2026_08_25.md",

@@ -103,6 +103,9 @@ if local_path_records.count(fg2_ddl_auth_path) != 1:
 fg2_modality_ddl_auth_path = ".context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126.md"
 if local_path_records.count(fg2_modality_ddl_auth_path) != 1:
     raise SystemExit("protected path integration test: exact FG2 modality DDL authorization path is not admitted")
+fg2_fill_only_ddl_auth_path = ".context/operaciones/ddl_authorizations/DDL-FG2-FILL-ONLY-RECOVERY-PRO-20261128.md"
+if local_path_records.count(fg2_fill_only_ddl_auth_path) != 1:
+    raise SystemExit("protected path integration test: exact FG2 fill-only DDL authorization path is not admitted")
 if ".context/operaciones/ddl_authorizations/DDL-H3-EDITORIAL-EXPAND-PRO-20261101.md" not in local_paths:
     raise SystemExit("protected path integration test: existing H3 DDL authorization path was removed")
 h1_match = re.search(
@@ -160,16 +163,23 @@ expected_fg2_full_paths = {
     ".context/componentes/seguridad_tooling.md",
     ".context/database.md",
     ".context/estado_del_proyecto.md",
+    ".context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md",
+    ".context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md",
+    ".context/pruebas.md",
     ".context/evidencias_cliente/sprint_1/paquete_hito_001.md",
     ".context/trazabilidad/registro_fuentes_componentes.json",
     ".context/trazabilidad/registro_fuentes_componentes.md",
     ".github/workflows/db-sync-to-pro.yml",
+    ".github/workflows/fg2-fill-only-recovery.yml",
     ".github/workflows/production_pipeline.yml",
     ".github/workflows/security-audit.yml",
     "db/migrations/20261120120000_fg2_profile_onboarding_state.sql",
     "db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql",
+    "db/migrations/20261128000100_fg2_fill_only_recovery.sql",
     "scripts/core/fg2_bounded_run.py",
     "scripts/core/master_orchestrator.py",
+    "scripts/core/fg2_fill_only_recovery.py",
+    "scripts/core/fg2_payload_contract.py",
     "scripts/core/profile_onboarding.py",
     "scripts/core/universal_harvester.py",
     "scripts/maintenance/check_db_parity.py",
@@ -177,11 +187,14 @@ expected_fg2_full_paths = {
     "scripts/maintenance/pro_h3_migration_manifest.py",
     "scripts/maintenance/seed_site_profiles.py",
     "scripts/security/protected_path_scope_guard.sh",
+    "scripts/shared/editorial_contract.py",
     "scripts/shared/site_diagnostics.py",
+    "scripts/shared/enrichment_values.py",
     "scripts/shared/site_profile_policy.py",
     "scripts/shared/utils.py",
     "tests/fg2_full_pipeline_pg17/assert_state.sql",
     "tests/fg2_full_pipeline_pg17/assert_post272_recovery.sql",
+    "tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql",
     "tests/fg2_full_pipeline_pg17/fixture_schema.sql",
     "tests/fg2_full_pipeline_pg17/inject_one_cleansing_failure.sql",
     "tests/fg2_full_pipeline_pg17/prepare_approved_lot.py",
@@ -198,6 +211,7 @@ expected_fg2_full_paths = {
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py",
     "tests/test_protected_path_scope_guard.sh",
     "tests/test_fg2_bounded_orchestration.py",
+    "tests/test_fg2_fill_only_recovery.py",
     "tests/test_fg2_bounded_run.py",
     "tests/test_fg2_bounded_workflow.py",
     "tests/test_fg2_profile_onboarding.py",
@@ -211,22 +225,31 @@ expected_fg2_full_paths = {
 }
 fg2_full_records = [line.strip() for line in fg2_full_match.group("body").splitlines() if line.strip()]
 fg2_full_paths = set(fg2_full_records)
-if len(fg2_full_records) != 57 or fg2_full_paths != expected_fg2_full_paths:
+if len(fg2_full_records) != 68 or fg2_full_paths != expected_fg2_full_paths:
     raise SystemExit("protected path integration test: full-FG2 allowlist differs from exact candidate inventory")
 if any(any(char in path for char in "*?[]") or path.startswith("/") or ".." in path.split("/") for path in fg2_full_paths):
     raise SystemExit("protected path integration test: full-FG2 allowlist contains a wildcard or unsafe path")
 for neighbor in (
     "scripts/core/profile_onboarding_extra.py",
+    "scripts/core/fg2_fill_only_recovery_extra.py",
+    "scripts/core/fg2_payload_contract_extra.py",
     "scripts/shared/utils_extra.py",
+    "scripts/shared/enrichment_values_extra.py",
     "scripts/maintenance/pro_h3_migration_manifest_extra.py",
     "scripts/maintenance/seed_site_profiles_extra.py",
     "scripts/shared/site_profile_policy_extra.py",
     ".github/workflows/db-sync-to-pro-extra.yml",
+    ".github/workflows/fg2-fill-only-recovery-extra.yml",
     "db/migrations/20261125152449_fg2_enrichment_modality_provenance_extra.sql",
+    "db/migrations/20261128000100_fg2_fill_only_recovery_extra.sql",
     "db/migrations/20261120120000_fg2_profile_onboarding_state_extra.sql",
     "tests/fg2_full_pipeline_pg17/run-extra.sh",
     "tests/fg2_full_pipeline_pg17/prepare_approved_lot_extra.py",
     "tests/fg2_full_pipeline_pg17/assert_post272_recovery_extra.sql",
+    "tests/fg2_full_pipeline_pg17/assert_fill_only_recovery_extra.sql",
+    "tests/test_fg2_fill_only_recovery_extra.py",
+    ".context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28-extra.md",
+    ".context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28-extra.md",
     "tests/fg2_full_pipeline_pg17/prepare_post272_recovery_extra.py",
     "tests/fg2_full_pipeline_pg17/prepare_post272_recovery_extra.sql",
     ".context/componentes/pipeline_extra.md",
@@ -339,6 +362,9 @@ for neighbor in (
     ".context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126-extra.md",
     ".context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261127.md",
     ".context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126.md.bak",
+    ".context/operaciones/ddl_authorizations/DDL-FG2-FILL-ONLY-RECOVERY-PRO-20261129.md",
+    ".context/operaciones/ddl_authorizations/DDL-FG2-FILL-ONLY-RECOVERY-PRO-20261128.md.bak",
+    ".context/operaciones/ddl_authorizations/DDL-FG2-FILL-ONLY-OTHER-PRO-20261128.md",
 ):
     if neighbor in local_paths or any(re.search(pattern, neighbor) for pattern in patterns):
         raise SystemExit(f"protected path integration test: neighboring FG2 modality DDL path is admitted: {neighbor}")
@@ -960,7 +986,7 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
     if result.returncode == 0:
         raise SystemExit("protected path candidate regression: invalid baseline scope did not fail closed")
 
-print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H1_exact_paths=22|FG2_full_exact_paths=57|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
+print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H1_exact_paths=22|FG2_full_exact_paths=68|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
 PY
 
 printf '%s\n' 'protected-path-scope-regressions=PASS|ordinary=3|newline=1|controls=1|malformed=3|unmanifested_h3=2'

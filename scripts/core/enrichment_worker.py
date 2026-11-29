@@ -1417,7 +1417,7 @@ class EnrichmentWorker:
             enriched['categories'] = [pre_extracted['category_hint']]
         return enriched
 
-    def _call_llm_for_pillars(self, name, description, inst_id=None, extracted_sections=None, woocommerce_data=None, regex_data=None, pre_extracted=None):
+    def _call_llm_for_pillars(self, name, description, inst_id=None, extracted_sections=None, woocommerce_data=None, regex_data=None, pre_extracted=None, *, max_provider_attempts=None, on_provider_attempt=None):
         # Fase 77: Early-exit — si todos los providers están degradados, smart mock directo
         if self._mock_only:
             self._abort_controlled_enrichment("provider_runtime", "mock_only_mode")
@@ -1487,10 +1487,12 @@ REGLAS CRÍTICAS:
 
 Esquema: {{"official_name": "", "duration_text": "", "duration_months": 0, "total_cost_est": null, "requirements": [], "graduate_profile": "", "target_audience": "", "objectives": "", "benefits": "", "certification": "", "curriculum_summary": {{"pilares": []}}, "modality": "Presencial|Remoto|Híbrido", "primary_campus": "", "degree_type": "Maestría|Especialización|Diplomado|Curso|Taller|Bootcamp", "start_date": null, "categories": [], "difficulty_level": "", "ai_summary": ""}}"""
 
+        provider_options = {"validate_fn": _matches_openai_pillars_schema}
+        if max_provider_attempts is not None:
+            provider_options["max_attempts"] = max_provider_attempts
+            provider_options["on_attempt"] = on_provider_attempt
         result, provider_name = self.orchestrator.call_with_fallback(
-            prompt,
-            self._clean_json_response,
-            validate_fn=_matches_openai_pillars_schema,
+            prompt, self._clean_json_response, **provider_options
         )
         if result is not None and provider_name is not None:
             if self.require_real_provider and _is_mock_provider_name(provider_name):
@@ -1604,7 +1606,12 @@ Esquema: {{"official_name": "", "duration_text": "", "duration_months": 0, "tota
                     break
         return sections
 
-    def enrich_record(self, cleansed):
+    def enrich_record(self, cleansed, *, persist=True, max_provider_attempts=None):
+        self.last_provider_attempts = 0
+
+        def record_provider_attempt(_provider_name):
+            self.last_provider_attempts += 1
+
         self._verify_fg2_manifest_url_identity(cleansed)
         c_id, name, desc = cleansed['id'], cleansed['clean_name'], cleansed['clean_description']
         inst_id = cleansed.get('institution_id')
@@ -1630,7 +1637,20 @@ Esquema: {{"official_name": "", "duration_text": "", "duration_months": 0, "tota
             regex_data['start_date'] = str(cleansing_meta['regex_start_date'])
         logger.info(f"--- Procesando: {name} ---")
         try:
-            enriched, provider_name = self._call_llm_for_pillars(name, desc, inst_id, extracted_sections=sections, woocommerce_data=woo_data, regex_data=regex_data, pre_extracted=modality_safe_pre_extracted)
+            provider_options = {}
+            if max_provider_attempts is not None:
+                provider_options["max_provider_attempts"] = max_provider_attempts
+                provider_options["on_provider_attempt"] = record_provider_attempt
+            enriched, provider_name = self._call_llm_for_pillars(
+                name,
+                desc,
+                inst_id,
+                extracted_sections=sections,
+                woocommerce_data=woo_data,
+                regex_data=regex_data,
+                pre_extracted=modality_safe_pre_extracted,
+                **provider_options,
+            )
             if provider_name is None:
                 self._abort_controlled_enrichment("provider_result", "real_provider_result_missing")
             is_mock = provider_name is None
@@ -1783,6 +1803,9 @@ Esquema: {{"official_name": "", "duration_text": "", "duration_months": 0, "tota
                 "is_mock_data": is_mock,
                 "metadata": metadata,
             }
+
+            if not persist:
+                return save_data
 
             # 🛡️ Guardar en enriched_programs con toda la metadata de 14 pilares
             rpc_data = [{

@@ -10,6 +10,10 @@ import pytest
 
 from scripts.maintenance import check_db_parity, db_migrate
 from scripts.maintenance.pro_h3_migration_manifest import (
+    FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME,
+    FG2_FILL_ONLY_RECOVERY_MIGRATION,
+    FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256,
+    FG2_FILL_ONLY_RECOVERY_MIGRATIONS,
     FG2_MODALITY_PROVENANCE_MANIFEST_NAME,
     FG2_MODALITY_PROVENANCE_MIGRATION,
     FG2_MODALITY_PROVENANCE_MIGRATION_SHA256,
@@ -20,6 +24,7 @@ from scripts.maintenance.pro_h3_migration_manifest import (
     FG2_PROFILE_ONBOARDING_MIGRATIONS,
     H3_PRO_MIGRATIONS,
     validate_fg2_modality_provenance_manifest_tree,
+    validate_fg2_fill_only_recovery_manifest_tree,
     validate_fg2_profile_onboarding_manifest_tree,
 )
 
@@ -54,6 +59,16 @@ def test_db_migrate_requires_closed_manifest_for_pro() -> None:
     assert validate_fg2_modality_provenance_manifest_tree(ROOT / "db/migrations") == (
         FG2_MODALITY_PROVENANCE_MIGRATION_SHA256
     )
+    assert db_migrate.PRO_MIGRATION_MANIFESTS[FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME] == (
+        FG2_FILL_ONLY_RECOVERY_MIGRATION,
+    )
+    if FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256 == "TO_BE_PINNED_AFTER_SQL_VALIDATION":
+        with pytest.raises(ValueError, match="hash differs"):
+            validate_fg2_fill_only_recovery_manifest_tree(ROOT / "db/migrations")
+    else:
+        assert validate_fg2_fill_only_recovery_manifest_tree(ROOT / "db/migrations") == (
+            FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256
+        )
     assert 'parser.error("--manifest es obligatorio para Pro")' in text
     assert "--only no esta permitido con --env pro" in text
     assert "resolve_migration_files(requested_migrations)" in text
@@ -169,6 +184,138 @@ def test_fg2_modality_target_verification_checks_definition_and_acl(monkeypatch)
     assert any("cuerpo desplegado" in error for error in errors)
 
 
+def test_fg2_fill_only_migration_has_exact_fill_contract_and_service_role_ledger_read() -> None:
+    migration = read("db/migrations/20261128000100_fg2_fill_only_recovery.sql")
+    assert "course_preserved_snapshot" in migration
+    assert "enriched_preserved_snapshot" in migration
+    assert "editorial_preserved_snapshot" in migration
+    assert "private.fg2_fill_only_preserved_course" in migration
+    assert "private.fg2_fill_only_preserved_enriched" in migration
+    assert "private.fg2_fill_only_preserved_editorial" in migration
+    assert "public.fg2_read_fill_only_recovery(text,text)" in migration
+    assert "'read_service_role_only'" in migration
+    assert "'function_count'" in migration
+    assert "TO service_role" in migration
+    assert "REVOKE ALL ON TABLE public.fg2_fill_only_recovery_requests FROM PUBLIC, anon, authenticated, service_role" in migration
+    assert "logical_write_rows',0,'ledger_write_rows',1" in migration
+    assert "to_regprocedure('private.h2_required_missing_fields(public.courses,jsonb)') IS NULL" in migration
+    assert "to_regprocedure('private.h2_update_course_quality_impl(uuid,text[],jsonb,jsonb,text,text)') IS NULL" in migration
+    assert "SET search_path = pg_catalog" in migration
+    assert "SET search_path = pg_catalog, public, private" not in migration
+    assert "empty fill-only result cannot finalize while an authorized target is missing" in migration
+    assert "p_request_id IS NULL OR p_request_id !~" in migration
+    assert db_migrate.apply_migration(
+        object(), "db/migrations/20261128000100_fg2_fill_only_recovery.sql", dry_run=True
+    ) is True
+
+
+def test_fg2_fill_only_target_verification_pins_all_rpc_sources_and_acl(monkeypatch) -> None:
+    functions = {
+        "fg2_claim_fill_only_recovery": "p_entry jsonb, p_manifest_sha256 text, p_candidate_sha text",
+        "fg2_apply_fill_only_recovery": "p_request_id text, p_manifest_sha256 text, p_provider_used text, p_course_fields jsonb, p_enriched_fields jsonb, p_modality_provenance jsonb, p_result_sha256 text",
+        "fg2_fail_fill_only_recovery": "p_request_id text, p_manifest_sha256 text, p_failure_code text",
+        "fg2_read_fill_only_recovery": "p_request_id text, p_manifest_sha256 text",
+    }
+    contract_functions = {}
+    for name, arguments in functions.items():
+        contract_functions[name] = {
+            "identity_arguments": arguments,
+            "return_type": "jsonb",
+            "language": "plpgsql",
+            "volatility": "v",
+            "security_definer": True,
+            "search_path": ["search_path=pg_catalog"],
+            "source": check_db_parity._expected_fg2_fill_only_function_source(name),
+            "anon_can_execute": False,
+            "authenticated_can_execute": False,
+            "service_role_can_execute": True,
+        }
+    contract = {
+        "schema_version": 1,
+        "function_count": 4,
+        "functions": contract_functions,
+        "table_exists": True,
+        "table_rls_enabled": True,
+        "table_has_no_policies": True,
+        "table_no_direct_role_access": True,
+        "claim_service_role_only": True,
+        "apply_service_role_only": True,
+        "fail_service_role_only": True,
+        "read_service_role_only": True,
+        "schema_contract_service_role_only": True,
+        "helper_service_role_denied": True,
+        "quality_dependencies_present": True,
+    }
+
+    class Response:
+        def __init__(self, status_code: int, body: dict | None = None) -> None:
+            self.status_code = status_code
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    monkeypatch.setattr(
+        check_db_parity, "service_select",
+        lambda *_args, **_kwargs: [{"name": FG2_FILL_ONLY_RECOVERY_MIGRATION}],
+    )
+    monkeypatch.setattr(
+        check_db_parity, "service_get",
+        lambda *_args, **_kwargs: Response(200, contract),
+    )
+    monkeypatch.setattr(
+        check_db_parity, "public_get",
+        lambda *_args, **_kwargs: Response(403),
+    )
+
+    status, errors = check_db_parity.check_fg2_fill_only_recovery_manifest_contract(
+        object(), FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME
+    )
+    assert status == "OK", errors
+    contract["read_service_role_only"] = False
+    status, errors = check_db_parity.check_fg2_fill_only_recovery_manifest_contract(
+        object(), FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME
+    )
+    assert status == "ERROR"
+    assert any("read_service_role_only" in error for error in errors)
+    contract["read_service_role_only"] = True
+    contract["quality_dependencies_present"] = False
+    status, errors = check_db_parity.check_fg2_fill_only_recovery_manifest_contract(
+        object(), FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME
+    )
+    assert status == "ERROR"
+    assert any("quality_dependencies_present" in error for error in errors)
+
+
+def test_fg2_fill_only_workflow_is_manual_exact_id_and_separately_gated() -> None:
+    workflow = read(".github/workflows/fg2-fill-only-recovery.yml")
+    assert "workflow_dispatch:" in workflow
+    assert not __import__("re").search(r"(?m)^\s+schedule:", workflow)
+    assert "group: studiamatch-fg2-${{ github.ref }}" in workflow
+    assert "cancel-in-progress: false" in workflow
+    assert "FG2-FILL-[A-Z0-9]" in workflow
+    assert "git merge-base --is-ancestor \"$PAYLOAD_SHA\" \"$GITHUB_SHA\"" in workflow
+    assert "Environment: Production" in workflow or "environment: Production" in workflow
+    assert "APPLY_AUTHORIZED: ${{ inputs.apply_authorized }}" in workflow
+    assert "BACKUP_PITR_VERIFIED: ${{ inputs.backup_pitr_verified }}" in workflow
+    assert "Status: APPROVED_FOR_PRODUCTION_DML" in workflow
+    assert "PRODUCTION_WRITERS_PAUSED" in workflow
+    assert "automation disabled and writer pause restored" in workflow
+    assert "provider_needed" in workflow
+    assert "xwhtiqmboljkshrtviyw.supabase.co" in workflow
+    assert "--preflight" in workflow and "--verify" in workflow and "--apply" in workflow
+    assert "actions/runs?branch=main&status=in_progress" in workflow
+
+
+def test_fg2_fill_only_workflow_never_changes_production_controls() -> None:
+    workflow = read(".github/workflows/fg2-fill-only-recovery.yml")
+    for forbidden in (
+        "gh variable set", "gh variable delete", "gh api --method PATCH",
+        "gh api --method POST", "SUPABASE_ACCESS_TOKEN", "schedule:",
+    ):
+        assert forbidden not in workflow
+
+
 def test_h3_pro_manifest_is_closed_pinned_and_has_h2_compat_preflight() -> None:
     manifest = read("scripts/maintenance/pro_h3_migration_manifest.py")
     migrator = read("scripts/maintenance/db_migrate.py")
@@ -202,11 +349,13 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     assert "h3-editorial-expand" in text
     assert "fg2-profile-onboarding" in text
     assert "fg2-modality-provenance" in text
+    assert "fg2-fill-only-recovery" in text
     assert "h3-editorial-expand" in manifest_allowlist
     assert 'test "${GITHUB_REF_NAME}" = "main"' in text
     assert 'case "$MIGRATION_MANIFEST" in' in text
     assert "validate_h3_manifest_tree" in text
     assert "validate_fg2_profile_onboarding_manifest_tree" in text
+    assert "validate_fg2_fill_only_recovery_manifest_tree" in text
     assert "--h3-manifest \"$MIGRATION_MANIFEST\"" in text
     assert "h2_expected_eligible_count:" in text
     assert "h2_expected_cohort_digest:" in text
@@ -253,8 +402,10 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     )[1].split(";;", 1)[0]
     assert 'check_db_parity.py --env pro --target-only --fg2-manifest "$MIGRATION_MANIFEST"' in text
     assert 'check_db_parity.py --env pro --target-only --fg2-modality-manifest "$MIGRATION_MANIFEST"' in text
+    assert 'check_db_parity.py --env pro --target-only --fg2-fill-only-manifest "$MIGRATION_MANIFEST"' in text
     assert 'Authorized FG2 migration SHA256: ${fg2_migration_sha}' in authorization_gate_run
     assert 'Authorized FG2 modality migration SHA256: ${fg2_modality_migration_sha}' in authorization_gate_run
+    assert 'Authorized FG2 fill-only migration SHA256: ${fg2_fill_only_migration_sha}' in authorization_gate_run
 
 
 def test_fg2_report_and_verify_are_read_only_and_apply_requires_jit() -> None:
@@ -362,7 +513,7 @@ def test_shared_manifest_registry_needs_only_standard_library() -> None:
     code = (
         "import sys; sys.path.insert(0, 'scripts'); "
         "from maintenance.pro_h3_migration_manifest import PRO_MIGRATION_MANIFESTS; "
-            "assert len(PRO_MIGRATION_MANIFESTS) == 8; "
+            "assert len(PRO_MIGRATION_MANIFESTS) == 9; "
         "assert not {'requests', 'dotenv', 'shared.db_client'} & sys.modules.keys()"
     )
     result = subprocess.run(

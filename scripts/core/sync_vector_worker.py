@@ -36,6 +36,7 @@ from scripts.core.fg2_bounded_run import (
     uuid_in_filter,
 )
 from shared.editorial_contract import CONTRACT_VERSION, canonical_quality_hash, compute_editorial_state
+from shared.enrichment_values import curriculum_summary_to_text
 from integrity_ping import is_safe_public_url
 from shared.roi_engine import (
     compute_roi,
@@ -207,27 +208,7 @@ class SyncVectorWorker:
     @staticmethod
     def _curriculum_to_text(curriculum_summary):
         """Convert enrichment JSON into plain text accepted by courses.syllabus."""
-        if not curriculum_summary:
-            return None
-        if isinstance(curriculum_summary, str):
-            stripped = curriculum_summary.strip()
-            if not stripped or stripped in ("{}", "[]"):
-                return None
-            try:
-                curriculum_summary = json.loads(stripped)
-            except json.JSONDecodeError:
-                return stripped
-        if isinstance(curriculum_summary, dict):
-            pilares = curriculum_summary.get('pilares')
-            if isinstance(pilares, list):
-                lines = [f"- {str(item).strip()}" for item in pilares if str(item or '').strip()]
-                return "\n".join(lines) if lines else None
-            values = [str(v).strip() for v in curriculum_summary.values() if isinstance(v, str) and v.strip()]
-            return "\n".join(values) if values else None
-        if isinstance(curriculum_summary, list):
-            lines = [f"- {str(item).strip()}" for item in curriculum_summary if str(item or '').strip()]
-            return "\n".join(lines) if lines else None
-        return str(curriculum_summary).strip() or None
+        return curriculum_summary_to_text(curriculum_summary)
 
     def get_pending_enriched(self, limit=500, institution_id=None, cohort_manifest=None):
         if cohort_manifest is not None:
