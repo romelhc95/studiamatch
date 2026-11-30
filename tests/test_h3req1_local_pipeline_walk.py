@@ -221,6 +221,10 @@ class SyntheticPipelineAdapter:
         if table == "institution_site_profiles":
             return [self.profile]
         rows = self.tables.get(table, [])
+        id_marker = "id=eq."
+        if filters.startswith(id_marker) or f"&{id_marker}" in filters:
+            row_id = filters.split(id_marker, 1)[1].split("&", 1)[0]
+            rows = [row for row in rows if str(row.get("id")) == row_id]
         url = self._url_from_filter(filters)
         if url:
             from urllib.parse import unquote
@@ -380,7 +384,10 @@ class FailingCourseUpsertAdapter(SyntheticPipelineAdapter):
         return super().upsert(table, data, **kwargs)
 
 
-def run_pipeline_walk() -> None:
+def run_pipeline_walk(
+    course_html: str = COURSE_HTML,
+    provider_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     profile = {
         "institution_id": INSTITUTION_ID,
         "site_type": "traditional_ssr",
@@ -403,7 +410,7 @@ def run_pipeline_walk() -> None:
         if url == f"{BASE_URL}/sitemap.xml":
             return SyntheticResponse(url, SITEMAP, "application/xml")
         if url == COURSE_URL:
-            return SyntheticResponse(url, COURSE_HTML, "text/html; charset=utf-8")
+            return SyntheticResponse(url, course_html, "text/html; charset=utf-8")
         return None
 
     async def no_network_bfs(_start_url: str, _existing_urls: set[str]) -> None:
@@ -422,7 +429,7 @@ def run_pipeline_walk() -> None:
     staged = harvester._save_to_staging(pending)
     assert staged["status"] == "pending"
     assert "Programa de Analítica Aplicada" in staged["raw_html"]
-    assert staged["content_hash"] == hashlib.sha256(COURSE_HTML.encode()).hexdigest()
+    assert staged["content_hash"] == hashlib.sha256(course_html.encode()).hexdigest()
 
     cleanser = CleansingWorker(db_client=adapter)
     assert cleanser.process_batch([staged]) == 1
@@ -469,13 +476,15 @@ def run_pipeline_walk() -> None:
         "difficulty_level": "intermediate",
         "ai_summary": "Formación aplicada en analítica con un proyecto basado en datos sintéticos.",
     }
+    if provider_overrides:
+        simulated.update(provider_overrides)
     enricher._call_llm_for_pillars = lambda *_args, **_kwargs: (dict(simulated), "synthetic-provider")
     assert enricher.enrich_record(cleansed) is True
     enriched = adapter.tables["enriched_programs"][0]
     assert enriched["id"] == ENRICHED_ID
     assert enriched["is_mock_data"] is False
     assert enriched["provider_used"] == "synthetic-provider"
-    assert enriched["duration_months"] == 6
+    assert enriched["duration_months"] == int(float(simulated.get("duration_months") or 0))
     assert enriched["total_cost_est"] == 1250.0
 
     with patch.object(sync_vector_module, "get_db_client", return_value=adapter):
@@ -502,8 +511,8 @@ def run_pipeline_walk() -> None:
             "url": staged["url"],
             "content_sha256": staged["content_hash"],
         },
-        "cleansed": {"id": cleansed["id"], "name": cleansed["clean_name"], "status": cleansed["status"], "price_pen": cleansed["base_price"]},
-        "enriched": {"id": enriched["id"], "name": enriched["official_name"], "status": enriched["status"], "provider": enriched["provider_used"], "is_mock_data": enriched["is_mock_data"]},
+        "cleansed": {"id": cleansed["id"], "name": cleansed["clean_name"], "status": cleansed["status"], "price_pen": cleansed["base_price"], "modality": cleansed["modality"], "modality_evidence": cleansed["metadata"]["modality_evidence"]},
+        "enriched": {"id": enriched["id"], "name": enriched["official_name"], "status": enriched["status"], "provider": enriched["provider_used"], "is_mock_data": enriched["is_mock_data"], "duration_text": enriched["duration_text"], "duration_months": enriched["duration_months"], "modality": enriched["modality"], "modality_provenance": enriched["metadata"]["field_provenance"]["modality"]},
         "course": course,
         "discarded": {"id": discarded_staging["id"], "status": discarded_staging["status"], "published": False},
         "same_identity_across_pipeline": all((
@@ -515,10 +524,76 @@ def run_pipeline_walk() -> None:
     output = os.environ.get("H3_LOCAL_PIPELINE_RESULT")
     if output:
         Path(output).write_text(json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return result
 
 
 def test_h3req1_local_pipeline_walk() -> None:
     run_pipeline_walk()
+
+
+def test_http_scraper_preserves_full_html_after_legacy_cutoff_through_sync() -> None:
+    prefix = "<!doctype html><html>" + (" " * 50_001)
+    html_a = prefix + COURSE_HTML.split("<html>", 1)[1]
+    html_a = html_a.replace("</html>", "<!-- tail version A --></html>")
+    html_b = html_a.replace("tail version A", "tail version B")
+
+    provider_without_modality = {"modality": None, "duration_text": None, "duration_months": None}
+    result_a = run_pipeline_walk(html_a, provider_without_modality)
+    result_b = run_pipeline_walk(html_b, provider_without_modality)
+
+    expected_a = hashlib.sha256(html_a.encode("utf-8")).hexdigest()
+    expected_b = hashlib.sha256(html_b.encode("utf-8")).hexdigest()
+    assert result_a["staging"]["content_sha256"] == expected_a
+    assert result_b["staging"]["content_sha256"] == expected_b
+    assert expected_a != expected_b
+    assert result_a["cleansed"]["name"] == "Analítica Aplicada"
+    assert result_a["cleansed"]["price_pen"] == 1250.0
+    assert result_a["cleansed"]["modality"] == "Remoto"
+    assert result_a["cleansed"]["modality_evidence"]["source_content_sha256"] == expected_a
+    assert result_a["enriched"]["modality"] == "Remoto"
+    assert result_a["enriched"]["modality_provenance"]["source"] == "cleansed_programs"
+    assert result_a["enriched"]["modality_provenance"]["evidence"]["source_content_sha256"] == expected_a
+    assert result_a["enriched"]["duration_text"] is None
+    assert result_a["enriched"]["modality"] == result_a["course"]["mode"]
+    assert normalize_url(result_a["course"]["url"]) == normalize_url(COURSE_URL)
+    assert result_a["same_identity_across_pipeline"] is True
+
+
+def test_controlled_http_transport_enforces_inclusive_utf8_byte_limit() -> None:
+    byte_limit = harvester_module.CONTROLLED_RESPONSE_BODY_LIMIT_BYTES
+    assert byte_limit == 2 * 1024 * 1024
+    prefix = "<html><title>Ánalítica</title></html>".encode("utf-8")
+    body = prefix + (b" " * (byte_limit - len(prefix)))
+
+    class Session:
+        def __init__(self, response: SyntheticStreamingResponse) -> None:
+            self.response = response
+
+        async def get(self, *_args: Any, **_kwargs: Any) -> SyntheticStreamingResponse:
+            return self.response
+
+    split_at = body.index("Á".encode("utf-8")) + 1
+    accepted = SyntheticStreamingResponse(
+        COURSE_URL, [body[:split_at], body[split_at:]]
+    )
+    received = asyncio.run(
+        harvester_module._request_with_body_limit(
+            Session(accepted), COURSE_URL, "synthetic", 25
+        )
+    )
+    assert received.content == body
+    assert received.text == body.decode("utf-8")
+    assert len(received.text) < len(received.content)
+
+    oversized = SyntheticStreamingResponse(COURSE_URL, [body, b"x"])
+    with pytest.raises(harvester_module.ResponseBodyTooLarge):
+        asyncio.run(
+            harvester_module._request_with_body_limit(
+                Session(oversized), COURSE_URL, "synthetic", 25
+            )
+        )
+    assert oversized.closed is True
+    assert oversized.yielded_bytes == byte_limit + 1
 
 
 def test_cleansing_rpc_failure_preserves_pending_row_for_safe_recovery() -> None:
@@ -792,7 +867,7 @@ def test_controlled_refresh_of_known_course_creates_manifest_entry_and_keeps_edi
         "field_sources": {"name": "manual_override"},
         "field_timestamps": {"name": "2026-10-30T12:00:00+00:00"},
         "manual_updated_at": "2026-10-30T12:00:00+00:00",
-        "editorial_status": "active",
+        "editorial_status": "pending_review",
     }
     adapter.tables["course_editorial_state"].append(manual_state)
     preflight = validate_controlled_profile(institution, profile)
@@ -840,7 +915,9 @@ def test_controlled_refresh_of_known_course_creates_manifest_entry_and_keeps_edi
     class CourseSession:
         async def get(self, url: str, **_kwargs: Any) -> SyntheticResponse:
             assert url == COURSE_URL
-            return SyntheticResponse(url, COURSE_HTML, "text/html; charset=utf-8")
+            return SyntheticResponse(url, course_html, "text/html; charset=utf-8")
+
+    course_html = COURSE_HTML.replace("<html>", "<html>" + (" " * 50_001), 1)
 
     pending = asyncio.run(harvester._scrape_http(CourseSession(), COURSE_URL))
     assert pending is not None
@@ -849,7 +926,8 @@ def test_controlled_refresh_of_known_course_creates_manifest_entry_and_keeps_edi
     assert len(adapter.tables["staging_raw"]) == 1
     assert existing_staging["status"] == "pending"
     assert staged["status"] == "pending"
-    assert staged["content_hash"] == hashlib.sha256(COURSE_HTML.encode()).hexdigest()
+    expected_content_hash = hashlib.sha256(course_html.encode("utf-8")).hexdigest()
+    assert staged["content_hash"] == expected_content_hash
 
     budget_snapshot = harvester.request_budget.snapshot()
     assert budget_snapshot == {"http_requests": 1, "unique_urls": 1}
@@ -862,7 +940,7 @@ def test_controlled_refresh_of_known_course_creates_manifest_entry_and_keeps_edi
             "course_id": COURSE_ID,
             "url_sha256": hashlib.sha256(COURSE_URL.encode()).hexdigest(),
             "cleansed_url_sha256": cleansed_url_sha256(COURSE_URL),
-            "content_sha256": staged["content_hash"],
+            "content_sha256": expected_content_hash,
             "kind": "refresh_existing",
         }
     ]
@@ -888,7 +966,9 @@ def test_controlled_refresh_of_known_course_creates_manifest_entry_and_keeps_edi
         "objectives": "Modelar datos",
         "benefits": "Proyecto práctico",
         "certifications": "Constancia sintética",
-        "modality": "online",
+        "modality": None,
+        "duration_text": None,
+        "duration_months": None,
         "primary_campus": "Virtual",
         "degree_type": "Curso",
         "start_date": "2027-04-01",
@@ -899,6 +979,11 @@ def test_controlled_refresh_of_known_course_creates_manifest_entry_and_keeps_edi
     enricher._call_llm_for_pillars = lambda *_args, **_kwargs: (dict(simulated), "synthetic-provider")
     assert enricher.enrich_record(cleansed) is True
     enriched = adapter.tables["enriched_programs"][0]
+    modality_provenance = enriched["metadata"]["field_provenance"]["modality"]
+    assert modality_provenance["source"] == "cleansed_programs"
+    assert modality_provenance["evidence"]["source_content_sha256"] == expected_content_hash
+    assert modality_provenance["value"] == "Remoto"
+    assert enriched["duration_text"] is None
 
     with patch.object(sync_vector_module, "get_db_client", return_value=adapter):
         syncer = _enable_synthetic_sync_fixture(SyncVectorWorker())
@@ -907,8 +992,10 @@ def test_controlled_refresh_of_known_course_creates_manifest_entry_and_keeps_edi
     quality = next(event for event in adapter.status_events if event["status"] == "quality-updated")
     assert quality["field_sources"]["name"] == "manual_override"
     assert manual_state["manual_overrides"]["name"] == "Nombre editorial vigente"
+    assert manual_state["editorial_status"] == "pending_review"
     assert enriched["status"] == "synced"
     assert adapter.tables["courses"][0]["id"] == COURSE_ID
+    assert adapter.tables["courses"][0]["name"] == "Old pipeline title"
 
 
 def test_default_controlled_transport_pins_dns_and_disables_environment_proxy(
