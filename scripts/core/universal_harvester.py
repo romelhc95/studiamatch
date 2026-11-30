@@ -2194,7 +2194,11 @@ class UniversalHarvester:
                 raise HarvesterPartialError(f"redirected to excluded URL: {_safe_url_label(eff_url)}")
             if can_url and not self._is_valid_crawl_url(can_url):
                 raise HarvesterPartialError(f"canonical URL is excluded: {_safe_url_label(can_url)}")
-            raw_html = response.text[:50000]
+            # The request transport enforces the response byte ceiling before
+            # materializing this body. Do not truncate by characters here:
+            # it drops trailing evidence and makes the stored digest represent
+            # only a prefix of the fetched response.
+            raw_html = response.text
             if not raw_html.strip():
                 raise HarvesterPartialError(f"empty HTML payload for {_safe_url_label(url)}")
             discovered_row = self._discovered_rows_by_url.get(normalize_url(url))
