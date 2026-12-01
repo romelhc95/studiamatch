@@ -76,6 +76,24 @@ flowchart TD
   I --> Courses
 ```
 
+## FG2 contrato de identidad y publicación
+
+La frontera entre Harvester y los workers conserva identidad por
+`canonical_url → effective_url → url` y valida aparte el digest de URL
+original, contenido, institution_id, estado y bindings. `reviewed_exact` y la
+rotación programada comparten los límites/gates y los estados protegidos; la
+recuperación no fuerza `discarded` a `pending`. No cambian RPC, DB schema ni
+bindings de environment en esta revisión. La matriz de consumidores, regresiones
+y alcance candidato/instalado está en
+[uso de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md).
+
+En Sync, `section_course_type_map` se aplica al path de `normalize_url(course_url)`
+con coincidencia más larga y no altera el URL almacenado; si no hay match se
+conserva el tipo del proveedor. La PG17 candidata confirma que el mismo
+`course_id` aparece en la cola Admin, permanece `pending_review` y no entra en
+`courses_public_effective`. Es evidencia local del candidato, no una prueba de
+la UI/Admin autenticada ni de instalación en Pro.
+
 ### FG2: perfilado, tres modos web y frontera editorial — candidato local 2026-11-20
 
 Antes de seleccionar instituciones para harvest, `master_orchestrator.py` puede

@@ -144,8 +144,17 @@ expected_image_ids=("$PG_IMAGE_ID" "$PGRST_IMAGE_ID" "$APP_IMAGE_ID")
 for index in 0 1 2; do
   image="${images[$index]}"
   expected="${expected_image_ids[$index]}"
-  actual="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null)" \
-    || fail preflight IMAGE_PIN_NOT_LOCAL
+  if ! inspect_output="$(docker image inspect --format '{{.Id}}' "$image" 2>&1)"; then
+    inspect_error="$(printf '%s' "$inspect_output" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$inspect_error" == *'no such image'* || "$inspect_error" == *'image not found'* ]]; then
+      fail preflight IMAGE_PIN_NOT_AVAILABLE
+    elif [[ "$inspect_error" == *'permission denied'* || "$inspect_error" == *'cannot connect to the docker daemon'* ]]; then
+      fail preflight DOCKER_SOCKET_ACCESS_DENIED
+    else
+      fail preflight DOCKER_IMAGE_INSPECT_FAILED
+    fi
+  fi
+  actual="$inspect_output"
   [[ "$actual" == "$expected" ]] || fail preflight IMAGE_PIN_MISMATCH
 done
 for name in "$net" "$pg" "$pgrst"; do
@@ -471,6 +480,12 @@ run_approved_master() {
   local lot_path
   local log="$out/${phase}.log"
   local cohort_path=/run/fg2-cohort-manifest.json
+  local source_response_path
+  if [[ "$response_file" == /run/* ]]; then
+    source_response_path="$response_file"
+  else
+    source_response_path="/workspace/tests/fg2_full_pipeline_pg17/$response_file"
+  fi
   lot_path="/run/$(basename "$lot_file")"
   local manifest_sha lot_sha lot_b64
   if ! lot_sha="$(artifact_sha256 "$lot_file")"; then
@@ -482,7 +497,7 @@ run_approved_master() {
   rm -f -- "$manifest"
   if docker run "${approved_docker_args[@]}" \
       --env GITHUB_RUN_ID="$run_id" \
-      --env FG2_FIXTURE_RESPONSE_FILE="/workspace/tests/fg2_full_pipeline_pg17/$response_file" \
+      --env FG2_FIXTURE_RESPONSE_FILE="$source_response_path" \
       --env FG2_APPROVED_LOT_SELECTION="$selection_mode" \
       --env FG2_APPROVED_LOT_MANIFEST_B64="$lot_b64" \
       --env FG2_FIXTURE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
@@ -612,10 +627,18 @@ run_worker() {
 run_worker_with_openai_http_fixture() {
   local phase="$1" script="$2" run_id="$3" provider_mode="${4:-success}" expected_result="${5:-success}" recovery_source="${6:-false}" provider_modality_mode="${7:-valid}"
   local selection_mode="${8:-rotation_prefix}"
+  local replay_response_file="${9:-}"
+  local provider_duration_mode="${10:-default}"
   local manifest_sha manifest_b64 log
   local provider_http_args=("${approved_docker_args[@]}")
   if [[ "$recovery_source" == "true" ]]; then
     provider_http_args+=(--env FG2_FIXTURE_RECOVERY_SOURCE=1)
+  fi
+  if [[ -n "$replay_response_file" ]]; then
+    provider_http_args+=(--env FG2_FIXTURE_OPENAI_RESPONSE_FILE="$replay_response_file")
+  fi
+  if [[ "$provider_duration_mode" != "default" ]]; then
+    provider_http_args+=(--env FG2_FIXTURE_PROVIDER_DURATION_MODE="$provider_duration_mode")
   fi
   if ! manifest_sha="$(artifact_sha256 "$manifest")"; then
     fail "$phase" MANIFEST_INPUT_NOT_READABLE
@@ -672,6 +695,16 @@ assert_counts() {
     -c "SELECT set_config('fg2.fixture_expected_staging','$staging',false), set_config('fg2.fixture_expected_cleansed','$cleansed',false), set_config('fg2.fixture_expected_enriched','$enriched',false), set_config('fg2.fixture_expected_courses','$courses',false)" \
     -f /fixture/assert_state.sql >/dev/null
 }
+
+if [[ "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" ]]; then
+  # This opt-in replay binds the exact read-only snapshot and previously
+  # captured public HTML/provider response supplied by the local operator.
+  # It runs after the same PG17/PostgREST bootstrap as the normal suite.
+  # shellcheck source=tests/fg2_full_pipeline_pg17/utec_real_identity_recovery.inc.sh
+  source "$FIXTURE/utec_real_identity_recovery.inc.sh"
+  printf 'phase=utec_real_identity_runner|result=PASS|network=internal_no_egress|pro=0\n'
+  exit 0
+fi
 
 docker run --pull=never --rm --network "$net" --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   --env SUPABASE_URL=http://postgrest:3000 --env FG2_FIXTURE_JWT_SECRET="$jwt_secret" \
@@ -1114,9 +1147,9 @@ INSERT INTO public.institution_site_profiles (
   production_enabled, website_url, site_type, discovery_mode, seed_urls,
   allowed_url_patterns, exclusion_patterns, allowed_resource_origins,
   catalog_url_patterns, catalog_max_pages, catalog_scroll_iterations,
-  catalog_link_selector, field_defaults, section_keywords, profile_status,
-  diagnostic_status, auto_generated, requires_stealth, requires_cloudflare_bypass,
-  detail_wait_ms
+  catalog_link_selector, field_defaults, section_keywords, duration_regex,
+  profile_status, diagnostic_status, auto_generated, requires_stealth,
+  requires_cloudflare_bypass, detail_wait_ms
 )
 VALUES (
   '50d8779c-54fd-437e-b941-e817e202e60c', true, true, true,
@@ -1130,7 +1163,9 @@ VALUES (
   ]'::jsonb,
   '["re:^(/maestrias/|/cursos/|/programas/)"]'::jsonb,
   '[".pdf","/noticias/","/utec-only/"]'::jsonb, '[]'::jsonb, '[]'::jsonb, 1, 0, NULL,
-  '{}'::jsonb, '{}'::jsonb, 'active', 'verified', false, false, false, 0
+  '{}'::jsonb, '{}'::jsonb,
+  $regex$Duraci[oó]n\s*:\s*(\d+\s*mes(?:es)?)$regex$,
+  'active', 'verified', false, false, false, 0
 );
 INSERT INTO public.institution_site_profiles (
   institution_id, pipeline_ready, pipeline_enabled, discovery_enabled,
@@ -1324,6 +1359,7 @@ cat "$rotation_probe_log"
 run_approved_master \
   utec_reviewed_exact_harvest 9000006 false responses_initial.json reviewed_exact \
   fixture-utec-reviewed-exact-new-discovery "$run_dir/fg2-approved-lot.json"
+printf 'phase=utec_duration_conflict_fixture|result=SET|profile_regex=18_months|provider=1_month_maestria|source=captured_html_plus_local_openai_http\n'
 docker run --pull=never --rm --network none --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m \
   --mount "type=bind,src=$events,dst=/run/events.jsonl,readonly" \
   "$APP_IMAGE" /opt/venv/bin/python -c 'import json,pathlib,sys; rows=[json.loads(x) for x in pathlib.Path("/run/events.jsonl").read_text().splitlines() if x]; picked=[x for x in rows if x.get("run_id")=="9000006" and x.get("boundary")=="harvester_budget"]; ok=len(picked)==1 and picked[0].get("host")=="posgrado.utec.edu.pe" and picked[0].get("path")=="/maestrias/ciencia-de-datos-inteligencia-artificial" and picked[0].get("status")==200 and picked[0].get("pinned") is True and not [x for x in picked if x.get("host") in {"certus.edu.pe","www.certus.edu.pe"}]; ok or sys.exit("phase=utec_reviewed_exact_http_scope|result=FAIL|code=unexpected_source_request_set"); print("phase=utec_reviewed_exact_http_scope|result=PASS|requests=1|target=approved_utec_detail|pinned=true|certus=0|robots=0|sitemaps=0")' \
@@ -1333,7 +1369,7 @@ cat "$out/utec_reviewed_exact_http_scope.log"
 
 run_worker utec_reviewed_exact_cleansing cleansing_worker.py 9000006 success false reviewed_exact
 run_worker_with_openai_http_fixture \
-  utec_reviewed_exact_enrichment enrichment_worker.py 9000006 success success false valid reviewed_exact
+  utec_reviewed_exact_enrichment enrichment_worker.py 9000006 success success false valid reviewed_exact "" one_month_masters
 run_worker utec_reviewed_exact_sync sync_vector_worker.py 9000006 success false reviewed_exact
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
   -c "SELECT set_config('fg2.fixture_expected_staging',(SELECT count(*)::text FROM public.staging_raw),false), set_config('fg2.fixture_expected_cleansed',(SELECT count(*)::text FROM public.cleansed_programs),false), set_config('fg2.fixture_expected_enriched',(SELECT count(*)::text FROM public.enriched_programs),false), set_config('fg2.fixture_expected_courses',(SELECT count(*)::text FROM public.courses),false)" \

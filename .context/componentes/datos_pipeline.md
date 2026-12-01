@@ -54,6 +54,23 @@ estado/override y las RPC existentes. El fixture comprueba las RPC contra
 PostgreSQL 17; el contrato UI focal comprueba los filtros iniciales, sin sesión
 remota de Admin.
 
+## FG2 campos de perfil y precedencia
+
+La ficha de [uso de campos FG2](../evidencia/fg2_field_use_review_2026-12-01.md)
+separa productor, consumidor de runtime, precedencia y compatibilidad para los
+gates, límites y mapas del perfil. No se atribuye uso por una coincidencia
+literal, ni se propone DROP por ausencia de un reader. `published_*` conserva el
+snapshot editorial publicado; `section_course_type_map` y `duration_regex`
+alimentan el candidato local. Las definiciones/constraints Pro citadas son
+lecturas previas de metadatos, no instalación del candidato.
+
+En Sync, `section_course_type_map` usa la ruta obtenida por `normalize_url`,
+selecciona la coincidencia más larga y conserva el URL original. El tipo
+persistido acompaña al mismo `course_id` que la RPC de cola Admin devuelve; la
+cola no incluye `course_type`, que consume el detalle/preview existente desde
+`courses`. El E2E local deja el curso `pending_review` y fuera de la vista
+pública; no cambia el schema ni el contrato de la cola.
+
 ## Alcance por manifest para la primera FG2 controlada
 
 El modo local `bounded_first_run` congela las instituciones y filas mediante un

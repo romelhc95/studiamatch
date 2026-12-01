@@ -96,7 +96,7 @@ def prepare_utec_reviewed_exact() -> None:
         client,
         "staging_raw",
         f"institution_id=eq.{UTEC_INSTITUTION_ID}&{approved_url_alias_filter([UTEC_TARGET_URL])}",
-        "id,institution_id,url,status,content_hash",
+        "id,institution_id,url,status,content_hash,effective_url,canonical_url",
         pipeline=True,
     )
     if (
@@ -213,7 +213,7 @@ def prepare_utec_zero_progress() -> None:
         client,
         "staging_raw",
         f"id=eq.{UTEC_ZERO_PROGRESS_STAGING_ID}",
-        "id,institution_id,url,status,content_hash",
+        "id,institution_id,url,status,content_hash,effective_url,canonical_url",
         pipeline=True,
     )
     if len(institutions) != 1 or len(profiles) != 1 or len(staging_rows) != 1:
@@ -397,7 +397,7 @@ def main() -> None:
         selected_seed_urls=[REFRESH_URL],
     )
 
-    staging_columns = "id,institution_id,url,status,content_hash"
+    staging_columns = "id,institution_id,url,status,content_hash,effective_url,canonical_url"
     course_columns = "id,institution_id,url,is_active,is_verified,last_404_at"
     cleansed_columns = "id,staging_id,institution_id,url,status"
     enriched_columns = "id,cleansed_id,institution_id,url,status"

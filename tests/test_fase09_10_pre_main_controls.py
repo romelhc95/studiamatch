@@ -75,6 +75,12 @@ def run_workflow_main_ref_guard(relative: str, ref: str) -> subprocess.Completed
         env={
             "PATH": "/usr/bin:/bin",
             "GITHUB_REF": ref,
+            # These are the resolved step-level env values for the default
+            # manual dispatch used by the main-ref guard. The extracted shell
+            # block cannot evaluate GitHub's `${{ ... }}` expressions itself.
+            "FG2_BOUNDED_FIRST_RUN": "false",
+            "FG2_RESUME_ENRICHMENT": "false",
+            "FG2_APPROVED_LOT_SELECTION": "rotation_prefix",
         },
         text=True,
     )

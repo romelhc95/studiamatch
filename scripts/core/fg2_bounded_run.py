@@ -73,6 +73,32 @@ FG2_LIMITS = {
     "max_concurrent_requests_per_origin": 1,
     "max_attempts_per_url": 3,
 }
+FG2_STOP_PHASES = frozenset({"source_discovery", "course_detail"})
+FG2_STOP_REASON_CODES = frozenset({
+    "browser_transport_guard",
+    "controlled_run_invariant",
+    "controlled_stop_unclassified",
+    "cross_origin_redirect",
+    "http_budget_exhausted",
+    "origin_previously_blocked",
+    "origin_previously_deferred",
+    "public_address_guard",
+    "redirect_limit_exceeded",
+    "request_pinning_unavailable",
+    "response_body_limit_exceeded",
+    "response_stream_invalid",
+    "retry_after_exceeds_limit",
+    "reviewed_lot_url_rejected",
+    "reviewed_query_rejected",
+    "shared_url_policy_rejected",
+    "source_blocked_403",
+    "source_blocked_429",
+    "source_blocked_unknown",
+    "transient_http_exhausted",
+    "transient_transport_exhausted",
+    "unsupported_compressed_sitemap",
+    "url_budget_exhausted",
+})
 # Supabase JS uses 8,000 characters as a client-side URL-length advisory. Keep
 # every approved-lot URL-alias snapshot SELECT under this local ceiling; it is
 # not a server or intermediary request-target guarantee.
@@ -142,17 +168,32 @@ class UnsafePublicTarget(InvalidControlledRun):
 class SourceBlocked(RuntimeError):
     """An origin returned an explicit source block (403 or 429)."""
 
+    def __init__(self, message: str, *, reason_code: str = "source_blocked_unknown") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code if reason_code in FG2_STOP_REASON_CODES else "source_blocked_unknown"
+
 
 class OriginDeferred(RuntimeError):
     """An origin must be deferred for this run without another request."""
+
+    def __init__(self, message: str, *, reason_code: str = "controlled_stop_unclassified") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code if reason_code in FG2_STOP_REASON_CODES else "controlled_stop_unclassified"
 
 
 class ResponseBodyTooLarge(OriginDeferred):
     """A controlled response exceeded its byte cap and its origin is deferred."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason_code="response_body_limit_exceeded")
+
 
 class RunBudgetExceeded(RuntimeError):
     """The institution's approved URL or HTTP request budget was exhausted."""
+
+    def __init__(self, message: str, *, reason_code: str = "http_budget_exhausted") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code if reason_code in FG2_STOP_REASON_CODES else "http_budget_exhausted"
 
 
 class SitemapBudgetYield(RuntimeError):
@@ -280,6 +321,46 @@ def safe_profile_regex_search(
         return False, None
 
 
+def profile_gate_enabled(profile: Mapping[str, Any], gate_name: str) -> bool:
+    """Read independent FG2 gates; only pipeline_enabled has a legacy alias."""
+    if not isinstance(profile, Mapping):
+        return False
+    if gate_name == "pipeline_enabled":
+        if gate_name in profile:
+            return profile.get(gate_name) is True
+        return profile.get("pipeline_ready") is True
+    if gate_name in {"discovery_enabled", "production_enabled"}:
+        return profile.get(gate_name) is True
+    return False
+
+
+def effective_profile_course_limit(profile: Mapping[str, Any]) -> int:
+    """Apply a profile course cap without exceeding the hard FG2 URL limit."""
+    configured = profile.get("max_courses_per_run") if isinstance(profile, Mapping) else None
+    if configured is None:
+        return FG2_LIMITS["max_urls_per_institution"]
+    if isinstance(configured, bool) or not isinstance(configured, int) or configured < 1:
+        raise InvalidControlledRun("profile max_courses_per_run must be a positive integer")
+    return min(configured, FG2_LIMITS["max_urls_per_institution"])
+
+
+def validate_fg2_profile_runtime_contract(profile: Mapping[str, Any]) -> None:
+    """Reject unsupported destructive or unsafe profile settings before work starts."""
+    if not isinstance(profile, Mapping):
+        raise InvalidControlledRun("FG2 profile is malformed")
+    if profile.get("soft_delete_before_scrape") is True:
+        raise InvalidControlledRun(
+            "profile soft_delete_before_scrape=true is unsupported by FG2"
+        )
+    effective_profile_course_limit(profile)
+    duration_pattern = profile.get("duration_regex")
+    if duration_pattern not in (None, ""):
+        if not isinstance(duration_pattern, str) or not is_safe_profile_regex(duration_pattern):
+            raise InvalidControlledRun("profile duration_regex is unsafe or malformed")
+        try:
+            re.compile(duration_pattern)
+        except re.error as exc:
+            raise InvalidControlledRun("profile duration_regex is invalid") from exc
 def _canonical_source_url(url: str) -> str:
     """Canonicalize a discovery URL while retaining bounded pagination data."""
     parsed = urlsplit(url)
@@ -827,11 +908,11 @@ class FG2RequestBudget:
         digest = _origin_digest(origin)
         async with self._state_lock:
             if digest in self._blocked_origins:
-                raise SourceBlocked("origin stopped after HTTP 403/429")
+                raise SourceBlocked("origin stopped after HTTP 403/429", reason_code="origin_previously_blocked")
             if digest in self._deferred_origins:
-                raise OriginDeferred("origin deferred for this run")
+                raise OriginDeferred("origin deferred for this run", reason_code="origin_previously_deferred")
             if self._run_exhausted:
-                raise RunBudgetExceeded("institution HTTP budget exhausted")
+                raise RunBudgetExceeded("institution HTTP budget exhausted", reason_code="http_budget_exhausted")
             if request_kind == "subresource":
                 # Browser assets/API reads consume HTTP attempts, but do not
                 # consume one of the ten approved course/source URL slots.
@@ -842,7 +923,7 @@ class FG2RequestBudget:
                     raise SitemapBudgetYield("source URL allocation reached; detail URL capacity remains reserved")
                 if len(self._unique_urls) >= self.max_unique_urls:
                     self._run_exhausted = True
-                    raise RunBudgetExceeded("institution unique URL budget exhausted")
+                    raise RunBudgetExceeded("institution unique URL budget exhausted", reason_code="url_budget_exhausted")
                 self._unique_urls.add(canonical)
 
     async def _one_request(
@@ -858,11 +939,11 @@ class FG2RequestBudget:
         digest = _origin_digest(origin)
         async with self._semaphore(origin):
             if digest in self._blocked_origins:
-                raise SourceBlocked("origin stopped after HTTP 403/429")
+                raise SourceBlocked("origin stopped after HTTP 403/429", reason_code="origin_previously_blocked")
             if digest in self._deferred_origins:
-                raise OriginDeferred("origin deferred for this run")
+                raise OriginDeferred("origin deferred for this run", reason_code="origin_previously_deferred")
             if self._run_exhausted:
-                raise RunBudgetExceeded("institution HTTP budget exhausted")
+                raise RunBudgetExceeded("institution HTTP budget exhausted", reason_code="http_budget_exhausted")
 
             delay = max(
                 0.0,
@@ -881,16 +962,19 @@ class FG2RequestBudget:
                 )
             except UnsafePublicTarget as exc:
                 await self._defer(origin)
-                raise OriginDeferred("controlled target failed the public-address guard") from exc
+                raise OriginDeferred(
+                    "controlled target failed the public-address guard",
+                    reason_code="public_address_guard",
+                ) from exc
 
             async with self._state_lock:
                 if digest in self._blocked_origins:
-                    raise SourceBlocked("origin stopped after HTTP 403/429")
+                    raise SourceBlocked("origin stopped after HTTP 403/429", reason_code="origin_previously_blocked")
                 if digest in self._deferred_origins:
-                    raise OriginDeferred("origin deferred for this run")
+                    raise OriginDeferred("origin deferred for this run", reason_code="origin_previously_deferred")
                 if self._run_exhausted or self.http_requests >= self.max_http_requests:
                     self._run_exhausted = True
-                    raise RunBudgetExceeded("institution HTTP budget exhausted")
+                    raise RunBudgetExceeded("institution HTTP budget exhausted", reason_code="http_budget_exhausted")
                 sitemap_http_limit = self.max_http_requests - self._detail_reserved_http_requests
                 if request_kind in {"sitemap", "catalog_source"} and self.http_requests >= sitemap_http_limit:
                     raise SitemapBudgetYield("source HTTP allocation reached; detail request capacity remains reserved")
@@ -920,7 +1004,10 @@ class FG2RequestBudget:
                     )
             except UnsafePublicTarget as exc:
                 await self._defer(origin)
-                raise OriginDeferred("controlled target could not be pinned") from exc
+                raise OriginDeferred(
+                    "controlled target could not be pinned",
+                    reason_code="request_pinning_unavailable",
+                ) from exc
             except SourceBlocked:
                 async with self._state_lock:
                     self._blocked_origins.add(digest)
@@ -986,21 +1073,30 @@ class FG2RequestBudget:
                 if error is not None:
                     if attempt == self.max_attempts_per_url:
                         await self._defer(permitted_origin)
-                        raise OriginDeferred("transient request failed; origin deferred") from error
+                        raise OriginDeferred(
+                            "transient request failed; origin deferred",
+                            reason_code="transient_transport_exhausted",
+                        ) from error
                     await self._sleep(min(5.0 * (2 ** (attempt - 1)), self.max_retry_after_seconds))
                     continue
 
                 status = getattr(response, "status_code", None)
                 if status in {403, 429}:
-                    raise SourceBlocked(f"origin stopped after HTTP {status}")
+                    raise SourceBlocked(f"origin stopped after HTTP {status}", reason_code=f"source_blocked_{status}")
                 if status in _TRANSIENT:
                     if attempt == self.max_attempts_per_url:
                         await self._defer(permitted_origin)
-                        raise OriginDeferred("transient HTTP status exhausted per-URL attempts")
+                        raise OriginDeferred(
+                            "transient HTTP status exhausted per-URL attempts",
+                            reason_code="transient_http_exhausted",
+                        )
                     retry_after = parse_retry_after(_header(getattr(response, "headers", {}), "retry-after"), self._utcnow())
                     if retry_after is not None and retry_after > self.max_retry_after_seconds:
                         await self._defer(permitted_origin)
-                        raise OriginDeferred("Retry-After exceeds the approved maximum")
+                        raise OriginDeferred(
+                            "Retry-After exceeds the approved maximum",
+                            reason_code="retry_after_exceeds_limit",
+                        )
                     delay = retry_after if retry_after is not None else min(
                         5.0 * (2 ** (attempt - 1)), self.max_retry_after_seconds
                     )
@@ -1017,14 +1113,14 @@ class FG2RequestBudget:
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("redirect limit exceeded")
+                raise OriginDeferred("redirect limit exceeded", reason_code="redirect_limit_exceeded")
             target = _canonical_request_url(urljoin(current, location))
             if _origin(target) != permitted_origin:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("cross-origin redirect rejected")
+                raise OriginDeferred("cross-origin redirect rejected", reason_code="cross_origin_redirect")
             if self._url_validator is not None:
                 rejection = self._url_validator(target, request_kind)
                 if rejection:
@@ -1032,19 +1128,28 @@ class FG2RequestBudget:
                     if callable(close):
                         close()
                     await self._defer(permitted_origin)
-                    raise OriginDeferred("redirect target rejected by shared FG2 policy")
+                    raise OriginDeferred(
+                        "redirect target rejected by shared FG2 policy",
+                        reason_code="shared_url_policy_rejected",
+                    )
             if self.allowed_urls is not None and request_kind == "detail" and urlsplit(target).query:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("redirect query is outside the reviewed FG2 lot")
+                raise OriginDeferred(
+                    "redirect query is outside the reviewed FG2 lot",
+                    reason_code="reviewed_query_rejected",
+                )
             if self.allowed_urls is not None and request_kind == "detail" and _approved_scope_url(target) not in self.allowed_urls:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("redirect target is outside the reviewed FG2 lot")
+                raise OriginDeferred(
+                    "redirect target is outside the reviewed FG2 lot",
+                    reason_code="reviewed_lot_url_rejected",
+                )
             close = getattr(response, "close", None)
             if callable(close):
                 close()
@@ -1261,6 +1366,18 @@ class FG2CohortManifest:
                 raise InvalidControlledRun("institution URL count is outside its budget")
             if item.get("result") not in {"preflight_passed", "complete", "partial", "no_op", "blocked", "deferred", "failed", "resumed"}:
                 raise InvalidControlledRun("invalid institution result")
+            stop = item.get("stop")
+            if stop is not None:
+                if (
+                    item.get("result") not in {"blocked", "deferred"}
+                    or not isinstance(stop, dict)
+                    or set(stop) != {"phase", "reason_code"}
+                    or not isinstance(stop.get("phase"), str)
+                    or stop.get("phase") not in FG2_STOP_PHASES
+                    or not isinstance(stop.get("reason_code"), str)
+                    or stop.get("reason_code") not in FG2_STOP_REASON_CODES
+                ):
+                    raise InvalidControlledRun("invalid controlled institution stop diagnostic")
 
         origin_state = payload.get("origin_state", {})
         if not isinstance(origin_state, dict):
@@ -1989,6 +2106,16 @@ class FG2ApprovedLotManifest:
                         raise InvalidControlledRun("approved FG2 lot course state is invalid")
                     if table_key == "course_rows" and row["last_404_at"] is not None and not isinstance(row["last_404_at"], str):
                         raise InvalidControlledRun("approved FG2 lot course 404 state is invalid")
+                    if table_key == "staging_rows":
+                        for identity_field in ("effective_url", "canonical_url"):
+                            if identity_field not in row or row[identity_field] is None:
+                                continue
+                            identity_url = row[identity_field]
+                            if not isinstance(identity_url, str) or len(identity_url) > 2048:
+                                raise InvalidControlledRun(
+                                    "approved FG2 lot staging URL identity is malformed"
+                                )
+                            validate_public_url_shape(identity_url)
                     if table_key == "staging_rows" and row["content_hash"] is not None and not _valid_sha256(row["content_hash"]):
                         raise InvalidControlledRun("approved FG2 lot staging hash is invalid")
                     if table_key == "staging_rows" and isinstance(row["content_hash"], str):
@@ -2470,7 +2597,7 @@ def verify_approved_lot_scope(
             for row in item["snapshot"]["cleansed_rows"]
         ]
         max_rows_per_url_query = len(institution_scope_rows)
-        staging_columns = "id,institution_id,url,status,content_hash"
+        staging_columns = "id,institution_id,url,status,content_hash,effective_url,canonical_url"
         cleansed_columns = "id,staging_id,institution_id,url,status,modality"
         enriched_columns = "id,cleansed_id,institution_id,url,status"
         staging_url_filters = _bounded_url_alias_filters(
@@ -2607,6 +2734,17 @@ def verify_approved_lot_scope(
                 "cleansed_rows": ("id", "staging_id", "institution_id", "url", "status"),
                 "enriched_rows": ("id", "cleansed_id", "institution_id", "url", "status"),
             }[key]
+            if key == "staging_rows":
+                expected_rows = scope_item_by_url[scope_url]["snapshot"]["staging_rows"]
+                expected_by_id = {
+                    str(row.get("id", "")).lower(): row for row in expected_rows
+                }
+                expected_staging = expected_by_id.get(str(record.get("id", "")).lower(), {})
+                fields = (*fields, *(
+                    identity_field
+                    for identity_field in ("effective_url", "canonical_url")
+                    if identity_field in expected_staging
+                ))
             if (
                 key == "cleansed_rows"
                 and len(scope_item_by_url[scope_url]["snapshot"]["cleansed_rows"]) == 1
@@ -2692,9 +2830,11 @@ def validate_controlled_profile(
     # This preflight admits discovery and ETL only. The workflow's writer gate
     # authorizes production writes, while production_enabled controls whether a
     # synced course can become active/publicly eligible.
+    validate_fg2_profile_runtime_contract(normalized_profile)
     for gate in ("discovery_enabled", "pipeline_enabled"):
-        if profile.get(gate) is not True:
+        if not profile_gate_enabled(profile, gate):
             raise InvalidControlledRun(f"institution {gate} is not enabled")
+    course_limit = effective_profile_course_limit(normalized_profile)
 
     effective_profile = dict(normalized_profile)
     circuit_expired = False
@@ -2797,7 +2937,16 @@ def validate_controlled_profile(
                 role=_profile_seed_role(str(mode), seed),
             ) is None
         ]
-        selected_seeds = eligible_seeds[: FG2_LIMITS["max_urls_per_institution"]]
+        selected_seeds = []
+        selected_course_count = 0
+        for seed in eligible_seeds:
+            if len(selected_seeds) >= FG2_LIMITS["max_urls_per_institution"]:
+                break
+            if profile_seed_role(str(mode), seed) == "course_detail":
+                if selected_course_count >= course_limit:
+                    continue
+                selected_course_count += 1
+            selected_seeds.append(seed)
         if not selected_seeds and mode == "sitemap_bfs" and any(
             urlsplit(seed).path.lower().endswith(".xml.gz") for seed in normalized_seeds
         ):
@@ -2847,6 +2996,11 @@ def validate_controlled_profile(
         selected_seeds = [seed for seed in normalized_seeds if seed in requested_seen]
         if selected_seeds != requested_seeds:
             raise InvalidControlledRun("approved seed selection order differs from the configured profile")
+        if sum(
+            profile_seed_role(str(mode), seed) == "course_detail"
+            for seed in selected_seeds
+        ) > course_limit:
+            raise InvalidControlledRun("approved seed selection exceeds profile max_courses_per_run")
     if not selected_seeds:
         raise InvalidControlledRun("source has no runtime-eligible seed URLs")
 
@@ -3288,7 +3442,19 @@ def update_manifest_institution(
     http_requests: int,
     unique_urls: int,
     result: str,
+    stop_phase: str | None = None,
+    reason_code: str | None = None,
 ) -> str:
+    if (stop_phase is None) != (reason_code is None):
+        raise InvalidControlledRun("controlled stop diagnostic requires both phase and reason code")
+    if stop_phase is not None and (
+        not isinstance(stop_phase, str)
+        or stop_phase not in FG2_STOP_PHASES
+        or not isinstance(reason_code, str)
+        or reason_code not in FG2_STOP_REASON_CODES
+        or result not in {"blocked", "deferred"}
+    ):
+        raise InvalidControlledRun("invalid controlled stop diagnostic")
     target = Path(path)
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
@@ -3305,6 +3471,10 @@ def update_manifest_institution(
         "unique_urls": int(unique_urls),
         "result": result,
     })
+    if stop_phase is not None:
+        matches[0]["stop"] = {"phase": stop_phase, "reason_code": reason_code}
+    else:
+        matches[0].pop("stop", None)
     FG2CohortManifest.from_payload(payload, allow_empty=True)
     write_manifest_atomic(target, payload)
     return manifest_file_sha256(target)

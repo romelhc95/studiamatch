@@ -293,11 +293,24 @@ class FixtureAsyncSession:
     async def get(self, url, **_kwargs):
         path = Path(os.environ["FG2_E2E_STATE"])
         state = json.loads(path.read_text(encoding="utf-8"))
+        if url in state.get("unsafe_public_target_urls", []):
+            state.setdefault("http_requests", []).append({
+                "url": url,
+                "status": "pinning_rejected",
+            })
+            path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+            from scripts.core.fg2_bounded_run import UnsafePublicTarget
+
+            raise UnsafePublicTarget("synthetic private target detail sentinel")
         status = state.get("http_status_by_path", {}).get(url, 200)
         state.setdefault("http_requests", []).append({"url": url, "status": status})
         path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+        retry_after = state.get("retry_after_by_path", {}).get(url)
         if status != 200:
-            return FixtureResponse(url, status, b"")
+            response = FixtureResponse(url, status, b"")
+            if retry_after is not None:
+                response.headers["retry-after"] = retry_after
+            return response
         label = "Programa nuevo" if url.endswith("/programs/new/") else "Programa actualizado"
         body = (
             "<!doctype html><html><head><title>" + label + "</title>"
@@ -1292,6 +1305,243 @@ def test_fg2_ci_fixture_records_the_pull_request_source_sha() -> None:
     assert "FG2_FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}" in workflow
     assert 'source_sha="${FG2_FIXTURE_SOURCE_SHA:-467406edcb1ea70ada36036c73d024110ed4a5a5}"' in fixture_runner
     assert "invalid_source_sha" in fixture_runner
+
+
+def _run_scheduled_cli_fixture(
+    tmp_path: Path,
+    state: dict,
+    *,
+    source_sha: str,
+    run_id: str,
+):
+    """Run the real schedule CLI with isolated file-backed DB/HTTP boundaries."""
+    state_path = tmp_path / "schedule-state.json"
+    state_path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    adapter_dir = tmp_path / "adapter"
+    adapter_dir.mkdir()
+    (adapter_dir / "sitecustomize.py").write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+        "from test_fg2_bounded_workflow import install_fg2_e2e_adapters\n"
+        "install_fg2_e2e_adapters()\n",
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    for key in (
+        "SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_SUPABASE_URL",
+        "NEXT_SUPABASE_PUBLISHABLE_KEY", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+        "NEXT_SUPABASE_SECRET_KEY", "CF_API_TOKEN", "CF_ACCOUNT_ID",
+        "OPENAI_API_KEY", "OPENCODE_API_KEY", "GEMINI_API_KEY",
+        "FG2_REQUIRE_REAL_PROVIDER",
+    ):
+        env.pop(key, None)
+    env.update({
+        "FG2_E2E_STATE": str(state_path),
+        "PYTHONPATH": str(adapter_dir),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHON_DOTENV_DISABLED": "true",
+        "PYTHONIOENCODING": "utf-8",
+        "GITHUB_EVENT_NAME": "schedule",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": source_sha,
+        "GITHUB_RUN_ID": run_id,
+        "GITHUB_RUN_ATTEMPT": "1",
+        "FG2_SCHEDULED_COHORT": "true",
+        "FG2_COHORT_SCOPED": "true",
+        "RUNNER_TEMP": str(runner_temp),
+        "JOB_START_TIME": str(time.time()),
+    })
+    manifest = runner_temp / "fg2-cohort-manifest.json"
+    command = [
+        sys.executable,
+        str(ROOT / "scripts/core/master_orchestrator.py"),
+        "--limit", "10",
+        "--max-urls", "10",
+        "--skip-cleansing",
+        "--scheduled-cohort",
+        "--cohort-manifest", str(manifest),
+    ]
+    completed = subprocess.run(
+        command,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    final_manifest = json.loads(manifest.read_text(encoding="utf-8"))
+    final_state = json.loads(state_path.read_text(encoding="utf-8"))
+    return completed, final_manifest, final_state
+
+
+def test_scheduled_cli_records_one_deferred_request_and_keeps_empty_cohort_explicit(
+    tmp_path: Path,
+) -> None:
+    """Exercise the workflow's actual schedule CLI and child process offline."""
+    institution_id = "00000000-0000-0000-0000-000000000287"
+    origin = "https://fg2-synthetic.example"
+    source_url = f"{origin}/programs/deferred"
+    source_sha = "2ddcfe13830e6d16252e35a03a8866587944e65e"
+    run_id = "992870001"
+    profile = {
+        "institution_id": institution_id,
+        "profile_status": "active",
+        "site_type": "traditional_ssr",
+        "discovery_mode": "hardcoded_urls",
+        "discovery_enabled": True,
+        "pipeline_enabled": True,
+        "production_enabled": True,
+        "pipeline_ready": True,
+        "circuit_open": False,
+        "seed_urls": [source_url],
+        "exclusion_patterns": [],
+        "allowed_url_patterns": ["/programs/"],
+    }
+    state = {
+        "tables": {
+            "institutions": [{
+                "id": institution_id,
+                "name": "Synthetic schedule source",
+                "slug": "synthetic-schedule-source",
+                "website_url": origin,
+                "last_harvest_at": None,
+            }],
+            "institution_site_profiles": [profile],
+            "staging_raw": [],
+            "courses": [],
+            "cleansed_programs": [],
+            "enriched_programs": [],
+            "course_editorial_state": [],
+            "categories": [],
+            "market_salaries": [],
+        },
+        "http_status_by_path": {source_url: 503},
+        "retry_after_by_path": {source_url: "31"},
+        "http_requests": [],
+        "rpc_events": [],
+        "fail_next_enrichment_rpc": False,
+    }
+    completed, final_manifest, final_state = _run_scheduled_cli_fixture(
+        tmp_path,
+        state,
+        source_sha=source_sha,
+        run_id=run_id,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "[STAGE RESULT] stage=harvester outcome=deferred" in completed.stdout, (
+        completed.stdout
+        + "\nmanifest=" + json.dumps(final_manifest, sort_keys=True)
+    )
+    assert "reason_code=retry_after_exceeds_limit" in completed.stdout
+    assert f"run_id={run_id}" in completed.stdout
+    assert f"source_sha={source_sha}" in completed.stdout
+    assert "[STAGE SUCCESS] stage=harvester" not in completed.stdout
+    assert final_state["http_requests"] == [{"url": source_url, "status": 503}]
+    assert final_state["rpc_events"] == []
+    assert len(final_state["tables"]["staging_raw"]) == 1
+    assert final_state["tables"]["staging_raw"][0]["status"] == "discovered"
+    assert final_state["tables"]["courses"] == []
+    assert final_state["tables"]["cleansed_programs"] == []
+    assert final_state["tables"]["enriched_programs"] == []
+    assert final_state["tables"]["course_editorial_state"] == []
+    institution = final_manifest["institutions"][0]
+    assert institution["result"] == "deferred"
+    assert institution["http_requests"] == 1
+    assert institution["unique_urls"] == 1
+    assert institution["stop"] == {
+        "phase": "course_detail",
+        "reason_code": "retry_after_exceeds_limit",
+    }
+    assert final_manifest["run_id"] == run_id
+    assert final_manifest["source_sha"] == source_sha
+    assert final_manifest["entries"] == []
+
+
+def test_scheduled_cli_propagates_requester_pinning_reason_without_private_details(
+    tmp_path: Path,
+) -> None:
+    institution_id = "00000000-0000-0000-0000-000000000288"
+    origin = "https://fg2-synthetic.example"
+    source_url = f"{origin}/programs/pinning-rejected"
+    source_sha = "2ddcfe13830e6d16252e35a03a8866587944e65e"
+    run_id = "992870002"
+    state = {
+        "tables": {
+            "institutions": [{
+                "id": institution_id,
+                "name": "Synthetic schedule source",
+                "slug": "synthetic-schedule-source",
+                "website_url": origin,
+                "last_harvest_at": None,
+            }],
+            "institution_site_profiles": [{
+                "institution_id": institution_id,
+                "profile_status": "active",
+                "site_type": "traditional_ssr",
+                "discovery_mode": "hardcoded_urls",
+                "discovery_enabled": True,
+                "pipeline_enabled": True,
+                "production_enabled": True,
+                "pipeline_ready": True,
+                "circuit_open": False,
+                "seed_urls": [source_url],
+                "exclusion_patterns": [],
+                "allowed_url_patterns": ["/programs/"],
+            }],
+            "staging_raw": [],
+            "courses": [],
+            "cleansed_programs": [],
+            "enriched_programs": [],
+            "course_editorial_state": [],
+            "categories": [],
+            "market_salaries": [],
+        },
+        "unsafe_public_target_urls": [source_url],
+        "http_requests": [],
+        "rpc_events": [],
+        "fail_next_enrichment_rpc": False,
+    }
+    completed, final_manifest, final_state = _run_scheduled_cli_fixture(
+        tmp_path,
+        state,
+        source_sha=source_sha,
+        run_id=run_id,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "[STAGE RESULT] stage=harvester outcome=deferred" in completed.stdout
+    assert "reason_code=request_pinning_unavailable" in completed.stdout
+    assert f"run_id={run_id}" in completed.stdout
+    assert f"source_sha={source_sha}" in completed.stdout
+    assert "[STAGE SUCCESS] stage=harvester" not in completed.stdout
+    assert source_url not in completed.stdout + completed.stderr
+    assert "synthetic private target detail sentinel" not in completed.stdout + completed.stderr
+
+    institution = final_manifest["institutions"][0]
+    assert institution["result"] == "deferred"
+    assert institution["http_requests"] == 1
+    assert institution["unique_urls"] == 1
+    assert institution["stop"] == {
+        "phase": "course_detail",
+        "reason_code": "request_pinning_unavailable",
+    }
+    assert final_manifest["run_id"] == run_id
+    assert final_manifest["source_sha"] == source_sha
+    assert final_manifest["entries"] == []
+    assert final_state["http_requests"] == [{
+        "url": source_url,
+        "status": "pinning_rejected",
+    }]
+    assert final_state["rpc_events"] == []
+    assert final_state["tables"]["courses"] == []
+    assert final_state["tables"]["cleansed_programs"] == []
+    assert final_state["tables"]["enriched_programs"] == []
+    assert final_state["tables"]["course_editorial_state"] == []
 
 
 def test_enrichment_provider_diagnostics_redact_exception_and_response_bodies(monkeypatch) -> None:

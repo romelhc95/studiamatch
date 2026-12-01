@@ -6,6 +6,66 @@
 
 ## Corte vigente
 
+### FG2 uso de campos y cierre documental WIP 2026-12-01
+
+Se cerró el trabajo local del mismo WIP en
+`/tmp/fg2-mode-only-pilot-20261129`, rama
+`codex/fg2-html-tail-preservation-20261129`, con ancla HEAD
+`8d0ad76ce57dd894b3db44869e724802af200f8c`. La base remota revisada por Codex
+Apps es `main@2ddcfe13830e6d16252e35a03a8866587944e65e`; el checkout local está
+tres commits detrás y no se usa como autoridad. El diff sigue sin commit,
+push ni PR. El candidato cubre gates/límites de `institution_site_profiles`,
+duración, mapeo de tipo de curso, identidad/aliases, recuperación UTEC local,
+fixtures PG17 y documentación. La matriz de productores, consumidores,
+precedencia, compatibilidad y evidencia está en
+[uso de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md).
+
+La validación Docker sin red de las suites FG2 afectadas terminó **334 passed**
+con un warning de deprecación PyPDF2; los dos tests focales del mapeo normalizado
+también pasaron. `tests/fg2_full_pipeline_pg17/run.sh` terminó exit 0: recorrió
+recuperación local post-#272, modo manual `reviewed_exact` y ruta programada
+hasta Sync/Admin en PG17/PostgREST efímeros; modalidad/provenance/editorial se
+preservaron, cursos nuevos quedaron `pending_review` y `courses_public_effective`
+quedó vacío. HTTP y proveedor son sintéticos; no es ejecución Pro ni UAT visual
+Admin. Se reutilizan 83 pruebas H2/workflow/control con inputs idénticos.
+El cotejo completo temporal externo del checker documental dio **348 en base y
+348 en candidato, cero nuevos y cero resueltos**; los archivos completos de
+diagnósticos son byte-idénticos, SHA-256 común
+`dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`. La
+instrumentación imprimió todas las líneas en snapshots fuera de los árboles
+medidos: `/tmp/fg2-doc-compare-20261201-rr8jp750/base.diagnostics.full.txt` y
+`candidate.diagnostics.full.txt`, con logs completos stdout/stderr adyacentes.
+La cobertura del registro pasó de 802 a 805 fuentes, todas asignadas; la vista
+candidate-only se ajustó de 355 a 358. Tras añadir la documentación del guard,
+el checker final en Docker sin red terminó con `DOC_SELF_TEST_PASS`, 805/805
+fuentes asignadas, 9.641 enlaces y 4.911 anchors. La comparación de su lista
+completa contra la base vuelve a dar **348, cero nuevos y cero resueltos**;
+SHA-256 común `dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`.
+El proceso estándar sale 1 porque mantiene **FAIL348**; no se convierte en PASS
+ni se dispensa. Logs finales: `/tmp/fg2-doc-compare-20261201-rr8jp750/`.
+Codex Security formal sigue **NO EJECUTADO**.
+
+El guard de publicación también quedó integrado al alcance del WIP: se
+admiten 11 rutas adicionales del paquete FG2 mediante coincidencias literales,
+sin carpetas ni comodines; `allowed_fg2_full_local` contiene 81 rutas exactas.
+La regresión del guard exige esas rutas, rechaza vecinos con sufijo `_extra` y
+prueba el paquete combinado de 12 rutas. La ejecución completa del guard,
+incluido el selector R21, pasó con permisos de ejecución que permiten el
+subproceso `git`; también pasaron `bash -n` y ShellCheck 0.11.0 para los cuatro
+scripts shell afectados. Esta evidencia sustituye el intento restringido que
+había fallado al crear el subproceso, no el resultado funcional del E2E. El
+escáner de credenciales pasó sobre las 41 rutas modificadas/nuevas del paquete
+final; `git diff --check` también pasó. Los workflows no cambiaron y se conserva
+la evidencia actionlint aplicable. El escáner formal Codex Security no se
+ejecutó.
+
+La comparación de solo lectura del vault Windows encontró las fichas
+canónicas desfasadas y notas exclusivas que se conservaron intactas. El estado
+guardado de Obsidian no confirma una pestaña visible; el intento de lectura del
+proceso Windows falló con `UtilBindVsockAnyPort:317: socket failed 1`. No se
+escribió en el vault. La sincronización, publicación, instalación Pro,
+ejecución productiva y scheduler siguen siendo estados separados.
+
 ### H1REQ1 — Corrección del incidente #283 en FG2 — 2026-11-27
 
 El run #283 terminó en verde, pero Cleansing promovió cero filas, Enrichment no
