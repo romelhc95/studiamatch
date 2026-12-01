@@ -29,6 +29,7 @@ from shared.db_client import get_db_client
 from scripts.core.fg2_bounded_run import (
     FG2CohortManifest,
     InvalidControlledRun,
+    profile_gate_enabled,
     course_identity_url,
     require_manifest_sha256,
     reviewed_exact_progress_missing,
@@ -153,9 +154,38 @@ class SyncVectorWorker:
 
     @staticmethod
     def _gate_enabled(profile, gate_name):
-        if gate_name in profile:
-            return bool(profile.get(gate_name))
-        return bool(profile.get('pipeline_ready'))
+        return profile_gate_enabled(profile, gate_name)
+
+    @staticmethod
+    def _resolve_profile_course_type(profile, course_url, provider_degree_type):
+        """Use the longest matching configured section before provider type."""
+        mapping = profile.get('section_course_type_map') if isinstance(profile, dict) else None
+        if mapping is None:
+            mapping = {}
+        elif isinstance(mapping, str):
+            try:
+                mapping = json.loads(mapping)
+            except json.JSONDecodeError as exc:
+                raise InvalidControlledRun("section_course_type_map is not valid JSON") from exc
+        if not isinstance(mapping, dict):
+            raise InvalidControlledRun("section_course_type_map must be an object")
+        for path_key, course_type in mapping.items():
+            if (
+                not isinstance(path_key, str) or not path_key.strip()
+                or not isinstance(course_type, str) or not course_type.strip()
+            ):
+                raise InvalidControlledRun("section_course_type_map contains an invalid entry")
+        normalized_url = normalize_url(str(course_url or ""))
+        path = urlparse(normalized_url).path.casefold()
+        matches = [
+            (path_key, course_type)
+            for path_key, course_type in mapping.items()
+            if path_key.casefold() in path
+        ]
+        if not matches:
+            return provider_degree_type
+        matches.sort(key=lambda item: (-len(item[0]), item[0].casefold()))
+        return matches[0][1]
 
     @staticmethod
     def _is_safe_profile_regex(pattern):
@@ -551,6 +581,13 @@ class SyncVectorWorker:
 
         # Fase 63: Load profile defaults for this institution
         profile = self._get_profile(enriched.get('institution_id'))
+        try:
+            resolved_course_type = self._resolve_profile_course_type(
+                profile, validated_url, enriched.get('degree_type')
+            )
+        except InvalidControlledRun as exc:
+            logger.error("FG2_SYNC_ABORT stage=sync category=invalid_section_course_type_map")
+            return False
         production_enabled = self._gate_enabled(profile, 'production_enabled') if profile else False
         is_real_enrichment = enriched.get('is_mock_data') is False
         course_is_active = course_is_active and production_enabled and is_real_enrichment
@@ -615,7 +652,7 @@ class SyncVectorWorker:
             "certification": enriched_field('certification', 'certifications'),
             "benefits": enriched_field('benefits', 'benefit_summary'),
             "seniority_level": seniority_level,
-            "course_type": enriched.get('degree_type'),
+            "course_type": resolved_course_type,
             "category": main_category,
             "is_active": course_is_active,
             "is_verified": is_real_enrichment,

@@ -84,6 +84,17 @@ El BFF crea cliente SSR en el mismo proyecto Supabase permitido, mantiene access
 
 **D04 — denegación de rol en el lector de membresías (candidato local 2026-10-25):** el wrapper de cuota del RPC `admin_list_members_onboarding` convierte SQLSTATE `42501` en HTTP 403; el guard legacy de la función privada usaba `RAISE EXCEPTION`, que no expresaba ese SQLSTATE. La migration local cambia exactamente esa frase a `RAISE SQLSTATE '42501'`, conservando wrapper, cuota, grants y firma; el BFF traduce únicamente el status 403 a `forbidden` sanitizado y mantiene la prioridad MFA y el 502 para fallos no clasificados. El mock BFF pasó 127 checks; el contrato Python exacto del candidato pasó 3/3 funciones en Docker; el harness SQL aprobado pasó en dos bases PG17 sintéticas. El test no depende de los dos runners/fixtures PostgREST excluidos del paquete. Esto valida el candidato local, pero no PostgREST ni Development: el 502 histórico remoto sigue sin causa demostrada y no se repitió. Ver [evidencia D04](../evidencia/h3req1_d04_onboarding_forbidden_2026-10-25.md).
 
+## FG2 snapshot editorial
+
+Las RPC `admin_get_course_editorial`, `admin_update_course` y
+`admin_publish_course` trabajan sobre la edición y el snapshot publicado. La
+vista efectiva pública usa `published_editorial_values` cuando contiene una
+clave; el fallback compatible usa `published_manual_overrides` y
+`published_manual_start_date`. El sync FG2 solo coloca nuevos resultados en la
+cola `pending_review`: no ejecuta publicación editorial. Este candidato no
+cambia BFF, RPC ni componentes; la evidencia PG17/Admin y el estado Pro/local se
+resumen en [uso de campos FG2](../evidencia/fg2_field_use_review_2026-12-01.md).
+
 ## Cliente de cuota
 
 **Fuente:** `web/functions/_lib/admin-quota.ts` (`checkAdminQuota`, `trustedQuotaIp`). **Consumidor probado por código:** `admin-bff.ts` aplica la cuota a entrada, callback, RPC, password y MFA.

@@ -21,6 +21,32 @@ no contradictoria. No aplica el antiguo default `Presencial`. La observación
 queda en `cleansed_programs.modality` con `metadata.modality_evidence` ligado a
 staging ID, institución, hashes de URL y `staging_raw.content_hash`.
 
+Cuando el perfil no tiene selectores para esos campos, Enrichment puede pasar
+al proveedor etiquetas literales visibles de duración/modalidad solo si un
+`h1` coincide con las palabras significativas del slug de la URL del curso. El
+extractor elimina script, estilos y nodos ocultos, acepta únicamente valores
+explícitos no ambiguos y no interpreta horarios como modalidad. La precedencia
+de duración es etiqueta visible exacta del bloque actual → regex del perfil →
+proveedor → regex legacy, que solo rellena un texto vacío. Al aplicar una fuente
+visible o de perfil, Enrichment reemplaza tanto `duration_text` como
+`duration_months`; los años se convierten a meses solo si el resultado es un
+número entero exacto. Una unidad no convertible deja los meses desconocidos
+(`NULL` interno, `0` al persistir) y no conserva el número anterior del
+proveedor. El fallback legacy mantiene su prioridad menor y aplica la misma
+reconciliación solo cuando rellena el texto. Un rango de fechas no vuelve a
+rellenar una duración textual de mayor precedencia que no se pueda convertir.
+Sync recibe el texto y los meses reconciliados; calcula horas y seniority desde
+los meses, sin reutilizar valores incompatibles. La modalidad sigue
+resolviéndose por el contrato de proveedor/Cleansing/snapshot y conserva su
+provenance. `metadata.extraction_trace` enlaza cada etiqueta con staging ID,
+hashes separados de URL original y URL cleansed, e `staging_raw.content_hash`.
+Si el bloque o la etiqueta no se
+identifica con certeza, no se agrega evidencia al prompt.
+
+Un bloque identificable exige además que el `h1` coincidente y sus etiquetas
+estén dentro del mismo `<article>` o `<section>` más cercano; el extractor no
+sube a `main`/`body` para buscar datos de otra tarjeta o programa vecino.
+
 Enrichment conserva primero una modalidad válida normalizada por el proveedor.
 Si falta o es inválida, `cleansed_programs.modality` solo es fallback cuando
 existe evidencia `metadata.modality_evidence` creada por cleansing y las filas
@@ -450,7 +476,57 @@ protegido; no restaurar automáticamente los efectos de #129 ni escribir cursos.
 
 ## Gates y perfiles
 
-La implementación actual usa los gates Fase 100 discovery_enabled, pipeline_enabled y production_enabled, configurados por institution_site_profiles. Los workers conservan fallback temporal a pipeline_ready cuando el gate moderno no existe o no se puede leer según su adapter. Fase 75 documenta la historia de pipeline_ready y no debe reactivarse como contrato nuevo. discovery_enabled no es lo mismo que procesar; production_enabled gobierna publicación.
+La implementación actual separa `discovery_enabled`, `pipeline_enabled` y
+`production_enabled` en `institution_site_profiles`. `pipeline_ready` solo es
+fallback compatible para `pipeline_enabled` cuando falta ese campo moderno; no
+habilita discovery ni producción. `discovery_enabled` controla el examen de
+fuentes, `pipeline_enabled` el procesamiento por Cleansing/Enrichment/Sync, y
+`production_enabled` la activación/publicación. La matriz de productores,
+consumidores, precedencias, persistencia y compatibilidad está en
+[uso de campos FG2](../evidencia/fg2_field_use_review_2026-12-01.md).
+
+## FG2 campos identidad y compatibilidad 2026-12-01
+
+La identidad para equivalencia de fuente sigue
+`canonical_url → effective_url → url`. El digest de la URL original se valida
+independientemente de los alias; contenido, owner/institution_id, estado y
+bindings no se relajan por encontrar un canonical. Los aliases se incluyen en
+la lectura de snapshot que revalida el `current_source` antes de procesar.
+
+`processing`, `discarded`, `blocked` y `deferred` permanecen estados protegidos;
+una selección `reviewed_exact` no los convierte en entradas nuevas ni los
+resetea. La recuperación compara IDs y lineage y solo procesa las filas
+permitidas por el manifest. La selección programada mantiene la rotación
+configurada, gates y límite duro FG2. Stop/deferred/blocked son salidas distintas;
+una fuente diferida no autoriza otra llamada o una ruta alternativa.
+
+El valor de modalidad con provenance explícita impide que defaults de perfil
+oculten una decisión nula; Enrichment conserva evidencia del proveedor o del
+fallback cleansing validado. La duración sigue etiqueta visible exacta del
+bloque → regex del perfil → proveedor → regex legacy que solo rellena texto
+vacío. Texto y meses se reconcilian juntos: meses/años exactos se convierten,
+unidades no convertibles dejan meses desconocidos y fecha-range no los repone.
+Sync calcula horas/seniority desde los meses coherentes. El campo
+`soft_delete_before_scrape=true` se
+rechaza porque FG2 no implementa borrado seguro.
+
+La corrección de gates/configuración y su paquete son **candidatos locales**.
+Las funciones SQL, constraints, trigger de perfil y campos editoriales citados
+como instalados corresponden a lecturas previas de Pro; este candidato no está
+instalado ni verificado en Pro. Ver la
+[matriz de evidencia](../evidencia/fg2_field_use_review_2026-12-01.md) antes de
+atribuir compatibilidad o completar una transición expand→compatibilidad→deploy.
+
+La verificación de impacto de `section_course_type_map` terminó en Docker:
+normalización de esquema/host/path, prefijo de idioma, query, fragmento y slash
+final conservan el URL almacenado y aplican el mapa de ruta más largo. El E2E
+PG17/PostgREST alcanzó Harvest→Cleansing→Enrichment→Sync/Admin en modo manual y
+recorrió la ruta programada representativa; Admin confirmó la identidad y
+`pending_review`, con `courses_public_effective=0`. Un ajuste del fixture añadió
+el mapa sintético a `institution_site_profiles`; el verificador usa la RPC real
+de cola y lectura aislada de `courses.course_type`, pues la cola no incluye esa
+columna. No se cambió la RPC ni se solicitó detalle saltando el gateway firmado.
+Resultado local; no es ejecución Pro ni una UAT visual.
 
 ## Concurrencia, idempotencia, requeue y errores
 
@@ -711,6 +787,27 @@ como marcador de intento para avanzar la rotación. Ese marcador no significa
 refresh ni ejecución funcional; una corrida que solo descubre o que queda
 `blocked`/`skipped` tampoco acredita actualización de cursos.
 
+Un `blocked` o `deferred` registra además en la entrada de institución del
+manifest un `stop` con fase y `reason_code` de vocabulario fijo, junto con los
+contadores HTTP/URL ya limitados y el `run_id`/`source_sha` del manifest. El hijo
+emite el mismo evento JSON por `stderr`; el orquestador selecciona el evento
+detallado aunque antes exista un diagnóstico genérico y escribe un resultado
+estructurado sin copiar stdout/stderr, URLs, headers, cuerpos ni secretos. Una
+salida cero permite al schedule continuar solo por la cohorte ya congelada y no
+se registra como éxito de harvesting. `reviewed_exact` sigue fallando si no
+produce entradas; no habilita cleansing, enrichment ni sync con una cohorte
+vacía.
+
+Los fallos transitorios de transporte y HTTP usan hasta tres intentos por URL,
+con esperas acotadas de 5 y 10 segundos. Solo se difiere el origen al agotar los
+intentos (`transient_transport_exhausted` o `transient_http_exhausted`). Un 403 o
+429 no se reintenta; un `Retry-After` sobre el máximo aprobado detiene el origen
+en el primer intento. Si el transporte de requester no puede fijar la dirección
+pública validada, el manifest conserva `request_pinning_unavailable` y no se
+inicia un request al destino. Las regresiones de recuperación, agotamiento,
+rechazo y propagación de categorías están en `test_fg2_bounded_run.py` y
+`test_fg2_bounded_workflow.py`.
+
 El evento `schedule` usa este camino bounded y por manifiesto; el
 `workflow_dispatch` manual sin la opción bounded conserva el camino ordinario
 con aprobación de `Production`. Desarrollo y Certificación siguen bloqueados
@@ -882,6 +979,14 @@ regex anclado incluye la identidad normalizada, el URL solicitado y solo los
 sufijos conocidos; dos filas que coincidan siguen causando rechazo por
 ambigüedad. Así el schedule no puede convertir una URL ya persistida como
 detalle en una alta duplicada.
+
+Antes de promover una fila `discovered` en una corrida controlada, el harvester
+resuelve la identidad con la misma precedencia de Cleansing:
+`canonical_url → effective_url → url`. Si el resultado difiere de la URL
+revisada, consulta aliases de `staging_raw` en las tres columnas de identidad
+para la misma institución. Una fila con otro ID causa rechazo antes del PATCH;
+un error de lectura también falla cerrado. El control no fusiona IDs ni cambia
+estados `discarded`: la disposición de esa fila requiere una decisión separada.
 
 Al sincronizar un `course_id` aprobado, el writer vuelve a comprobar el
 inventario y la fila leída por ID con `course_identity_url`, la misma función

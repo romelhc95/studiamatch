@@ -6,6 +6,8 @@ ALTER TABLE public.institutions
 
 ALTER TABLE public.institution_site_profiles
   ADD COLUMN IF NOT EXISTS id uuid DEFAULT gen_random_uuid(),
+  ADD COLUMN IF NOT EXISTS section_course_type_map jsonb DEFAULT '{}'::jsonb,
+  ADD COLUMN IF NOT EXISTS duration_regex text,
   ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now();
 CREATE UNIQUE INDEX IF NOT EXISTS fg2_fixture_site_profile_id_unique
   ON public.institution_site_profiles (id);

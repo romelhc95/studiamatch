@@ -1128,6 +1128,336 @@ def test_enrichment_does_not_use_profile_mode_defaults_as_modality_evidence() ->
     assert "duration_months" in config["field_defaults"]
 
 
+def test_enrichment_passes_only_course_scoped_visible_facts_to_provider_prompt() -> None:
+    from scripts.core.enrichment_worker import EnrichmentWorker
+
+    course_url = "https://synthetic.example/maestrias/ciencia-de-datos"
+    raw_html = """<!doctype html><html><body>
+      <script>Modalidad: Remoto; Duración: 99 meses</script>
+      <nav><p>Modalidad: Remoto</p></nav>
+      <article>
+        <h1>Maestría en Ciencia de Datos</h1>
+        <div class="course-facts">
+          <p><span>Duración:</span> 24 meses</p>
+          <p><span>Modalidad:</span> Semipresencial</p>
+          <p hidden>Modalidad: Virtual</p>
+          <p aria-hidden="true">Duración: 48 meses</p>
+        </div>
+      </article>
+      <section><h1>Diplomado en Finanzas</h1>
+        <p>Duración: 12 meses</p><p>Modalidad: Presencial</p>
+      </section>
+    </body></html>"""
+    source_content_sha256 = hashlib.sha256(raw_html.encode("utf-8")).hexdigest()
+
+    class FixtureDB:
+        def select_pipeline_raise(self, table, **_kwargs):
+            assert table == "staging_raw"
+            return [{
+                "metadata": "{}", "raw_html": raw_html, "url": course_url,
+                "content_hash": source_content_sha256,
+            }]
+
+    worker = EnrichmentWorker.__new__(EnrichmentWorker)
+    worker.db = FixtureDB()
+    worker.profiles = []
+    sections, woo_data, pre_extracted = worker._fetch_sr_enrichment_data(
+        RAW_ID, course_url=course_url
+    )
+
+    assert sections == {}
+    assert pre_extracted == {}
+    assert woo_data["visible_labeled_facts"] == {
+        "duration": "24 meses",
+        "modality": "Semipresencial",
+    }
+    assert woo_data["duration_text_raw"] == "24 meses"
+    visible_trace = {
+        item["field"]: item for item in woo_data["extraction_trace"]
+        if item.get("source") == "visible_course_label"
+    }
+    assert set(visible_trace) == {"duration", "modality"}
+    assert all(item["source_content_sha256"] == source_content_sha256 for item in visible_trace.values())
+    assert all(item["staging_id"] == RAW_ID for item in visible_trace.values())
+    assert all(item["source_url_sha256"] == url_sha256(course_url) for item in visible_trace.values())
+    assert all(item["cleansed_url_sha256"] == url_sha256(course_url) for item in visible_trace.values())
+
+    class CaptureOrchestrator:
+        prompt = None
+
+        def call_with_fallback(self, prompt, *_args, **_kwargs):
+            self.prompt = prompt
+            return {"modality": "Híbrido"}, "OpenAI"
+
+    worker._mock_only = False
+    worker.require_real_provider = True
+    worker.orchestrator = CaptureOrchestrator()
+    worker._call_llm_for_pillars(
+        "Maestría en Ciencia de Datos",
+        "Descripción sintética",
+        woocommerce_data=woo_data,
+    )
+    prompt = worker.orchestrator.prompt
+    assert '"duration": "24 meses"' in prompt
+    assert '"modality": "Semipresencial"' in prompt
+    assert "99 meses" not in prompt
+    assert "48 meses" not in prompt
+    assert "Modalidad: Virtual" not in prompt
+    assert "Diplomado en Finanzas" not in prompt
+    assert "no la infieras de horarios" in prompt
+
+
+def test_enrichment_does_not_use_schedule_or_ambiguous_course_labels_as_facts() -> None:
+    from scripts.core.enrichment_worker import EnrichmentWorker
+
+    course_url = "https://synthetic.example/programas/ciencia-de-datos"
+    raw_html = """<html><body>
+      <article><h1>Ciencia de Datos</h1>
+        <p>Horario virtual los lunes y sesión presencial mensual.</p>
+        <p>Modalidad: Remoto</p><p>Modalidad: Presencial</p>
+      </article>
+    </body></html>"""
+
+    class FixtureDB:
+        def select_pipeline_raise(self, table, **_kwargs):
+            assert table == "staging_raw"
+            return [{"metadata": "{}", "raw_html": raw_html, "url": course_url}]
+
+    worker = EnrichmentWorker.__new__(EnrichmentWorker)
+    worker.db = FixtureDB()
+    worker.profiles = []
+    _, woo_data, _ = worker._fetch_sr_enrichment_data(RAW_ID, course_url=course_url)
+
+    assert "visible_labeled_facts" not in woo_data
+    assert "duration_text_raw" not in woo_data
+
+
+def test_enrichment_does_not_borrow_visible_facts_from_a_neighbor_section() -> None:
+    from scripts.core.enrichment_worker import _extract_visible_labeled_course_facts
+
+    raw_html = """<html><body><main>
+      <section><h1>Ciencia de Datos</h1><p>Detalles del curso sin duración ni modalidad.</p></section>
+      <section><h1>Finanzas</h1><p>Duración: 12 meses</p><p>Modalidad: Presencial</p></section>
+    </main></body></html>"""
+
+    assert _extract_visible_labeled_course_facts(
+        raw_html,
+        "https://synthetic.example/programas/ciencia-de-datos",
+    ) == {}
+
+
+def test_profile_duration_regex_is_consumed_with_explicit_precedence_and_lineage() -> None:
+    from scripts.core.enrichment_worker import EnrichmentWorker
+
+    course_url = "https://synthetic.example/programas/ciencia-de-datos"
+    raw_html = """<html><body><article>
+      <h1>Ciencia de Datos</h1>
+      <p>Duración: 12 meses</p>
+      <p>Tiempo lectivo: <em>24 semanas</em></p>
+    </article></body></html>"""
+    source_hash = hashlib.sha256(raw_html.encode()).hexdigest()
+
+    class FixtureDB:
+        def select_pipeline_raise(self, table, **_kwargs):
+            assert table == "staging_raw"
+            return [{
+                "metadata": "{}", "raw_html": raw_html, "url": course_url,
+                "content_hash": source_hash,
+            }]
+
+    worker = EnrichmentWorker.__new__(EnrichmentWorker)
+    worker.db = FixtureDB()
+    worker.profiles = [{
+        "institution_id": INSTITUTION_ID,
+        "duration_regex": r"Tiempo lectivo:\s*<em>([^<]+)</em>",
+    }]
+    _, woo_data, _ = worker._fetch_sr_enrichment_data(
+        RAW_ID, inst_id=INSTITUTION_ID, course_url=course_url
+    )
+
+    assert woo_data["profile_duration_text_raw"] == "24 semanas"
+    assert woo_data["duration_text_raw"] == "12 meses"
+    assert woo_data["duration_source"] == "visible_course_label"
+    profile_trace = next(
+        item for item in woo_data["extraction_trace"]
+        if item.get("source") == "profile_duration_regex"
+    )
+    assert profile_trace["source_content_sha256"] == source_hash
+    assert profile_trace["source_url_sha256"] == url_sha256(course_url)
+
+
+def test_profile_duration_regex_overrides_provider_but_legacy_regex_only_fills_blank() -> None:
+    from scripts.core.enrichment_worker import _apply_extracted_duration
+
+    provider_value = {
+        "duration_text": "12 meses",
+        "duration_months": 12,
+        "duration_hours": 1920,
+    }
+    profile_override = _apply_extracted_duration(
+        provider_value,
+        {"duration_text_raw": "24 meses", "duration_source": "profile_duration_regex"},
+    )
+    assert profile_override == {
+        "duration_text": "24 meses",
+        "duration_months": 24,
+        "duration_hours": 3840,
+    }
+
+    visible_value = {
+        "duration_text": "12 meses",
+        "duration_months": 12,
+        "duration_hours": 1920,
+    }
+    visible_override = _apply_extracted_duration(
+        visible_value,
+        {"duration_text_raw": "18 meses", "duration_source": "visible_course_label"},
+    )
+    assert visible_override == {
+        "duration_text": "18 meses",
+        "duration_months": 18,
+        "duration_hours": 2880,
+    }
+
+    unsupported_override = _apply_extracted_duration(
+        {"duration_text": "6 meses", "duration_months": 6, "duration_hours": 960},
+        {"duration_text_raw": "24 semanas", "duration_source": "visible_course_label"},
+    )
+    assert unsupported_override == {
+        "duration_text": "24 semanas",
+        "duration_months": None,
+        "duration_hours": None,
+    }
+
+    provider_kept = {
+        "duration_text": "12 meses",
+        "duration_months": 12,
+        "duration_hours": 1920,
+    }
+    provider_kept_result = _apply_extracted_duration(
+        provider_kept,
+        {"duration_text_raw": "24 semanas", "duration_source": "legacy_duration_regex"},
+    )
+    assert provider_kept_result == provider_kept
+
+    blank_filled = {"duration_text": None, "duration_months": 6, "duration_hours": 960}
+    legacy_fallback = _apply_extracted_duration(
+        blank_filled,
+        {"duration_text_raw": "24 meses", "duration_source": "legacy_duration_regex"},
+    )
+    assert legacy_fallback == {
+        "duration_text": "24 meses",
+        "duration_months": 24,
+        "duration_hours": 3840,
+    }
+
+    unsupported_legacy_fallback = _apply_extracted_duration(
+        {"duration_text": None, "duration_months": 6, "duration_hours": 960},
+        {"duration_text_raw": "24 semanas", "duration_source": "legacy_duration_regex"},
+    )
+    assert unsupported_legacy_fallback == {
+        "duration_text": "24 semanas",
+        "duration_months": None,
+        "duration_hours": None,
+    }
+
+
+def test_duration_month_conversion_is_exact_and_rejects_unrepresentable_units() -> None:
+    from scripts.core.enrichment_worker import EnrichmentWorker
+
+    worker = EnrichmentWorker.__new__(EnrichmentWorker)
+    assert worker._duration_months_from_text("1,5 años") == 18
+    assert worker._duration_months_from_text("2 años (24 meses)") == 24
+    assert worker._duration_months_from_text("1,5 meses") is None
+    assert worker._duration_months_from_text("24 semanas") is None
+
+
+def test_unconvertible_authoritative_duration_blocks_date_range_from_restoring_provider_months() -> None:
+    from scripts.core.enrichment_worker import (
+        _apply_date_range_duration_fallback,
+        _apply_extracted_duration,
+        _should_apply_extracted_duration,
+    )
+
+    extracted = {
+        "duration_text": "6 meses",
+        "duration_months": 6,
+        "duration_hours": 960,
+    }
+    woo_data = {
+        "duration_text_raw": "24 semanas",
+        "duration_source": "visible_course_label",
+        "date_range_start": "01/01/2026",
+        "date_range_end": "01/01/2027",
+    }
+    authoritative_applied = _should_apply_extracted_duration(extracted, woo_data)
+    _apply_extracted_duration(extracted, woo_data)
+    assert authoritative_applied is True
+    assert _apply_date_range_duration_fallback(
+        extracted, woo_data, extracted_duration_applied=authoritative_applied
+    ) == {
+        "duration_text": "24 semanas",
+        "duration_months": None,
+        "duration_hours": None,
+    }
+
+
+def test_enrichment_rejects_unsafe_profile_duration_regex_before_provider() -> None:
+    from scripts.core.enrichment_worker import EnrichmentWorker
+
+    class FixtureDB:
+        def select_pipeline_raise(self, table, **_kwargs):
+            assert table == "staging_raw"
+            return [{"metadata": "{}", "raw_html": "<p>duration</p>", "url": URL}]
+
+    worker = EnrichmentWorker.__new__(EnrichmentWorker)
+    worker.db = FixtureDB()
+    worker.profiles = [{
+        "institution_id": INSTITUTION_ID,
+        "duration_regex": "(?=private)duration",
+    }]
+    with pytest.raises(InvalidControlledRun, match="duration_regex"):
+        worker._fetch_sr_enrichment_data(RAW_ID, inst_id=INSTITUTION_ID, course_url=URL)
+
+
+def test_worker_gate_helpers_do_not_promote_legacy_pipeline_ready_to_discovery_or_publication() -> None:
+    from scripts.core import universal_harvester
+
+    legacy_profile = {"pipeline_ready": True}
+    for worker_class in (CleansingWorker, EnrichmentWorker, SyncVectorWorker):
+        assert worker_class._gate_enabled(legacy_profile, "pipeline_enabled") is True
+        assert worker_class._gate_enabled(legacy_profile, "discovery_enabled") is False
+        assert worker_class._gate_enabled(legacy_profile, "production_enabled") is False
+    harvester = object.__new__(universal_harvester.UniversalHarvester)
+    harvester.profile = legacy_profile
+    assert harvester._gate_enabled("pipeline_enabled") is True
+    assert harvester._gate_enabled("discovery_enabled") is False
+    assert harvester._gate_enabled("production_enabled") is False
+
+
+def test_section_course_type_map_precedes_provider_type_and_uses_longest_path_match() -> None:
+    mapping = {
+        "/maestrias/": "Maestría",
+        "/maestrias/analytics/": "Analytics",
+    }
+    assert SyncVectorWorker._resolve_profile_course_type(
+        {"section_course_type_map": mapping},
+        "HTTPS://SYNTHETIC.EXAMPLE/en/maestrias/analytics/programa/?utm_source=fixture#curso",
+        "Curso",
+    ) == "Analytics"
+    assert SyncVectorWorker._resolve_profile_course_type(
+        {"section_course_type_map": mapping},
+        "https://synthetic.example/cursos/programa",
+        "Curso",
+    ) == "Curso"
+    with pytest.raises(InvalidControlledRun, match="section_course_type_map"):
+        SyncVectorWorker._resolve_profile_course_type(
+            {"section_course_type_map": {"/maestrias/": None}},
+            "https://synthetic.example/maestrias/programa",
+            "Curso",
+        )
+
+
 def test_enrichment_does_not_reuse_cleansing_modality_across_wrong_identity(monkeypatch) -> None:
     from scripts.core import enrichment_worker
 
@@ -1656,19 +1986,21 @@ def test_sync_accepts_openai_provenance_and_preserves_nonpublic_new_course(monke
     worker.profiles = [{
         "institution_id": INSTITUTION_ID,
         "pipeline_enabled": True,
-        "production_enabled": False,
+        "pipeline_ready": True,
         "noise_patterns": [],
         "field_defaults": {"mode": "Presencial"},
+        "section_course_type_map": {"/program/": "Programa configurado"},
     }]
     worker.ready_inst_ids = {INSTITUTION_ID}
     worker.default_noise_patterns = []
     worker._fg2_course_inventory = None
     monkeypatch.setattr(sync_vector_worker, "is_safe_public_url", lambda _url: True)
+    mapped_url = "HTTPS://SYNTHETIC.EXAMPLE/en/program/analytics/course/?utm_source=fixture#details"
 
     assert worker.sync_to_production({
         "id": ENRICHED_ID,
         "institution_id": INSTITUTION_ID,
-        "url": URL,
+        "url": mapped_url,
         "status": "pending",
         "official_name": "Synthetic OpenAI course",
         "provider_used": "OpenAI",
@@ -1683,6 +2015,8 @@ def test_sync_accepts_openai_provenance_and_preserves_nonpublic_new_course(monke
     assert course_write["is_mock_data"] is False
     assert course_write["is_active"] is False
     assert course_write["mode"] == "Presencial"  # legacy rows retain configured fallback
+    assert course_write["course_type"] == "Programa configurado"
+    assert course_write["url"] == mapped_url  # normalize only for map matching; preserve source identity
 
 
 @pytest.mark.parametrize("modality_source", ["unavailable", "unverified_cleansing_source", "unrecognized_source"])

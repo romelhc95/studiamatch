@@ -41,6 +41,32 @@ _FG2_DIAGNOSTIC_CATEGORIES = frozenset({
     "discovery_unavailable",
     "unexpected_exception",
 })
+_FG2_STOP_PHASES = frozenset({"source_discovery", "course_detail"})
+_FG2_STOP_REASON_CODES = frozenset({
+    "browser_transport_guard",
+    "controlled_run_invariant",
+    "controlled_stop_unclassified",
+    "cross_origin_redirect",
+    "http_budget_exhausted",
+    "origin_previously_blocked",
+    "origin_previously_deferred",
+    "public_address_guard",
+    "redirect_limit_exceeded",
+    "request_pinning_unavailable",
+    "response_body_limit_exceeded",
+    "response_stream_invalid",
+    "retry_after_exceeds_limit",
+    "reviewed_lot_url_rejected",
+    "reviewed_query_rejected",
+    "shared_url_policy_rejected",
+    "source_blocked_403",
+    "source_blocked_429",
+    "source_blocked_unknown",
+    "transient_http_exhausted",
+    "transient_transport_exhausted",
+    "unsupported_compressed_sitemap",
+    "url_budget_exhausted",
+})
 _FG2_DIAGNOSTIC_TABLES = frozenset({
     "institutions",
     "institution_site_profiles",
@@ -59,7 +85,19 @@ def _fg2_diagnostics_enabled():
     )
 
 
-def _emit_fg2_diagnostic(phase, category, *, table=None, http_status=None):
+def _emit_fg2_diagnostic(
+    phase,
+    category,
+    *,
+    table=None,
+    http_status=None,
+    outcome=None,
+    reason_code=None,
+    http_requests=None,
+    unique_urls=None,
+    run_id=None,
+    source_sha=None,
+):
     """Write a bounded, allowlisted event for the sensitive parent process."""
     if (
         not _fg2_diagnostics_enabled()
@@ -76,6 +114,37 @@ def _emit_fg2_diagnostic(phase, category, *, table=None, http_status=None):
         and 100 <= http_status <= 599
     ):
         payload["http_status"] = http_status
+    stop_values = (outcome, reason_code, http_requests, unique_urls, run_id, source_sha)
+    if any(value is not None for value in stop_values):
+        if (
+            phase not in _FG2_STOP_PHASES
+            or category != "source_request_error"
+            or not isinstance(outcome, str)
+            or outcome not in {"blocked", "deferred"}
+            or not isinstance(reason_code, str)
+            or reason_code not in _FG2_STOP_REASON_CODES
+            or isinstance(http_requests, bool)
+            or not isinstance(http_requests, int)
+            or not 0 <= http_requests <= 20
+            or isinstance(unique_urls, bool)
+            or not isinstance(unique_urls, int)
+            or not 0 <= unique_urls <= 10
+            or not isinstance(run_id, str)
+            or not run_id.isdigit()
+            or len(run_id) > 20
+            or not isinstance(source_sha, str)
+            or len(source_sha) != 40
+            or any(character not in "0123456789abcdef" for character in source_sha)
+        ):
+            return
+        payload.update({
+            "outcome": outcome,
+            "reason_code": reason_code,
+            "http_requests": http_requests,
+            "unique_urls": unique_urls,
+            "run_id": run_id,
+            "source_sha": source_sha,
+        })
     try:
         sys.stderr.write(
             _FG2_DIAGNOSTIC_PREFIX
@@ -86,6 +155,41 @@ def _emit_fg2_diagnostic(phase, category, *, table=None, http_status=None):
     except Exception:
         # The diagnostic must never replace the original worker outcome.
         return
+
+
+def _record_controlled_stop(harvester, *, manifest_path=None, institution_id=None):
+    """Persist and emit a bounded stop reason without retaining source details."""
+    result = "blocked" if harvester.controlled_stop_reason == "SourceBlocked" else "deferred"
+    phase = getattr(harvester, "controlled_stop_phase", None)
+    if not isinstance(phase, str) or phase not in _FG2_STOP_PHASES:
+        phase = "source_discovery"
+    reason_code = getattr(
+        harvester, "controlled_stop_reason_code", "controlled_stop_unclassified"
+    )
+    if not isinstance(reason_code, str) or reason_code not in _FG2_STOP_REASON_CODES:
+        reason_code = "controlled_stop_unclassified"
+    snapshot = harvester.request_budget.snapshot()
+    if manifest_path:
+        update_manifest_institution(
+            manifest_path,
+            institution_id=institution_id,
+            http_requests=snapshot["http_requests"],
+            unique_urls=snapshot["unique_urls"],
+            result=result,
+            stop_phase=phase,
+            reason_code=reason_code,
+        )
+    _emit_fg2_diagnostic(
+        phase,
+        "source_request_error",
+        outcome=result,
+        reason_code=reason_code,
+        http_requests=snapshot["http_requests"],
+        unique_urls=snapshot["unique_urls"],
+        run_id=os.getenv("GITHUB_RUN_ID", ""),
+        source_sha=os.getenv("GITHUB_SHA", "").lower(),
+    )
+    return result
 
 
 try:
@@ -142,6 +246,8 @@ try:
         course_identity_url,
         course_url_alias_filter,
         cleansed_url_sha256_for_record,
+        effective_profile_course_limit,
+        profile_gate_enabled,
         stable_json_sha256,
         update_manifest_institution,
         update_manifest_origin_state,
@@ -150,6 +256,7 @@ try:
         validate_public_redirect_target,
         _safe_regex as safe_regex,
         validate_controlled_profile,
+        validate_fg2_profile_runtime_contract,
         validate_harvester_run_mode,
         verify_approved_lot_scope,
         profile_seed_role,
@@ -267,13 +374,19 @@ async def _request_with_body_limit(session, url, impersonate, timeout, **request
     if status_code in {403, 429}:
         response.content = b""
         await _close_controlled_response(response)
-        raise SourceBlocked(f"origin stopped after HTTP {status_code}")
+        raise SourceBlocked(
+            f"origin stopped after HTTP {status_code}",
+            reason_code=f"source_blocked_{status_code}",
+        )
 
     try:
         async for chunk in response.aiter_content():
             if not isinstance(chunk, bytes):
                 await _close_controlled_response(response)
-                raise OriginDeferred("response stream returned a non-byte chunk")
+                raise OriginDeferred(
+                    "response stream returned a non-byte chunk",
+                    reason_code="response_stream_invalid",
+                )
             if len(body) + len(chunk) > CONTROLLED_RESPONSE_BODY_LIMIT_BYTES:
                 await _close_controlled_response(response)
                 if status_code != 200:
@@ -369,6 +482,15 @@ def _emit_failure_for_exception(phase, error):
     else:
         category = "unexpected_exception"
 
+    trace_path = os.getenv("FG2_FIXTURE_TRACE_FAILURE_FILE")
+    if trace_path:
+        safe_message = re.sub(r"https?://\S+", "[url-redacted]", str(error))
+        safe_message = re.sub(r"[\r\n\t]+", " ", safe_message)[:240]
+        try:
+            with open(trace_path, "a", encoding="utf-8") as trace:
+                trace.write(f"{phase}|{category}|{type(error).__name__}|{safe_message}\n")
+        except OSError:
+            pass
     table = getattr(error, "table", None)
     http_status = getattr(error, "status_code", None)
     _emit_fg2_diagnostic(phase, category, table=table, http_status=http_status)
@@ -414,6 +536,8 @@ class UniversalHarvester:
         self.cohort_manifest_path = cohort_manifest
         self.request_budget = None
         self.controlled_stop_reason = None
+        self.controlled_stop_reason_code = None
+        self.controlled_stop_phase = None
         self.sitemap_budget_reached = False
         self.controlled_seed_urls = []
         self.controlled_source_urls = []
@@ -433,6 +557,14 @@ class UniversalHarvester:
         self.semaphore = asyncio.Semaphore(3)
         self.circuit_open = False
         self.profile = self._load_site_profile(allow_auto_detect=not self.controlled)
+        try:
+            validate_fg2_profile_runtime_contract(self.profile or {})
+            self.max_discovered_urls = min(
+                self.max_discovered_urls,
+                effective_profile_course_limit(self.profile or {}),
+            )
+        except InvalidControlledRun as exc:
+            raise HarvesterRunError("FG2 profile runtime contract rejected") from exc
         if self.controlled:
             if not self.cohort_manifest_path or not self.profile:
                 raise HarvesterRunError("controlled run requires a configured profile and cohort manifest")
@@ -765,11 +897,7 @@ class UniversalHarvester:
             return []
 
     def _gate_enabled(self, gate_name):
-        if not self.profile:
-            return False
-        if gate_name in self.profile:
-            return bool(self.profile.get(gate_name))
-        return bool(self.profile.get('pipeline_ready'))
+        return profile_gate_enabled(self.profile or {}, gate_name)
 
     def check_time_guard(self):
         """Checks if the global execution time limit has been reached."""
@@ -829,6 +957,20 @@ class UniversalHarvester:
         return "<html" in lowered or "<!doctype html" in lowered
 
     # StudIAMatch-Docs: .context/componentes/pipeline.md#primera-corrida-fg2-acotada
+    def _set_controlled_stop(self, error, *, request_kind):
+        self.controlled_stop_reason = type(error).__name__
+        self.controlled_stop_reason_code = getattr(
+            error, "reason_code", "controlled_stop_unclassified"
+        )
+        if self.controlled_stop_reason_code not in _FG2_STOP_REASON_CODES:
+            self.controlled_stop_reason_code = "controlled_stop_unclassified"
+        self.controlled_stop_phase = (
+            "source_discovery"
+            if request_kind in {"sitemap", "catalog_source"}
+            else "course_detail"
+        )
+        self.circuit_open = True
+
     async def _safe_request(self, session, url, *, request_kind="detail"):
         try:
             if self.controlled and self.approved_lot is not None and self.request_budget.http_requests == 0:
@@ -865,8 +1007,7 @@ class UniversalHarvester:
             )
             raise
         except (SourceBlocked, OriginDeferred, RunBudgetExceeded) as exc:
-            self.controlled_stop_reason = type(exc).__name__
-            self.circuit_open = True
+            self._set_controlled_stop(exc, request_kind=request_kind)
             logger.warning(
                 "FG2 institution stopped for this run: %s",
                 self.controlled_stop_reason,
@@ -880,6 +1021,8 @@ class UniversalHarvester:
             return []
         if self._is_compressed_sitemap_url(sitemap_url):
             self.controlled_stop_reason = "UnsupportedCompressedSitemap"
+            self.controlled_stop_reason_code = "unsupported_compressed_sitemap"
+            self.controlled_stop_phase = "source_discovery"
             self.circuit_open = True
             logger.warning("FG2 stopped on an unsupported compressed sitemap source.")
             return []
@@ -1030,14 +1173,19 @@ class UniversalHarvester:
                         current = self.db.select_pipeline_raise(
                             "staging_raw",
                             filters=f"id=eq.{quote(expected['id'], safe='')}",
-                            columns="id,url,status,institution_id,content_hash",
+                            columns=(
+                                "id,url,status,institution_id,content_hash,effective_url,canonical_url"
+                            ),
                             limit=2,
                         )
                         if len(current) != 1:
                             raise HarvesterRunError("approved FG2 lot staging identity is missing or duplicated")
                         actual = current[0]
+                        identity_fields = tuple(
+                            field for field in ("effective_url", "canonical_url") if field in expected
+                        )
                         if any(actual.get(field) != expected.get(field) for field in (
-                            "id", "url", "status", "institution_id", "content_hash"
+                            "id", "url", "status", "institution_id", "content_hash", *identity_fields
                         )):
                             raise HarvesterRunError("approved FG2 lot staging row drifted")
                         if normalize_url(actual.get("url") or "") != normalized_url:
@@ -1292,6 +1440,11 @@ class UniversalHarvester:
             except InvalidControlledRun as exc:
                 checkpoint = "before refresh write" if revalidate_snapshot else "before the first write"
                 raise HarvesterRunError(f"approved FG2 lot state drifted {checkpoint}") from exc
+        expected_staging = approved_scope["snapshot"]["staging_rows"]
+        identity_fields = tuple(
+            field for field in ("effective_url", "canonical_url")
+            if expected_staging and field in expected_staging[0]
+        )
         actual_staging = [
             {
                 "id": str(row.get("id", "")).lower(),
@@ -1299,11 +1452,11 @@ class UniversalHarvester:
                 "url": row.get("url"),
                 "status": row.get("status"),
                 "content_hash": row.get("content_hash"),
+                **{field: row.get(field) for field in identity_fields},
             }
             for row in staging_rows
         ]
         actual_staging.sort(key=lambda row: row["id"])
-        expected_staging = approved_scope["snapshot"]["staging_rows"]
         if actual_staging != expected_staging:
             raise HarvesterRunError("approved FG2 lot staging row drifted before write")
         expected_courses = approved_scope["snapshot"]["course_rows"]
@@ -1407,6 +1560,60 @@ class UniversalHarvester:
         if reason is not None:
             raise HarvesterPartialError(messages[reason])
 
+    def _verify_resolved_staging_identity(self, row, item):
+        """Fail closed when a controlled redirect resolves to another staging row."""
+        if not self.controlled:
+            return
+        requested_url = normalize_url(item.get("url") or "")
+        resolved_value = item.get("canonical_url") or item.get("effective_url") or requested_url
+        resolved_url = normalize_url(resolved_value or "")
+        if not requested_url or not resolved_url:
+            raise HarvesterRunError("resolved staging identity is malformed")
+        if course_identity_url(requested_url) == course_identity_url(resolved_url):
+            return
+
+        institution_id = str(self.institution.get("id") or "")
+        if not institution_id:
+            raise HarvesterRunError("resolved staging identity has no institution binding")
+        current_id = str(row.get("id") or "").lower()
+        alias_filter = course_url_alias_filter([resolved_url])
+        seen_ids = set()
+        for column in ("url", "effective_url", "canonical_url"):
+            field_filter = alias_filter.replace("url=", f"{column}=", 1)
+            try:
+                rows = self.db.select_pipeline_raise(
+                    "staging_raw",
+                    filters=(
+                        f"{field_filter}"
+                        f"&institution_id=eq.{quote(institution_id, safe='')}"
+                    ),
+                    columns="id,institution_id,url,status,content_hash",
+                    limit=2,
+                )
+            except Exception as exc:
+                raise HarvesterRunError(
+                    "failed to verify resolved staging identity before promotion"
+                ) from exc
+            if not isinstance(rows, list) or len(rows) > 2:
+                raise HarvesterRunError("resolved staging identity lookup is malformed")
+            for candidate in rows:
+                if (
+                    not isinstance(candidate, dict)
+                    or not isinstance(candidate.get("id"), str)
+                ):
+                    raise HarvesterRunError("resolved staging identity lookup is malformed")
+                candidate_id = candidate["id"].lower()
+                if candidate_id == current_id or candidate_id in seen_ids:
+                    continue
+                raise HarvesterRunError(
+                    "resolved staging identity is already bound to another staging row"
+                )
+            seen_ids.update(
+                candidate["id"].lower()
+                for candidate in rows
+                if isinstance(candidate, dict) and isinstance(candidate.get("id"), str)
+            )
+
     def _promote_discovered_to_pending(self, row, item):
         self._validate_pending_payload(row, item)
         normalized_url = normalize_url(item.get("url") or "")
@@ -1439,6 +1646,7 @@ class UniversalHarvester:
                 }
         elif original_status != DISCOVERED_STATUS:
             raise HarvesterRunError("staging row is not eligible for controlled promotion")
+        self._verify_resolved_staging_identity(row, item)
         if self.controlled and row.get("kind") == "refresh_existing" and self.approved_lot is None:
             self._verify_controlled_refresh_course(row, normalize_url(item.get("url") or ""))
         expected_staging_url = row.get("expected_staging_url") or row.get("url")
@@ -1680,6 +1888,8 @@ class UniversalHarvester:
             catalog_urls = list(self.controlled_source_urls)
             if not catalog_urls:
                 self.controlled_stop_reason = "InvalidControlledRun"
+                self.controlled_stop_reason_code = "controlled_run_invariant"
+                self.controlled_stop_phase = "source_discovery"
                 logger.error("Controlled paginated catalog has no preflighted source pages.")
                 return []
         else:
@@ -2359,6 +2569,8 @@ class UniversalHarvester:
                 self._browser_blocked_resource_count += 1
                 self._browser_blocked_required_count += 1
                 self.controlled_stop_reason = "BrowserWebSocketBlocked"
+                self.controlled_stop_reason_code = "browser_transport_guard"
+                self.controlled_stop_phase = "course_detail"
                 self.circuit_open = True
                 try:
                     await websocket_route.close(
@@ -2368,6 +2580,8 @@ class UniversalHarvester:
                     logger.warning("FG2 browser WebSocket blocked by transport policy.")
                 except Exception:
                     self.controlled_stop_reason = "BrowserTransportGuardFailed"
+                    self.controlled_stop_reason_code = "browser_transport_guard"
+                    self.controlled_stop_phase = "course_detail"
                     logger.error("FG2 browser WebSocket guard failed closed.")
 
             # HTTP routing does not mediate WebSocket. Install this before any
@@ -2488,7 +2702,10 @@ class UniversalHarvester:
                         request_kind=kind,
                     )
             if response is None:
-                raise OriginDeferred("browser request was not completed through FG2 transport")
+                raise OriginDeferred(
+                    "browser request was not completed through FG2 transport",
+                    reason_code="browser_transport_guard",
+                )
 
             body = getattr(response, "content", b"") or b""
             if not isinstance(body, bytes) or len(body) > CONTROLLED_RESPONSE_BODY_LIMIT_BYTES:
@@ -2499,8 +2716,7 @@ class UniversalHarvester:
                 body=body,
             )
         except (SourceBlocked, OriginDeferred, RunBudgetExceeded) as exc:
-            self.controlled_stop_reason = type(exc).__name__
-            self.circuit_open = True
+            self._set_controlled_stop(exc, request_kind=kind)
             if resource_type in {"document", "script", "xhr", "fetch"}:
                 self._browser_blocked_required_count += 1
             self._browser_blocked_resource_count += 1
@@ -2914,14 +3130,10 @@ async def main(argv=None):
             urls = await harvester.discover_courses()
 
         if cohort_scoped and harvester.controlled_stop_reason:
-            result = "blocked" if harvester.controlled_stop_reason == "SourceBlocked" else "deferred"
-            snapshot = harvester.request_budget.snapshot()
-            update_manifest_institution(
-                args.cohort_manifest,
+            result = _record_controlled_stop(
+                harvester,
+                manifest_path=args.cohort_manifest,
                 institution_id=inst["id"],
-                http_requests=snapshot["http_requests"],
-                unique_urls=snapshot["unique_urls"],
-                result=result,
             )
             if args.scheduled_cohort:
                 _record_scheduled_attempt(
@@ -2931,7 +3143,7 @@ async def main(argv=None):
                 )
             return 0
         if harvester.controlled_stop_reason:
-            _emit_fg2_diagnostic("source_discovery", "source_request_error")
+            _record_controlled_stop(harvester)
             logger.error("FG2 stopped the institution after a source or budget failure.")
             return 1
 
@@ -2996,14 +3208,10 @@ async def main(argv=None):
                 logger.error("FG2 stopped this institution after a source or request-budget failure.")
                 return 1
             if cohort_scoped and harvester.controlled_stop_reason:
-                result = "blocked" if harvester.controlled_stop_reason == "SourceBlocked" else "deferred"
-                snapshot = harvester.request_budget.snapshot()
-                update_manifest_institution(
-                    args.cohort_manifest,
+                _record_controlled_stop(
+                    harvester,
+                    manifest_path=args.cohort_manifest,
                     institution_id=inst["id"],
-                    http_requests=snapshot["http_requests"],
-                    unique_urls=snapshot["unique_urls"],
-                    result=result,
                 )
                 if args.scheduled_cohort:
                     _record_scheduled_attempt(
@@ -3071,14 +3279,10 @@ async def main(argv=None):
         _emit_failure_for_exception(phase, exc)
         logger.error(f"FG2 failed closed for {_safe_institution_label(inst.get('name'))}: {type(exc).__name__}")
         if cohort_scoped and harvester and harvester.controlled_stop_reason:
-            result = "blocked" if harvester.controlled_stop_reason == "SourceBlocked" else "deferred"
-            snapshot = harvester.request_budget.snapshot()
-            update_manifest_institution(
-                args.cohort_manifest,
+            _record_controlled_stop(
+                harvester,
+                manifest_path=args.cohort_manifest,
                 institution_id=inst["id"],
-                http_requests=snapshot["http_requests"],
-                unique_urls=snapshot["unique_urls"],
-                result=result,
             )
             if args.scheduled_cohort:
                 _record_scheduled_attempt(

@@ -192,3 +192,46 @@ BEGIN
     RAISE NOTICE 'phase=utec_reviewed_exact_pg17_postflight|result=PASS|harvest=processed|cleansing=Hibrido_with_identity_evidence|enrichment=Remoto_provider_provenance|sync=course_pending_review|public_effective=0|existing_editorial_override=preserved';
   END IF;
 END $$;
+DO $$
+DECLARE
+  _staging_id uuid := 'a1d10e6a-0058-4798-82ba-9cf86e0b5077';
+  _enriched public.enriched_programs%ROWTYPE;
+  _course public.courses%ROWTYPE;
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM public.staging_raw
+    WHERE id=_staging_id AND status='processed'
+  ) THEN
+    SELECT e.* INTO STRICT _enriched
+    FROM public.enriched_programs e
+    JOIN public.cleansed_programs c ON c.id=e.cleansed_id
+    WHERE c.staging_id=_staging_id AND e.status='synced';
+    IF _enriched.duration_text IS DISTINCT FROM '18 meses'
+       OR _enriched.duration_months IS DISTINCT FROM 18
+       OR NOT EXISTS (
+         SELECT 1 FROM jsonb_array_elements(
+           COALESCE(_enriched.metadata->'extraction_trace','[]'::jsonb)
+         ) trace
+         WHERE trace->>'field'='duration_text'
+           AND trace->>'source'='profile_duration_regex'
+       ) THEN
+      RAISE EXCEPTION 'utec_duration_authoritative_persistence_mismatch';
+    END IF;
+    SELECT * INTO STRICT _course
+    FROM public.courses
+    WHERE institution_id=_enriched.institution_id
+      AND url=_enriched.url;
+    IF _course.duration IS DISTINCT FROM '18 meses'
+       OR _course.seniority_level IS DISTINCT FROM 'Senior'
+       OR NOT EXISTS (
+         SELECT 1 FROM public.course_editorial_state es
+         WHERE es.course_id=_course.id AND es.editorial_status='pending_review'
+       )
+       OR EXISTS (
+         SELECT 1 FROM public.courses_public_effective effective WHERE effective.id=_course.id
+       ) THEN
+      RAISE EXCEPTION 'utec_duration_sync_editorial_mismatch';
+    END IF;
+    RAISE NOTICE 'phase=utec_duration_conflict_pg17|result=PASS|provider_months=1|authoritative_months=18|persisted_months=18|sync_seniority=Senior|editorial=pending_review|public_effective=0';
+  END IF;
+END $$;

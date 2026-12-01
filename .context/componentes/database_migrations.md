@@ -456,6 +456,18 @@ H2/Pro ni acredita runtime remoto.
 - [20261028_h3_editorial_publication_snapshot.sql](../../db/migrations/20261028_h3_editorial_publication_snapshot.sql)
 - [20261028_h3_public_price_projection_empty_price_guard.sql](../../db/migrations/20261028_h3_public_price_projection_empty_price_guard.sql)
 
+## Snapshot editorial publicado y consumidores FG2
+
+`published_manual_overrides`, `published_manual_start_date` y
+`published_editorial_values` son snapshots de publicación compatibles, no
+columnas deprecadas. La migration local
+[`20261028_h3_editorial_publication_snapshot.sql`](../../db/migrations/20261028_h3_editorial_publication_snapshot.sql)
+describe sus lectores/precedencia en las RPC de Admin y
+`courses_public_effective`. Los valores editables actuales no sustituyen el
+snapshot público de un curso ya publicado. No hay cambio de DDL en el candidato
+FG2; la matriz completa y los límites de la lectura Pro están en
+[uso de campos FG2](../evidencia/fg2_field_use_review_2026-12-01.md).
+
 ### Migration 20261028 — H3 editorial publication snapshot
 
 `20261028_h3_editorial_publication_snapshot.sql` es un delta forward-only local:

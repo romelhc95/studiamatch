@@ -28,6 +28,23 @@ Al modificar una pantalla, el [registro fuente-componente](trazabilidad/registro
 
 El middleware reconoce también /admin/auth/callback, /api/admin/* y la normalización de slash. La ruta callback aparece bajo la protección general Admin y el BFF expone el callback correspondiente; no asumir que una ruta Next es backend.
 
+## FG2 Admin y consumidores editoriales
+
+Este cambio no altera páginas ni componentes frontend. El contrato consumido es
+que Sync presenta el curso en la cola editorial `pending_review`; solo la
+publicación Admin cambia el snapshot público. El contenido efectivo usa el
+snapshot publicado y no valores de edición pendientes. Se verificó localmente
+con PG17/PostgREST/RPC, sin sesión UI remota; ver
+[uso de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md) y
+[Portal Admin](componentes/admin_portal.md#cola-editorial).
+
+Para `section_course_type_map`, Sync conserva el URL original y persiste el tipo
+resuelto por el path normalizado. La cola actual sigue exponiendo identidad y
+estado editorial; el tipo está disponible en el detalle/preview existente. El
+E2E local verifica el mismo `course_id` en cola y `courses`, estado
+`pending_review` y `courses_public_effective` vacío. No cambia UI/RPC ni acredita
+el Admin remoto.
+
 ## Catálogo, búsqueda y comparación
 
 HomeContent mantiene estado de búsqueda/filtros sincronizado con query params y caché local del catálogo. Busca por nombre de curso e institución; calcula facetas contextuales para categoría, tipo, institución y modalidad; permite límites de precio, rangos de duración y objetivos de carrera. Los rangos de precio en el código son accesible ≤ S/ 1.500, estándar > S/ 1.500–5.000, premium > S/ 5.000–15.000 y ejecutivo > S/ 15.000. Ordena por popularidad, precio, ROI, reciente y precio ascendente/descendente. La paginación muestra 12 elementos por página.

@@ -84,6 +84,7 @@ Las fichas explican el módulo; el [registro verificable de fuentes](trazabilida
 - El [plan vinculante del nuevo pedido](operaciones/plan_vinculante_nuevo_pedido_2026_08_25.md) conserva su alcance aprobado; el estado operativo indica qué puede ejecutarse.
 - El [estándar de prompts retroalimentados](operaciones/estandar_prompts_retroalimentados.md) describe el formato de trabajo; no crea un plan ni una autoridad operativa paralela.
 - [Paquete local de FG2 fill-only y lote ordinario](operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md) separa el piloto `mode` de la corrida ordinaria y mantiene DML/proveedores en gates posteriores.
+- [Uso, precedencia y compatibilidad de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md) documenta productores/consumidores, identidad, gates, límites y snapshots editoriales sin proponer retiros de columnas.
 - [Registro DML FG2 fill-only de Data Analytics](operaciones/dml_authorizations/FG2-FILL-DML-MODE-DATA-ANALYTICS-20261129.md) conserva el payload exacto en estado `PENDING_HUMAN_APPROVAL`; no acredita autorización ni ejecución.
 
 ## Recorridos para cambios comunes

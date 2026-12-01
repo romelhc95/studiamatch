@@ -38,6 +38,7 @@ from scripts.core.fg2_bounded_run import (
     require_manifest_sha256,
     reviewed_exact_progress_missing,
     profile_url_policy_rejection,
+    profile_gate_enabled,
     url_sha256,
     uuid_in_filter,
 )
@@ -365,9 +366,7 @@ class CleansingWorker:
 
     @staticmethod
     def _gate_enabled(profile: Dict[str, Any], gate_name: str) -> bool:
-        if gate_name in profile:
-            return bool(profile.get(gate_name))
-        return bool(profile.get('pipeline_ready'))
+        return profile_gate_enabled(profile, gate_name)
 
     @staticmethod
     def _is_safe_profile_regex(pattern: str) -> bool:

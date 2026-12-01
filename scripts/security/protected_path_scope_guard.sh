@@ -143,18 +143,26 @@ H1_LOCAL_PATHS
    # Exact complete-FG2 local candidate paths; neighbors remain rejected.
    allowed_fg2_full_local=$(cat <<'FG2_FULL_LOCAL_PATHS'
 .context/arquitectura.md
+.context/backend.md
+.context/changelog.md
 .context/ci_cd.md
+.context/componentes/admin_portal.md
+.context/componentes/admin_runtime.md
 .context/componentes/database_migrations.md
 .context/componentes/datos_pipeline.md
 .context/componentes/infra_release.md
 .context/componentes/pipeline.md
+.context/componentes/pruebas_evidencia.md
 .context/componentes/seguridad_tooling.md
 .context/database.md
 .context/estado_del_proyecto.md
+.context/evidencia/fg2_field_use_review_2026-12-01.md
 .context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md
+.context/frontend.md
 .context/operaciones/dml_authorizations/FG2-FILL-DML-MODE-DATA-ANALYTICS-20261129.md
 .context/operaciones/fg2_fill_only/manifests/FG2-FILL-MODE-DATA-ANALYTICS-20261129.json
 .context/operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md
+.context/operacion.md
 .context/pruebas.md
 .context/evidencias_cliente/sprint_1/paquete_hito_001.md
 .context/trazabilidad/registro_fuentes_componentes.json
@@ -191,13 +199,16 @@ tests/fg2_full_pipeline_pg17/prepare_approved_lot.py
 tests/fg2_full_pipeline_pg17/prepare_post272_recovery.py
 tests/fg2_full_pipeline_pg17/prepare_refresh.sql
 tests/fg2_full_pipeline_pg17/prepare_post272_recovery.sql
+tests/fg2_full_pipeline_pg17/prepare_utec_identity_lot.py
 tests/fg2_full_pipeline_pg17/responses_initial.json
 tests/fg2_full_pipeline_pg17/responses_refresh.json
 tests/fg2_full_pipeline_pg17/run.sh
 tests/fg2_full_pipeline_pg17/run_entrypoint.py
 tests/fg2_full_pipeline_pg17/seed_admin.sql
 tests/fg2_full_pipeline_pg17/seed_profiles.sql
+tests/fg2_full_pipeline_pg17/seed_utec_snapshot.py
 tests/fg2_full_pipeline_pg17/sitecustomize.py
+tests/fg2_full_pipeline_pg17/utec_real_identity_recovery.inc.sh
 tests/fg2_full_pipeline_pg17/verify_admin_queue.py
 tests/test_protected_path_scope_guard.sh
 tests/test_fg2_bounded_orchestration.py

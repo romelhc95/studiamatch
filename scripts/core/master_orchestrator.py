@@ -20,6 +20,8 @@ from scripts.core.fg2_bounded_run import (
     FG2_LIMITS,
     FG2CohortManifest,
     FG2_POST272_RECOVERY_INSTITUTION_ID,
+    FG2_STOP_PHASES,
+    FG2_STOP_REASON_CODES,
     InvalidControlledRun,
     build_post272_enrichment_recovery_manifest,
     initialize_manifest,
@@ -175,7 +177,9 @@ def _safe_stage_label(script_path):
 
 
 def _parse_child_diagnostic(stdout, stderr):
-    """Accept only the worker's versioned, fixed-vocabulary failure event."""
+    """Prefer a bounded stop event, retaining a legacy failure event as fallback."""
+    fallback = None
+    invalid_stop_event = False
     for stream in (stderr, stdout):
         if not isinstance(stream, str):
             continue
@@ -205,8 +209,61 @@ def _parse_child_diagnostic(stdout, stderr):
             status = payload.get("http_status")
             if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
                 diagnostic["http_status"] = status
-            return diagnostic
-    return None
+            stop_fields = {
+                "outcome",
+                "reason_code",
+                "http_requests",
+                "unique_urls",
+                "run_id",
+                "source_sha",
+            }
+            if any(field in payload for field in stop_fields):
+                outcome = payload.get("outcome")
+                reason_code = payload.get("reason_code")
+                http_requests = payload.get("http_requests")
+                unique_urls = payload.get("unique_urls")
+                run_id = payload.get("run_id")
+                source_sha = payload.get("source_sha")
+                if (
+                    phase not in FG2_STOP_PHASES
+                    or category != "source_request_error"
+                    or not isinstance(outcome, str)
+                    or outcome not in {"blocked", "deferred"}
+                    or not isinstance(reason_code, str)
+                    or reason_code not in FG2_STOP_REASON_CODES
+                    or isinstance(http_requests, bool)
+                    or not isinstance(http_requests, int)
+                    or not 0 <= http_requests <= FG2_LIMITS["max_http_requests_per_institution"]
+                    or isinstance(unique_urls, bool)
+                    or not isinstance(unique_urls, int)
+                    or not 0 <= unique_urls <= FG2_LIMITS["max_urls_per_institution"]
+                    or not isinstance(run_id, str)
+                    or not run_id.isdigit()
+                    or len(run_id) > 20
+                    or not isinstance(source_sha, str)
+                    or len(source_sha) != 40
+                    or any(character not in "0123456789abcdef" for character in source_sha)
+                ):
+                    invalid_stop_event = True
+                    continue
+                diagnostic.update({
+                    "outcome": outcome,
+                    "reason_code": reason_code,
+                    "http_requests": http_requests,
+                    "unique_urls": unique_urls,
+                    "run_id": run_id,
+                    "source_sha": source_sha,
+                })
+                return diagnostic
+            if fallback is None:
+                fallback = diagnostic
+    if invalid_stop_event:
+        return {
+            "phase": "source_discovery",
+            "category": "invalid_controlled_stop_diagnostic",
+            "invalid": True,
+        }
+    return fallback
 
 
 def _get_db():
@@ -477,6 +534,41 @@ def run_script(script_path, args=None, timeout=None):
             logger.warning("[STAGE STDERR REDACTED] stage=%s lines=%s", safe_stage, len(result.stderr.splitlines()))
 
     if result.returncode == 0:
+        diagnostic = _parse_child_diagnostic(result.stdout, result.stderr) if sensitive else None
+        if diagnostic and diagnostic.get("invalid") is True:
+            logger.error(
+                "[STAGE FAILURE] stage=%s phase=%s failure_class=%s",
+                safe_stage,
+                diagnostic["phase"],
+                diagnostic["category"],
+            )
+            return False
+        if diagnostic and "outcome" in diagnostic:
+            expected_run_id = os.getenv("GITHUB_RUN_ID", "")
+            expected_source_sha = os.getenv("GITHUB_SHA", "").lower()
+            if (
+                diagnostic["run_id"] != expected_run_id
+                or diagnostic["source_sha"] != expected_source_sha
+            ):
+                logger.error(
+                    "[STAGE FAILURE] stage=%s phase=%s failure_class=diagnostic_context_mismatch",
+                    safe_stage,
+                    diagnostic["phase"],
+                )
+                return False
+            logger.warning(
+                "[STAGE RESULT] stage=%s outcome=%s phase=%s reason_code=%s "
+                "http_requests=%s unique_urls=%s run_id=%s source_sha=%s",
+                safe_stage,
+                diagnostic["outcome"],
+                diagnostic["phase"],
+                diagnostic["reason_code"],
+                diagnostic["http_requests"],
+                diagnostic["unique_urls"],
+                diagnostic["run_id"],
+                diagnostic["source_sha"],
+            )
+            return True
         if sensitive:
             logger.info("[STAGE SUCCESS] stage=%s", safe_stage)
         else:
@@ -496,14 +588,27 @@ def run_script(script_path, args=None, timeout=None):
             failure_class = diagnostic["category"] if diagnostic else "child_process_exit"
             table = diagnostic.get("table", "unknown") if diagnostic else "unknown"
             http_status = diagnostic.get("http_status", "unknown") if diagnostic else "unknown"
+            outcome = diagnostic.get("outcome", "unknown") if diagnostic else "unknown"
+            reason_code = diagnostic.get("reason_code", "unknown") if diagnostic else "unknown"
+            http_requests = diagnostic.get("http_requests", "unknown") if diagnostic else "unknown"
+            unique_urls = diagnostic.get("unique_urls", "unknown") if diagnostic else "unknown"
+            run_id = diagnostic.get("run_id", "unknown") if diagnostic else "unknown"
+            source_sha = diagnostic.get("source_sha", "unknown") if diagnostic else "unknown"
             logger.error(
                 "[STAGE FAILURE] stage=%s phase=%s failure_class=%s table=%s http_status=%s "
+                "outcome=%s reason_code=%s http_requests=%s unique_urls=%s run_id=%s source_sha=%s "
                 "exit_code=%s stdout_lines=%s stderr_lines=%s",
                 safe_stage,
                 phase,
                 failure_class,
                 table,
                 http_status,
+                outcome,
+                reason_code,
+                http_requests,
+                unique_urls,
+                run_id,
+                source_sha,
                 exit_code,
                 stdout_lines,
                 stderr_lines,

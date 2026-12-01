@@ -60,6 +60,19 @@ _response_path = Path(os.environ["FG2_FIXTURE_RESPONSE_FILE"])
 _responses = json.loads(_response_path.read_text(encoding="utf-8"))
 _responses = {_fixture_url_key(key): value for key, value in _responses.items()}
 _event_path = Path(os.environ["FG2_FIXTURE_EVENT_LOG"])
+_openai_replay_path = os.environ.get("FG2_FIXTURE_OPENAI_RESPONSE_FILE")
+_openai_replay_response = None
+_openai_replay_sha256 = None
+if _openai_replay_path:
+    _openai_replay_raw = Path(_openai_replay_path).read_bytes()
+    _openai_replay_response = json.loads(_openai_replay_raw)
+    if (
+        not isinstance(_openai_replay_response, dict)
+        or _openai_replay_response.get("status") != "completed"
+        or not isinstance(_openai_replay_response.get("output"), list)
+    ):
+        raise RuntimeError("fixture_openai_replay_response_invalid")
+    _openai_replay_sha256 = hashlib.sha256(_openai_replay_raw).hexdigest()
 
 
 def _record(url: str, *, status: int, pinned: bool, boundary: str) -> None:
@@ -369,7 +382,12 @@ def _install_loopback_http_provider_boundary():
                         )
                         if os.environ.get("FG2_FIXTURE_PROVIDER_MODALITY_MODE") == "null":
                             response_pillars["modality"] = None
-                    response = {
+                    if os.environ.get("FG2_FIXTURE_PROVIDER_DURATION_MODE") == "one_month_masters":
+                        response_pillars = dict(response_pillars)
+                        response_pillars["duration_text"] = "1 mes"
+                        response_pillars["duration_months"] = 1
+                        response_pillars["degree_type"] = "Maestría"
+                    response = _openai_replay_response or {
                         "status": "completed",
                         "output": [{
                             "type": "message",
@@ -402,7 +420,12 @@ def _install_loopback_http_provider_boundary():
             else:
                 status = 200 if valid else 400
             payload = json.dumps(response, ensure_ascii=False).encode("utf-8")
-            _record_provider_response(provider_name, status, valid)
+            _record_provider_response(
+                provider_name,
+                status,
+                valid,
+                response_sha256=_openai_replay_sha256 if provider_name == "OpenAI" else None,
+            )
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -436,7 +459,13 @@ def _install_loopback_http_provider_boundary():
     atexit.register(close_server)
 
 
-def _record_provider_response(provider: str, status: int, valid: bool) -> None:
+def _record_provider_response(
+    provider: str,
+    status: int,
+    valid: bool,
+    *,
+    response_sha256: str | None = None,
+) -> None:
     event = {
         "boundary": "provider_loopback",
         "run_id": os.environ.get("GITHUB_RUN_ID", "unknown"),
@@ -444,6 +473,8 @@ def _record_provider_response(provider: str, status: int, valid: bool) -> None:
         "status": int(status),
         "valid_schema_request": bool(valid),
     }
+    if response_sha256 is not None:
+        event["replay_response_sha256"] = response_sha256
     line = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode()
     descriptor = os.open(_event_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
     try:
