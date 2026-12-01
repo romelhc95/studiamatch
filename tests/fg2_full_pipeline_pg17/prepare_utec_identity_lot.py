@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -31,6 +32,13 @@ CANONICAL_URL = "https://posgrado.utec.edu.pe/maestrias/ciencia-de-datos-e-intel
 CANONICAL_HASH = "4ffc587dc49a2789acde46fdba984b698508f82ef49b49ba4580b75bd984427c"
 
 
+def require_current_source_sha() -> str:
+    source_sha = os.environ.get("GITHUB_SHA", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", source_sha):
+        raise SystemExit("phase=utec_identity_lot|result=FAIL|code=invalid_source_sha")
+    return source_sha
+
+
 def select(client, table: str, filters: str, columns: str, *, pipeline: bool):
     method = client.select_pipeline_raise if pipeline else client.select_service_raise
     rows = method(table, filters=filters, columns=columns, order="id.asc", limit=2)
@@ -42,8 +50,7 @@ def select(client, table: str, filters: str, columns: str, *, pipeline: bool):
 def main() -> None:
     if len(sys.argv) != 2 or sys.argv[1] not in {"original", "canonical"}:
         raise SystemExit("phase=utec_identity_lot|result=FAIL|code=invalid_identity_selector")
-    if os.environ.get("GITHUB_SHA", "") != "8d0ad76ce57dd894b3db44869e724802af200f8c":
-        raise SystemExit("phase=utec_identity_lot|result=FAIL|code=source_sha_mismatch")
+    source_sha = require_current_source_sha()
 
     target_name = sys.argv[1]
     target_url, target_id, target_hash, expected_status = (
@@ -114,7 +121,7 @@ def main() -> None:
     payload = {
         "schema_version": 1,
         "reference": reference,
-        "source_sha": os.environ["GITHUB_SHA"],
+        "source_sha": source_sha,
         "selection_mode": "reviewed_exact",
         "limits": dict(FG2_LIMITS),
         "institutions": [{
@@ -148,7 +155,7 @@ def main() -> None:
         payload,
         expected_sha256=digest,
         expected_reference=reference,
-        expected_source_sha=os.environ["GITHUB_SHA"],
+        expected_source_sha=source_sha,
         expected_selection_mode="reviewed_exact",
     )
     target.write_bytes(raw)

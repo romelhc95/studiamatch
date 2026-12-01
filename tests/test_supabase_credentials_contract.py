@@ -1,5 +1,6 @@
 from pathlib import Path
 import ast
+import importlib.util
 import os
 import re
 import subprocess
@@ -201,7 +202,7 @@ APPROVED_TEST_BEARER_TRANSPORTS = {
     },
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": {
         "identities": {"token", "SERVICE_JWT"},
-        "expected_occurrences": 3,
+        "expected_occurrences": 5,
         "required_markers": (
             'BASE_URL = os.environ["SUPABASE_URL"].rstrip("/")',
             'user_token = _jwt(role="authenticated", sub=ADMIN_ID)',
@@ -209,6 +210,8 @@ APPROVED_TEST_BEARER_TRANSPORTS = {
             '"Authorization": f"Bearer {SERVICE_JWT}"',
             '"apikey": os.environ["FG2_FIXTURE_PUBLISHABLE_API_KEY"]',
             '"apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"]',
+            '"select": "id,duration,seniority_level,mode"',
+            '"select": "id,course_type"',
         ),
     },
 }
@@ -259,13 +262,16 @@ APPROVED_SESSION_BEARER_INVENTORY = {
     },
 }
 
-# This inventory includes test-only clients that replace get_db_client with a local fake.
+# Direct Supabase consumers are classified by their actual role. The UTEC lot
+# builder is a read-only operator preflight; the other test entries model the
+# isolated fixture clients.
 DIRECT_SUPABASE_CONSUMERS = {
     "tests/test_admin_invite_edge_contract.py": "supabase-pattern-test-only",
     "tests/fg2_full_pipeline_pg17/sitecustomize.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/prepare_approved_lot.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/prepare_post272_recovery.py": "supabase-data-api-test",
+    "tests/fg2_full_pipeline_pg17/prepare_utec_identity_lot.py": "supabase-data-api-read-only-preflight",
     "tests/test_fg2_bounded_orchestration.py": "supabase-data-api-test",
     "tests/test_fg2_bounded_workflow.py": "supabase-data-api-test",
     "tests/test_fase10_production_canary.py": "supabase-data-api-test",
@@ -1200,7 +1206,41 @@ def test_direct_supabase_consumer_inventory_is_complete():
         "supabase-data-api-h2-jit-backfill",
         "supabase-pattern-test-only",
         "supabase-data-api-user-jwt-bff",
+        "supabase-data-api-read-only-preflight",
     }
+
+
+def test_utec_identity_lot_builder_is_read_only_preflight():
+    relative = "tests/fg2_full_pipeline_pg17/prepare_utec_identity_lot.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+
+    assert DIRECT_SUPABASE_CONSUMERS[relative] == "supabase-data-api-read-only-preflight"
+    assert "get_db_client()" in source
+    assert "client.select_service_raise" in source
+    assert "client.select_pipeline_raise" in source
+    assert "target.write_bytes(raw)" in source
+    assert not re.search(r"\bclient\.(?:insert|update|upsert|delete|rpc)\s*\(", source)
+    assert "requests." not in source
+    assert "urllib.request" not in source
+
+
+def test_utec_identity_lot_builder_binds_manifest_to_current_run_sha(monkeypatch):
+    path = ROOT / "tests/fg2_full_pipeline_pg17/prepare_utec_identity_lot.py"
+    spec = importlib.util.spec_from_file_location("fg2_utec_identity_lot_builder", path)
+    assert spec is not None and spec.loader is not None
+    builder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder)
+
+    for source_sha in (
+        "188854c43d777f4ac605d9c5455b76b2f463d436",
+        "a" * 40,
+    ):
+        monkeypatch.setenv("GITHUB_SHA", source_sha)
+        assert builder.require_current_source_sha() == source_sha
+
+    monkeypatch.setenv("GITHUB_SHA", "not-a-commit-sha")
+    with pytest.raises(SystemExit, match="invalid_source_sha"):
+        builder.require_current_source_sha()
 
 
 def test_bff_user_session_transport_is_http_only_and_rpc_allowlisted():
