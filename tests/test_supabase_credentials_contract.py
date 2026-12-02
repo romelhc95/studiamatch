@@ -174,6 +174,7 @@ APPROVED_BEARER_TEST_LITERALS = {
     "tests/h3req1_pipeline_postgrest_pg17_integration.py": {"token"},
     "tests/fg2_full_pipeline_pg17/sitecustomize.py": {"SERVICE_JWT"},
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": {"token", "SERVICE_JWT"},
+    "tests/fg1_discovery_pg17/sitecustomize.py": {"fixture_token"},
 }
 
 APPROVED_TEST_BEARER_TRANSPORTS = {
@@ -212,6 +213,17 @@ APPROVED_TEST_BEARER_TRANSPORTS = {
             '"apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"]',
             '"select": "id,duration,seniority_level,mode"',
             '"select": "id,course_type"',
+        ),
+    },
+    "tests/fg1_discovery_pg17/sitecustomize.py": {
+        "identity": "fixture_token",
+        "expected_occurrences": 1,
+        "required_markers": (
+            'secret = os.environ["FG1_FIXTURE_JWT_SECRET"].encode("utf-8")',
+            'fixture_token = _jwt(role)',
+            '"Authorization": f"Bearer {fixture_token}"',
+            '"apikey": os.environ["NEXT_SUPABASE_SECRET_KEY"]',
+            'parsed.netloc == "postgrest:3000"',
         ),
     },
 }
@@ -267,6 +279,8 @@ APPROVED_SESSION_BEARER_INVENTORY = {
 # isolated fixture clients.
 DIRECT_SUPABASE_CONSUMERS = {
     "tests/test_admin_invite_edge_contract.py": "supabase-pattern-test-only",
+    "tests/test_fg1_discovery_integrity.py": "supabase-data-api-test",
+    "tests/fg1_discovery_pg17/sitecustomize.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/sitecustomize.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/prepare_approved_lot.py": "supabase-data-api-test",

@@ -1,0 +1,246 @@
+{
+  "evidence": "sanitized metadata-only snapshot; no credentials, user rows, contacts, or secrets",
+  "source": {
+    "connector": "Codex Apps Supabase Pro",
+    "project_ref": "xwhtiqmboljkshrtviyw",
+    "project_status": "ACTIVE_HEALTHY",
+    "postgres_version": "17.6.1.111",
+    "main_sha_observed": "c32fe8da854a2f8608f945baffc3e30474ced32c",
+    "read_windows_utc": [
+      "2026-12-02T16:44:34.204358+00:00",
+      "2026-12-02T16:46:26.365605+00:00"
+    ],
+    "scope": "catalog counts, versioned source matches, columns/types/defaults/nullability, constraints, indexes, RLS and service_role table grants"
+  },
+  "counts": {
+    "institutions": 28,
+    "institution_site_profiles": 28,
+    "versioned_fg1_sources": 10,
+    "configured_hosts_present": 10
+  },
+  "institution_schema": {
+    "id": "uuid primary key, generated default",
+    "name": "character varying (unbounded), not null",
+    "slug": "character varying (unbounded), not null, unique",
+    "website_url": "text",
+    "status": "character varying(50), nullable, default Activa; CHECK Activa/Inactiva",
+    "type": "character varying(50), nullable; CHECK Univ/Inst",
+    "last_harvest_at": "timestamptz, nullable",
+    "rls_enabled": true,
+    "service_role_select_insert": true,
+    "hostname_unique_constraint": false,
+    "user_triggers": 0
+  },
+  "profile_schema": {
+    "institution_id": "uuid, unique foreign key to institutions.id, ON DELETE CASCADE",
+    "profile_status": "text not null default active; active or pending_review",
+    "site_type": "nullable text, default traditional_ssr; checked against installed site type catalog",
+    "discovery_mode": "nullable text, default sitemap_bfs; checked against installed discovery mode catalog",
+    "seed_urls": "nullable jsonb, default []",
+    "discovery_enabled": "boolean not null default false",
+    "pipeline_enabled": "boolean not null default false",
+    "production_enabled": "boolean not null default false",
+    "circuit_open": "boolean not null default false",
+    "diagnostic_status": "text not null default not_requested",
+    "diagnostic_observed": "jsonb not null default {}",
+    "diagnostic_suggested": "jsonb not null default {}",
+    "diagnostic_provenance": "jsonb not null default {}",
+    "allowed_resource_origins": "jsonb not null default []",
+    "rls_enabled": true,
+    "service_role_select_insert": true,
+    "constraints": [
+      "active requires non-null effective site_type and discovery_mode",
+      "pipeline_enabled implies discovery_enabled",
+      "production_enabled implies pipeline_enabled"
+    ]
+  },
+  "operational_ledger": {
+    "public.supabase_migrations_row": "20261120120000_fg2_profile_onboarding_state",
+    "applied_at": "2026-11-22T12:46:29.08448+00:00",
+    "standard_supabase_list_migrations_contains_row": false,
+    "interpretation": "custom public.supabase_migrations ledger is authoritative for this installed migration; no reinstallation is required by this FG1 change"
+  },
+  "configured_sources": [
+    {
+      "id": "9ec85305-64a6-4ea0-9d0a-1828e7b477aa",
+      "name": "Universidad de Lima",
+      "slug": "universidad-de-lima",
+      "host": "www.ulima.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 101,
+      "gates": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "a4fd99a6-d161-4854-bdc8-6b5f1bd8163e",
+      "name": "Universidad del Pacífico",
+      "slug": "universidad-del-pacifico",
+      "host": "www.up.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 0,
+      "gates": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "id": "a7a77d2a-0b13-4dab-921f-707234cb0344",
+      "name": "IDAT",
+      "slug": "idat",
+      "host": "www.idat.edu.pe",
+      "status": "Activa",
+      "type": "Inst",
+      "profile_status": "active",
+      "site_type": "spa_js_heavy",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 0,
+      "gates": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "1adeb662-b861-4e93-8245-335a619d701c",
+      "name": "SENATI",
+      "slug": "senati",
+      "host": "www.senati.edu.pe",
+      "status": "Activa",
+      "type": "Inst",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 0,
+      "gates": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "id": "19c4ec63-aca5-499d-b581-be1672e2fdf8",
+      "name": "UPC",
+      "slug": "upc",
+      "host": "www.upc.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "spa_js_heavy",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 0,
+      "gates": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "1f376ef7-fc40-49e4-b4dd-b0cc89fe7211",
+      "name": "USIL",
+      "slug": "usil",
+      "host": "www.usil.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 0,
+      "gates": [
+        true,
+        true,
+        true
+      ]
+    },
+    {
+      "id": "7dc17e61-b06f-4383-b076-6669be2f483c",
+      "name": "Universidad Continental",
+      "slug": "universidad-continental",
+      "host": "ucontinental.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 0,
+      "gates": [
+        false,
+        false,
+        false
+      ]
+    },
+    {
+      "id": "6c86caf1-e62f-4c9a-bdb7-e8811c352a6e",
+      "name": "UTP",
+      "slug": "utp",
+      "host": "www.utp.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "sitemap_bfs",
+      "seed_count": 4,
+      "gates": [
+        false,
+        false,
+        false
+      ]
+    },
+    {
+      "id": "312d1aa3-69f2-4a46-87de-3f4f8f2d1352",
+      "name": "UNMSM",
+      "slug": "unmsm",
+      "host": "unmsm.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "hardcoded_urls",
+      "seed_count": 0,
+      "gates": [
+        true,
+        true,
+        false
+      ]
+    },
+    {
+      "id": "2647058e-070a-4fa4-a4a0-e2ed69600cb7",
+      "name": "UNI",
+      "slug": "uni",
+      "host": "www.uni.edu.pe",
+      "status": "Activa",
+      "type": "Univ",
+      "profile_status": "active",
+      "site_type": "traditional_ssr",
+      "discovery_mode": "sitemap_bfs",
+      "seed_count": 0,
+      "gates": [
+        false,
+        false,
+        false
+      ]
+    }
+  ],
+  "scope_limits": [
+    "The other 18 institution/profile rows were counted but not copied into this sanitized artifact.",
+    "No catalog or profile data was written in Pro.",
+    "The standard migration list omission does not override the observed custom migration ledger row.",
+    "This snapshot is a bounded observation, not a guarantee that values remain unchanged."
+  ],
+  "tl_verification": {
+    "date_lima": "2026-12-02",
+    "method": "Codex Apps Pro read-only information_schema.columns and pg_constraint",
+    "scope": "Institution field types/nullability/checks and profile field defaults/allowed values; exact data inputs unchanged"
+  }
+}
