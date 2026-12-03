@@ -230,6 +230,20 @@ FG2_FULL_LOCAL_PATHS
    # tests/test_protected_path_scope_guard.sh; keep deletions and ignored evidence explicit.
    # These exact FG2 JIT paths only reach the workflow's separate approval/content checks.
    allowed_h3_local=$(cat <<'H3_LOCAL_PATHS'
+.context/evidencia/fg1_integral_matrix_executed_2026-12-02.csv
+.context/evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json
+scripts/core/discovery_institutions.py
+tests/fg1_discovery_pg17/ambiguous_commit_source.json
+tests/fg1_discovery_pg17/concurrent_source.json
+tests/fg1_discovery_pg17/extra_sources.json
+tests/fg1_discovery_pg17/fixture_schema.sql
+tests/fg1_discovery_pg17/one_source.json
+tests/fg1_discovery_pg17/partial_sources.json
+tests/fg1_discovery_pg17/run.sh
+tests/fg1_discovery_pg17/seed_pro_snapshot.sql
+tests/fg1_discovery_pg17/seed_selector_cases.sql
+tests/fg1_discovery_pg17/sitecustomize.py
+tests/test_fg1_discovery_integrity.py
 .context/evidencia/h3req1_certification_promotion_path_scope_2026-10-28.json
 .context/evidencia/h3req1_main_promotion_path_scope_2026-10-31.json
 .context/evidencia/h3req1_protected_path_scope_fix_2026-10-31.md
