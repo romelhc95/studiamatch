@@ -114,6 +114,14 @@
           "path": ".context/indice.md",
           "anchor": "historia-y-evidencia"
         }
+      },
+      {
+        "path": "tasks",
+        "reason": "Seguimiento de tareas locales de una evaluación; el contenido se conserva como registro de trabajo y se enlaza desde la documentación FG1, no es fuente ejecutable ni inventario funcional del producto.",
+        "document": {
+          "path": ".context/componentes/datos_pipeline.md",
+          "anchor": "fg1-dependencias-y-consumidores-inventario-local-2026-12-02"
+        }
       }
     ],
     "context_source_root": ".context",
@@ -128,9 +136,9 @@
     "integration_projection": {
       "name": "bootstrap inicial del primer Admin — candidato local 2026-11-05",
       "source_set": "Base main 96eb696d53a7f90279afdc4d37fadec10c2056c4 más cinco fuentes nuevas exactas del paquete bootstrap, el path existente del scope guard reclasificado como candidate-only por su cambio y cinco fuentes nuevas exactas del candidato local FG2 H1: scripts/core/fg2_bounded_run.py y sus cuatro pruebas. Las ediciones del manifest y tests existentes siguen asignadas una sola vez en sus grupos originales; no se incorpora otro WIP.; isolated FG3 atomic follow-up adds exactly five new paths: one migration and four PG17/static test paths. Reconciliación 2026-11-18: base desarrollo 9435bdfd5121e804ef5bfe361cc94db6f5481c6b (tree 12087f431ccdc6c3c89d20e784c0170cd1b81067), igual a main 0037f11d0b058158b244d1bb2e1d8a487e2f62c5; cinco paths FG3 nuevos sobre esa base. Los conteos anteriores 328/774/446 siguen siendo el corte histórico 2026-11-15.",
-      "candidate_only_path_count_at_cut": 358,
-      "note": "Corte historico local 2026-11-22: 790 fuentes, 344 candidate-only y 446 relevantes en la proyeccion. Reconciliacion 2026-11-24 del candidato local FG2: 793 fuentes, 347 candidate-only y 446 relevantes. En este candidato de correccion #283, `scripts/shared/site_profile_policy.py` agrega una fuente compartida del runtime; el corte actual se recalcula a 795 fuentes, 348 candidate-only y 447 fuentes proyectadas. Los helpers sinteticos post-#272 siguen siendo candidate-only y no son runtime ni evidencia remota. Los valores 328/774/446 del corte historico 2026-11-15 se conservan como historia. El FAIL integral historico se compara por separado y no se convierte en PASS. El candidato fill-only local del 2026-11-28 agrega siete fuentes candidate-only: el corte vigente queda en 802 fuentes, 355 candidate-only y 447 proyectadas; no altera los cortes históricos anteriores.",
-      "refresh": "Para el candidato local FG2 fill-only del 2026-11-28, el corte vigente es 802 fuentes asignadas, 355 candidate-only y 447 fuentes proyectadas. Recalcular ante cualquier cambio del paquete y conservar los cortes históricos anteriores.",
+      "candidate_only_path_count_at_cut": 369,
+      "note": "Corte historico local 2026-11-22: 790 fuentes, 344 candidate-only y 446 relevantes en la proyeccion. Reconciliacion 2026-11-24 del candidato local FG2: 793 fuentes, 347 candidate-only y 446 relevantes. En este candidato de correccion #283, `scripts/shared/site_profile_policy.py` agrega una fuente compartida del runtime; el corte actual se recalcula a 795 fuentes, 348 candidate-only y 447 fuentes proyectadas. Los helpers sinteticos post-#272 siguen siendo candidate-only y no son runtime ni evidencia remota. Los valores 328/774/446 del corte historico 2026-11-15 se conservan como historia. El FAIL integral historico se compara por separado y no se convierte en PASS. El candidato fill-only local del 2026-11-28 agrega siete fuentes candidate-only: el corte vigente queda en 802 fuentes, 355 candidate-only y 447 proyectadas; no altera los cortes históricos anteriores. El candidato FG1 de evaluación local del 2026-12-02 agrega once fuentes de prueba y fixture; el snapshot de metadatos se clasifica como artefacto de evidencia excluido del inventario de fuentes; corte candidate-only 369, proyección relevante 447; no modifica fuentes de FG2 ni estados remotos.",
+      "refresh": "El candidato FG1 local del 2026-12-02 agrega once fuentes candidate-only de pruebas y fixtures, además de un snapshot de Pro registrado como artefacto de evidencia; el corte vigente es 816 fuentes asignadas, 369 candidate-only y 447 proyectadas. Se conservan los cortes históricos y FAIL348 permanece FAIL.",
       "projected_relevant_source_paths_at_cut": 447
     }
   },
@@ -235,7 +243,10 @@
     },
     {
       "pattern": ".context/evidencia/**",
-      "paths": [],
+      "paths": [
+        ".context/evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json",
+        ".context/evidencia/fg1_integral_matrix_executed_2026-12-02.csv"
+      ],
       "kind": "evidencia de ciclo",
       "reason": "Reportes, manifiestos, logs y resultados fechados se registran por corte; no son componentes ejecutables.",
       "document": {
@@ -10205,48 +10216,58 @@
       "candidate_only_paths": [],
       "contracts": {
         "state": "verified",
-        "note": "load_sources() lee la configuración declarativa; run_discovery separa --no-insert de la creación de catálogo/perfil. Contrato por fuente en la ficha pipeline.",
+        "note": "El candidato FG1 valida la lista completa antes de DB, compara hostname exacto/slug normalizado, pagina institutions y perfiles con Content-Range completo, y hace inserts de una sola petición. Las filas nuevas quedan pending_review, con modos nulos, seeds vacías y gates cerrados; el canario --no-insert no crea ni repara.",
         "evidence": [
           "path:config/institution_sources.json",
           "path:scripts/core/discovery_institutions.py",
+          "path:scripts/shared/db_client.py",
+          "path:tests/test_fg1_discovery_integrity.py",
+          "path:tests/fg1_discovery_pg17/run.sh",
           "path:.context/componentes/pipeline.md"
         ]
       },
       "consumers": {
         "state": "verified",
-        "note": "El workflow FG1 ejecuta discovery; el canario llama --no-insert; el orquestador consume los perfiles/catálogo resultantes. No se atribuye caller a la configuración JSON por sí sola.",
+        "note": "El workflow FG1 invoca discovery normal; production_canary lo limita a --source-slug/--no-insert; master_orchestrator.get_institutions excluye perfiles pendientes/deshabilitados. BFF, páginas de curso y Admin consumen el slug persistido y/o FK institution_id. Utilities maintenance/deprecated quedan como writers excepcionales.",
         "evidence": [
           "path:.github/workflows/fg1_inventory.yml",
           "path:.github/workflows/production_canary.yml",
-          "path:scripts/core/master_orchestrator.py"
+          "path:scripts/core/master_orchestrator.py",
+          "path:web/src/app/courses/[institution]/[slug]/page.tsx",
+          "path:web/src/components/AdminCourseQueue.tsx",
+          "path:db/migrations/20260828_h3_admin_course_queue_view.sql",
+          "path:.context/componentes/datos_pipeline.md"
         ]
       },
       "data": {
         "state": "verified",
-        "note": "Slug/host/perfil alimenta institutions e institution_site_profiles; discovery normal puede insertar los faltantes, modo --no-insert no lo hace.",
+        "note": "El snapshot Pro metadata-only confirma 28 instituciones/perfiles y las diez fuentes versionadas presentes. institutions.slug es UNIQUE; institution_site_profiles tiene FK única/cascade, pending_review compatible con modos nulos, RLS y grants service_role. El candidato solo agrega perfiles cerrados y preserva filas existentes.",
         "evidence": [
           "path:config/institution_sources.json",
           "path:scripts/core/discovery_institutions.py",
-          "path:.context/database.md"
+          "path:.context/evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json",
+          "path:tests/fg1_discovery_pg17/fixture_schema.sql",
+          "path:tests/fg1_discovery_pg17/seed_pro_snapshot.sql"
         ]
       },
       "tests_evidence": {
         "state": "verified",
-        "note": "test_fase09_9_certification_canary.py y test_fase10_production_canary.py inspeccionan wiring/preflight de discovery; búsqueda literal del JSON en tests/, .github/workflows/ y .github/scripts/ de ambos checkouts no encontró prueba dedicada al archivo. R160 es agregado 337/4/1; no se atribuye PASS específico al JSON ni runtime de catálogo.",
+        "note": "Candidato FG1 local: test_fg1_discovery_integrity.py cubre configuración, hostname/slug, paginación, errores, concurrencia y recuperación; run.sh ejecuta el CLI real con PostgREST/PG17. Suites de canary/control/selector FG2 se reportan por el checkpoint FG1 2026-12-02. Ningún resultado acredita write Pro.",
         "evidence": [
-          "path:.context/evidencia/h3req1_sem_pipeline_relaciones_locales_2026-10-13_r11.md",
-          "path:tests/test_fase09_9_certification_canary.py",
-          "path:tests/test_fase10_production_canary.py",
-          "path:.context/evidencia/h3req1_g08_current_pytest_r160.log"
+          "path:tests/test_fg1_discovery_integrity.py",
+          "path:tests/test_supabase_credentials_contract.py",
+          "path:tests/fg1_discovery_pg17/run.sh",
+          "path:tasks/todo-fg1.md"
         ]
       },
       "operations": {
         "state": "verified",
-        "note": "Editar configuración es local; invocar discovery en modo normal puede escribir catálogo/perfil. Solo el canario declara --no-insert; no se ejecutó ningún writer durante este ciclo.",
+        "note": "El comando de inventario normal puede insertar una fila institutions y luego un perfil pending_review; una falla parcial se informa y conserva la institución sin activar el perfil. --no-insert falla cerrado. No se hizo dispatch, DDL/DML, cambio de flags/schedule ni escritura Pro.",
         "evidence": [
           "path:scripts/core/discovery_institutions.py",
           "path:.github/workflows/fg1_inventory.yml",
-          "path:.github/workflows/production_canary.yml"
+          "path:.github/workflows/production_canary.yml",
+          "path:tests/fg1_discovery_pg17/run.sh"
         ]
       },
       "provenance": {
@@ -21789,6 +21810,94 @@
         "evidence": [
           "path:tests/test_fg2_fill_only_recovery.py",
           "path:.context/evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md"
+        ]
+      }
+    },
+    {
+      "component": "pipeline",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "source_document": {
+        "path": ".context/componentes/pipeline.md",
+        "anchor": "fg1-inventario-y-alta-cerrada-candidato-local-2026-12-02"
+      },
+      "id": "pipeline-fg1-local-e2e-20261202",
+      "purpose": "FG1 local: snapshot acotado, regresiones y E2E PostgREST/PG17 de inventario y alta cerrada.",
+      "paths": [
+        "tests/test_fg1_discovery_integrity.py",
+        "tests/fg1_discovery_pg17/fixture_schema.sql",
+        "tests/fg1_discovery_pg17/seed_pro_snapshot.sql",
+        "tests/fg1_discovery_pg17/seed_selector_cases.sql",
+        "tests/fg1_discovery_pg17/sitecustomize.py",
+        "tests/fg1_discovery_pg17/extra_sources.json",
+        "tests/fg1_discovery_pg17/one_source.json",
+        "tests/fg1_discovery_pg17/concurrent_source.json",
+        "tests/fg1_discovery_pg17/partial_sources.json",
+        "tests/fg1_discovery_pg17/ambiguous_commit_source.json",
+        "tests/fg1_discovery_pg17/run.sh"
+      ],
+      "candidate_only_paths": [
+        "tests/test_fg1_discovery_integrity.py",
+        "tests/fg1_discovery_pg17/fixture_schema.sql",
+        "tests/fg1_discovery_pg17/seed_pro_snapshot.sql",
+        "tests/fg1_discovery_pg17/seed_selector_cases.sql",
+        "tests/fg1_discovery_pg17/sitecustomize.py",
+        "tests/fg1_discovery_pg17/extra_sources.json",
+        "tests/fg1_discovery_pg17/one_source.json",
+        "tests/fg1_discovery_pg17/concurrent_source.json",
+        "tests/fg1_discovery_pg17/partial_sources.json",
+        "tests/fg1_discovery_pg17/ambiguous_commit_source.json",
+        "tests/fg1_discovery_pg17/run.sh"
+      ],
+      "contracts": {
+        "state": "verified",
+        "note": "El contrato fixture reproduce los tipos/nullability/defaults/CHECKs observados por snapshot Pro: alta nueva pending_review sin semillas ni gates; no requiere nueva migración.",
+        "evidence": [
+          "path:tests/fg1_discovery_pg17/fixture_schema.sql",
+          "path:tests/fg1_discovery_pg17/seed_pro_snapshot.sql"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "El selector FG2 real excluye pending_review; el workflow y canario existentes mantienen sus callers y límites.",
+        "evidence": [
+          "path:scripts/core/master_orchestrator.py",
+          "path:.github/workflows/fg1_inventory.yml",
+          "path:.github/workflows/production_canary.yml"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "Snapshot metadata-only del catálogo/perfiles; semillas reemplazadas por URLs .invalid con cardinalidad equivalente. La matriz ejecutada se conserva como artefacto versionado; no expone URLs seed reales.",
+        "evidence": [
+          "path:.context/evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json",
+          "path:tests/fg1_discovery_pg17/seed_pro_snapshot.sql"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "E2E real del CLI en Docker con PG17/PostgREST internos; fixture fiel al snapshot, casos de alta, repetición, error parcial/recovery, timeout posterior al commit, dos writers y selector. La matriz versionada conserva criterios, estado y evidencia por caso.",
+        "evidence": [
+          "path:tests/test_fg1_discovery_integrity.py",
+          "path:tests/fg1_discovery_pg17/run.sh",
+          "path:.context/componentes/pipeline.md",
+          "path:.context/evidencia/fg1_integral_matrix_executed_2026-12-02.csv"
+        ]
+      },
+      "operations": {
+        "state": "verified",
+        "note": "Runner disposable con --internal, cero requests externos/proveedores y cleanup de contenedores/red; ninguna operación Pro.",
+        "evidence": [
+          "path:tests/fg1_discovery_pg17/run.sh",
+          "path:.context/componentes/datos_pipeline.md"
+        ]
+      },
+      "provenance": {
+        "state": "not_applicable",
+        "note": "Los fixtures y el snapshot sanitizado son nuevos artefactos del candidato local; no se atribuye historia de despliegue.",
+        "evidence": [
+          "path:.context/componentes/datos_pipeline.md"
         ]
       }
     }

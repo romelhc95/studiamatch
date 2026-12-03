@@ -41,7 +41,7 @@ Docker local prepara los runtimes de Python/Node y fixtures de prueba. GitHub Ac
 
 Fuente: `.github/workflows/fg1_inventory.yml`. Declara `schedule` mensual (`0 0 1 * *`) y `workflow_dispatch`. El job de control invoca `.github/scripts/production_control_preflight.sh FG1`; el job de inventario instala `requirements-fg1.txt`, vuelve a exigir el preflight con `--enforce` y ejecuta `scripts/core/discovery_institutions.py`. El productor/consumidor de datos se describe en [Pipeline](pipeline.md#gates-y-perfiles); el workflow no es un runner local de la documentación.
 
-Las pruebas `tests/test_fase09_10_pre_main_controls.py` y `tests/test_fase10_main_boundary.py` leen el YAML para verificar límites pre-main y configuración de los workflows FG1/FG2/FG3. `tests/test_supabase_credentials_contract.py` inventaría la identidad `supabase-ci` asociada al workflow. La existencia de esos casos no atribuye un resultado de ejecución actual ni prueba que el schedule esté activo.
+Las pruebas `tests/test_fase09_10_pre_main_controls.py` y `tests/test_fase10_main_boundary.py` leen el YAML para verificar límites pre-main y configuración de los workflows FG1/FG2/FG3. `tests/test_supabase_credentials_contract.py` inventaría la identidad `supabase-ci` asociada al workflow. El candidato local FG1 del 2026-12-02 no altera ese YAML: conserva el guard main, controles, Environment, concurrencia, reviewers y cron mensual `0 0 1 * *` UTC; el ensayo Docker solo ejecuta la orden Python contra un PostgREST/PG17 aislado. Esa ejecución no prueba estado remoto ni que el schedule esté activo.
 
 ### workflow-fg3-integrity
 

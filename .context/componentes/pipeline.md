@@ -4,7 +4,7 @@
 
 | Estación | Fuente → destino | Trabajo y estado |
 |---|---|---|
-| FG1 discovery | config/institution_sources.json → institutions e institution_site_profiles | discovery_institutions.py comprueba instituciones y puede insertar las faltantes; --no-insert detiene el caso sin catálogo. Escritura de catálogo, autorización operacional separada. |
+| FG1 discovery | config/institution_sources.json → institutions e institution_site_profiles | `discovery_institutions.py` pagina el catálogo completo, compara hostname exacto y slug normalizado, y crea las instituciones/perfiles faltantes en estado `pending_review`; `--no-insert` falla si falta cualquiera. Todo alta queda sin seeds ni gates. Escritura y operación productiva requieren autorización separada. |
 | FG2 orchestration | perfiles y flags → tareas por institución | master_orchestrator.py decide elegibilidad/recencia/circuit breaker, ejecuta workers por subproceso y aplica time guard. En contextos controlados conserva solo diagnósticos versionados con fase/categoría allowlistadas y metadatos DB sanitizados; nunca publica stdout/stderr ni argumentos. |
 | FG2-1 harvester | web/sitemap/config → staging_raw | universal_harvester.py descubre URLs, filtra/noise/exclusiones, canonicaliza, extrae HTML/metadata, calcula SHA-256 content_hash y omite contenido sin cambio. En el modo controlado, el GET limita el cuerpo antes de parsearlo. |
 | FG2-1.5 cleansing | staging_raw → cleansed_programs | cleansing_worker.py valida la exclusión con la identidad canonical_url → effective_url → url antes de agrupar aliases; aplica reglas de perfil solo a su institution_id y defaults compartidos globalmente. Una fila excluida no contamina hermanos válidos; un perfil malformado queda fail-closed. Promueve con atomic_cleansing_promote y conserva estados/errores de origen. |
@@ -328,14 +328,67 @@ un nuevo runtime productivo.
 
 | Archivo/símbolo | Responsabilidad e interfaz local | Consumidor/dependencia demostrada | Datos y permiso |
 |---|---|---|---|
-| `config/institution_sources.json` | Lista de instituciones/hosts que lee `load_sources()`; no ejecuta requests por sí misma. | `scripts/core/discovery_institutions.py`; el workflow FG1 declara el comando. | Configuración declarativa del catálogo. Cambiar slug/host obliga a revisar el perfil y `--source-slug` del canario. |
-| `scripts/core/discovery_institutions.py` | `load_sources()` selecciona config; `run_discovery(..., allow_insert)` verifica instituciones/perfiles y `--no-insert` mantiene el preflight sin insertar. | `.github/workflows/fg1_inventory.yml`; `.github/workflows/production_canary.yml` lo invoca con `--no-insert`. | `institutions`, `institution_site_profiles`; el modo normal puede insertar catálogo/perfil y requiere autorización de escritura. |
+| `config/institution_sources.json` | Lista declarativa de fuentes; no ejecuta requests. `load_sources()` valida nombres, URLs, hosts canónicos y slugs en conjunto. | `scripts/core/discovery_institutions.py`; `.github/workflows/fg1_inventory.yml` lo invoca; `production_canary.yml` selecciona el slug versionado con `--no-insert`. | Cambiar nombre/slug/host exige revisar unicidad e identidad del perfil. No es un permiso de activación FG2. |
+| `scripts/core/discovery_institutions.py` | Lee catálogos completos paginados; compara hostname exacto/slug NFKD; `insert_once_raise()` y readback ante conflicto/resultado ambiguo. `--no-insert` no escribe. | `.github/workflows/fg1_inventory.yml`; `.github/workflows/production_canary.yml`; `master_orchestrator.py::get_institutions()` consume el catálogo/perfil y excluye `pending_review` o discovery deshabilitado. | Puede insertar `institutions` y un perfil cerrado pendiente. No actualiza IDs/slugs/URLs existentes. El postflight es revisión humana antes de habilitarlo. |
 | `scripts/core/master_orchestrator.py` | `get_institutions()` resuelve cohortes/gates/recencia/circuit breaker; `run_script()` lanza workers por subprocess con timeout; `main()` aplica límites y flags. | Job FG2 en `production_pipeline.yml`; sus subprocessos y jobs siguientes son etapas separadas. | Lee perfiles/estado y lanza subprocessos; los procesos hijos pueden tocar DB/red. `--limit`, exclusiones y modo canario cambian el lote. |
 | `scripts/core/universal_harvester.py` | `UniversalHarvester` obtiene sitemap/BFS, aplica hosts/gates/exclusiones, extrae HTML/metadata y calcula hash del contenido antes de registrar la URL. | Job de orquestación FG2; `cleansing_worker.py` consume `staging_raw`. | Web externa y `staging_raw`; escribe usando identidad de pipeline autorizada. `content_hash` evita repetir contenido igual, no representa identidad única de curso. |
 | `scripts/core/cleansing_worker.py` | `CleansingWorker` comprueba exclusiones antes de colapsar URLs: conserva precedencia canonical/effective/requested, comparte solo patrones globales, limita reglas extra al institution_id y falla cerrado para perfil malformado. Limpia/consolida páginas válidas, registra estado por fila y promueve con RPC atómica. | Job separado de `production_pipeline.yml`; RPC lock/promote en el ledger DB. | `staging_raw → cleansed_programs`; el estado discarded se asigna a la fila excluida, un hermano válido conserva su ruta de promoción; writer de pipeline. |
 | `scripts/core/enrichment_worker.py` | `EnrichmentWorker` prepara prompt/contexto, llama OpenAI Responses como proveedor primario, conserva Cloudflare como fallback y normaliza la respuesta; `process_enrichment_records()` limita/agrupa intentos. | Job separado de `production_pipeline.yml`; `OPENAI_API_KEY` llega solo al paso backend de Enrichment. El health check revisa configuración local y no envía una solicitud de prueba. | `cleansed_programs → enriched_programs`; requiere `OPENAI_API_KEY` más `CF_ACCOUNT_ID`/`CF_API_TOKEN` para fallback. Un proveedor real usa red/costo; ninguna llamada real se ejecutó. |
 | `scripts/core/sync_vector_worker.py` | `SyncVectorWorker` valida datos normalizados/calidad/guards y persiste cursos, respetando ownership editorial. El nombre no prueba que embeddings estén activos. | Job separado de `production_pipeline.yml`; `roi_engine.py` calcula campos ROI. | `enriched_programs → courses`; writer normal final, requiere permisos de pipeline y preflight de modo. |
 | `scripts/core/integrity_ping.py` | `run_integrity_ping()` selecciona desde `courses_public_effective`, lee la base solo para esos IDs y llama `fg3_apply_public_course_transition` para revalidar y escribir en una transacción. Cada probe valida/pinea DNS público, HTTPS y redirects; aplica HEAD/GET y retry bounded. | `.github/workflows/fg3_integrity.yml` (comando desde `scripts/core`); `production_canary.yml` lo usa con límites canario. | Lee URLs efectivas públicas y snapshots base de IDs seleccionados; el RPC solo cambia `last_404_at` o `is_active`. `stale` es NO-OP. La revisión local no acredita que la migration esté aplicada en Pro. |
+
+### FG1 inventario y alta cerrada — candidato local 2026-12-02
+
+`load_sources()` valida la lista completa antes de leer DB: cada elemento debe
+tener nombre/URL string, un HTTP(S) válido y un hostname normalizable; slugs o
+hosts canónicos repetidos detienen el lote antes de cualquier llamada. La
+identidad compara el hostname de `website_url` (no substring, path, query ni
+fragmento), con lowercase/IDNA, puerto ignorado y exactamente un alias `www.`.
+Subdominios siguen siendo identidades separadas. El slug usa el normalizador
+compartido NFKD/ASCII de `source_slug()`; un slug ya asignado a otro host produce
+error, nunca renombra/mergea la institución previa.
+
+Antes de escribir se leen todas las páginas de `institutions` y
+`institution_site_profiles`; cada página exige `Content-Range` completo,
+contiguo y con total estable. Fallos, respuestas incompletas e IDs/perfiles
+duplicados abortan la lectura o el source en error. Los inserts usan una sola
+petición con representación; timeout/redirect/respuesta ambigua no se reintenta
+a ciegas, se reconcilia por host+slug y se reporta el resultado comprobado.
+Errores por fuente producen exit nonzero y resumen separado de altas, perfiles
+pendientes, NOOP y errores. Un 409 concurrente confirmado no se cuenta como un
+segundo insert.
+
+Una institución nueva recibe `institution_site_profiles` con
+`profile_status=pending_review`, `site_type=NULL`, `discovery_mode=NULL`,
+`seed_urls=[]` y `discovery_enabled/pipeline_enabled/production_enabled=false`.
+Un perfil existente nunca se reescribe; si falta en una institución existente,
+el script solo puede crear este perfil cerrado. El selector FG2 ordinario exige
+perfil, `profile_status=active` y `discovery_enabled`; el selector controlado
+también valida el perfil y fingerprint. PG17/PostgREST confirmó que la alta
+nueva queda fuera de la cohorte FG2; una persona debe revisar/configurarla por
+el flujo de perfilado vigente antes de habilitarla.
+
+El entrypoint normal del workflow `.github/workflows/fg1_inventory.yml` conserva
+el comando Python, el guard `main`, preflight `--enforce`, Environment,
+concurrencia y schedule mensual `0 0 1 * *` UTC. El canario F10 mantiene
+`--source-slug` + `--no-insert` y su redacción. El fixture usa PG17/PostgREST
+internos, snapshot mínimo sanitizado y hosts `.invalid` para conteos de seeds;
+no realiza HTTP externo ni llama proveedores. Evidencia del candidato:
+`tests/test_fg1_discovery_integrity.py`,
+`tests/fg1_discovery_pg17/run.sh` y
+`.context/evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json`.
+
+El E2E final PG17/PostgREST del 2026-12-02 pasó en red interna: inventario
+10/10 sin escrituras, alta nueva cerrada, segundo pase no-op, denegación de
+insert al rol de lectura, recuperación de fallo parcial, reconciliación de
+respuesta perdida y dos writers concurrentes sin duplicado. El resumen final
+fue 19 instituciones/19 perfiles en el fixture, cero HTTP externo y cero
+proveedores. La matriz detallada por criterio está en
+[`fg1_integral_matrix_executed_2026-12-02.csv`](../evidencia/fg1_integral_matrix_executed_2026-12-02.csv) y se incluye como archivo versionado;
+la [ficha de datos](datos_pipeline.md#fg1-dependencias-y-consumidores-inventario-local-2026-12-02)
+registra el mapa productor→consumidor. No acredita escrituras ni configuración
+remotas.
+Esto no ejecuta ni instala cambios en Pro.
 
 ### Contrato de retirada FG3 — candidato local 2026-10-28
 

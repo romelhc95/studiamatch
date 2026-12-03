@@ -1021,6 +1021,28 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
             raise SystemExit(
                 f"protected path candidate regression: neighboring FG2 modality DDL path was not rejected: {neighbor}"
             )
+    fg1_exact_paths = ('.context/evidencia/fg1_integral_matrix_executed_2026-12-02.csv', '.context/evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json', 'scripts/core/discovery_institutions.py', 'tests/fg1_discovery_pg17/ambiguous_commit_source.json', 'tests/fg1_discovery_pg17/concurrent_source.json', 'tests/fg1_discovery_pg17/extra_sources.json', 'tests/fg1_discovery_pg17/fixture_schema.sql', 'tests/fg1_discovery_pg17/one_source.json', 'tests/fg1_discovery_pg17/partial_sources.json', 'tests/fg1_discovery_pg17/run.sh', 'tests/fg1_discovery_pg17/seed_pro_snapshot.sql', 'tests/fg1_discovery_pg17/seed_selector_cases.sql', 'tests/fg1_discovery_pg17/sitecustomize.py', 'tests/test_fg1_discovery_integrity.py')
+    for index, path in enumerate(fg1_exact_paths):
+        result = create_candidate(root, f"fg1-exact-{index}", path)
+        if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
+            raise SystemExit(f"protected path candidate regression: exact FG1 path was not admitted: {path}")
+        target = Path(path)
+        for suffix in ("-extra", "-other"):
+            neighbor = str(target.with_name(target.stem + suffix + target.suffix))
+            result = create_candidate(root, f"fg1-neighbor-{index}-{suffix[1:]}", neighbor)
+            if result.returncode == 0 or "candidate path omitted" not in result.stderr + result.stdout:
+                raise SystemExit(f"protected path candidate regression: FG1 neighbor was not rejected: {neighbor}")
+    fg1_package_paths = set(fg1_exact_paths) | {
+        ".context/componentes/datos_pipeline.md", ".context/componentes/infra_release.md",
+        ".context/componentes/pipeline.md", ".context/trazabilidad/registro_fuentes_componentes.json",
+        ".context/trazabilidad/registro_fuentes_componentes.md", "scripts/shared/db_client.py",
+        "tasks/todo-fg1.md", "tests/test_supabase_credentials_contract.py",
+        "scripts/security/protected_path_scope_guard.sh", "tests/test_protected_path_scope_guard.sh",
+    }
+    result = create_combined_candidate(root, "fg1-full-package", fg1_package_paths)
+    if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
+        raise SystemExit("protected path candidate regression: complete FG1 PR package was not admitted")
+
     result = create_candidate(root, "invalid-scope", h1_paths[0], baseline_override="not-a-git-sha")
     if result.returncode == 0:
         raise SystemExit("protected path candidate regression: invalid baseline scope did not fail closed")
