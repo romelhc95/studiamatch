@@ -86,6 +86,7 @@ def test_db_migrate_requires_closed_manifest_for_pro() -> None:
 def test_fg2_onboarding_migration_is_atomic_runner_compatible_and_report_dry_run() -> None:
     migration_path = ROOT / "db/migrations/20261120120000_fg2_profile_onboarding_state.sql"
     migration = migration_path.read_text(encoding="utf-8")
+    fixture_schema = (ROOT / "tests/fg2_full_pipeline_pg17/fixture_schema.sql").read_text(encoding="utf-8")
     top_level_commands = [line.strip().upper() for line in migration.splitlines()]
 
     assert "BEGIN;" not in top_level_commands
@@ -95,6 +96,8 @@ def test_fg2_onboarding_migration_is_atomic_runner_compatible_and_report_dry_run
     assert migration.count("conrelid = 'public.institution_site_profiles'::regclass") == 2
     assert "REVOKE ALL ON FUNCTION public.fg2_profile_onboarding_schema_contract() FROM PUBLIC" in migration
     assert "GRANT EXECUTE ON FUNCTION public.fg2_profile_onboarding_schema_contract() TO service_role" in migration
+    assert "ADD COLUMN IF NOT EXISTS profile_status" not in fixture_schema
+    assert "ADD COLUMN IF NOT EXISTS diagnostic_status" not in fixture_schema
     assert db_migrate.apply_migration(object(), str(migration_path), dry_run=True) is True
 
 

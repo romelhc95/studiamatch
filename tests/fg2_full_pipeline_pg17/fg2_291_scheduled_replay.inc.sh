@@ -45,7 +45,7 @@ if ! docker run "${common_docker_args[@]}" \
     --env GITHUB_RUN_ID=2910001 \
     --env FG2_FIXTURE_RESPONSE_FILE=/run/fg2-291-responses-baseline.json \
     --env FG2_FIXTURE_TRACE_FAILURE_FILE=/run/fg2-291-failure-trace.log \
-    --env FG2_FIXTURE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
+    --env FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
     "$APP_IMAGE" /opt/venv/bin/python /workspace/tests/fg2_full_pipeline_pg17/run_entrypoint.py \
     /workspace/scripts/core/master_orchestrator.py --limit 10 --max-urls 10 --skip-cleansing \
     --scheduled-cohort --cohort-manifest /run/fg2-cohort-manifest.json >"$log" 2>&1; then

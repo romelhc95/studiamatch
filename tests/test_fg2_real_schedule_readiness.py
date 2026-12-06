@@ -741,6 +741,21 @@ def test_schedule_variable_matrix_rebuilds_stay_bound_to_the_same_selector():
     assert rehearsal.count('--selector-sha256 "$SNAPSHOT_SELECTOR_SHA256"') == 2
 
 
+def test_scheduled_pg17_harness_uses_explicit_local_manifest_export():
+    run_script = (REPO_ROOT / "tests/fg2_full_pipeline_pg17/run.sh").read_text(encoding="utf-8")
+    run_master = run_script.split("\nrun_master() {", 1)[1].split("\nprepare_approved_lot()", 1)[0]
+    assert "FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json" in run_master
+    assert "FG2_FIXTURE_EXPORT_MANIFEST" not in run_master
+
+    replay = (REPO_ROOT / "tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh").read_text(encoding="utf-8")
+    assert "FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json" in replay
+    assert "FG2_FIXTURE_EXPORT_MANIFEST" not in replay
+
+    full_runner = (REPO_ROOT / "tests/fg2_full_pipeline_pg17/run.sh").read_text(encoding="utf-8")
+    common_args = full_runner.split("\ncommon_docker_args=(", 1)[1].split("\n)", 1)[0]
+    assert "--env RUNNER_TEMP=/run" in common_args
+
+
 def test_test_runner_restores_the_exact_workflow_manifest_binding(tmp_path):
     raw = b'{"entries":[],"source":"current-harvest-output"}'
     encoded = base64.b64encode(raw).decode("ascii")

@@ -250,6 +250,7 @@ common_docker_args=(
   --env FG2_FIXTURE_PROVIDER_ADAPTER=1
   --env FG2_FIXTURE_RESPONSE_FILE=/workspace/tests/fg2_full_pipeline_pg17/responses_initial.json
   --env FG2_FIXTURE_EVENT_LOG=/run/fg2-http-events.jsonl
+  --env RUNNER_TEMP=/run
   --env GITHUB_EVENT_NAME=schedule --env GITHUB_REF=refs/heads/main
   --env GITHUB_SHA="$source_sha" --env GITHUB_RUN_ATTEMPT=1
   --env AUTOMATION_ENABLED=true --env PRODUCTION_WRITERS_PAUSED=false
@@ -449,7 +450,7 @@ run_master() {
       --env FG2_PROFILE_DIAGNOSTIC_SLUGS=fg2-ssr-onboard,fg2-ambiguous \
       --env FG2_PROFILE_DIAGNOSTIC_PERSIST_ENABLED=true \
       --env FG2_PROFILE_AUTO_ACTIVATE_VERIFIED=true \
-      --env FG2_FIXTURE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
+      --env FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
       "$APP_IMAGE" /opt/venv/bin/python /workspace/tests/fg2_full_pipeline_pg17/run_entrypoint.py \
       /workspace/scripts/core/master_orchestrator.py --limit 10 --max-urls 10 --skip-cleansing \
       --scheduled-cohort --cohort-manifest /run/fg2-cohort-manifest.json >"$log" 2>&1; then
@@ -907,11 +908,11 @@ events = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().spl
 run_id = os.environ["FG2_PROVIDER_RUN_ID"]
 requests = [event for event in events if event.get("boundary") == "provider_loopback" and event.get("run_id") == run_id]
 providers = {event.get("provider") for event in requests}
-if providers != {"OpenAI", "Cloudflare"} or not requests:
-    raise SystemExit("phase=post272_provider_failure|result=FAIL|code=fallback_path_not_exercised")
-if any(event.get("status") != 503 or event.get("valid_schema_request") is not True for event in requests):
+if providers != {"OpenAI"} or len(requests) != 1:
+    raise SystemExit("phase=post272_provider_failure|result=FAIL|code=openai_only_failure_path_mismatch")
+if requests[0].get("status") != 503 or requests[0].get("valid_schema_request") is not True:
     raise SystemExit("phase=post272_provider_failure|result=FAIL|code=provider_failure_fixture_mismatch")
-print(f"phase=post272_provider_failure|result=PASS|providers=OpenAI,Cloudflare|requests={len(requests)}|mock_rejected=true")
+print(f"phase=post272_provider_failure|result=PASS|providers=OpenAI|requests={len(requests)}|cloudflare_requests=0|mock_rejected=true")
 PY
   then
     cat "$log"

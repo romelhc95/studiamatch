@@ -27,11 +27,9 @@ ALTER TABLE public.institution_site_profiles
   ADD COLUMN IF NOT EXISTS allowed_resource_origins jsonb NOT NULL DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS auto_generated boolean NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS max_courses_per_run integer DEFAULT 500,
-  ADD COLUMN IF NOT EXISTS profile_status text NOT NULL DEFAULT 'active',
   ADD COLUMN IF NOT EXISTS soft_delete_before_scrape boolean DEFAULT false,
   ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now(),
   ADD COLUMN IF NOT EXISTS updated_at timestamptz DEFAULT now(),
-  ADD COLUMN IF NOT EXISTS diagnostic_status text NOT NULL DEFAULT 'not_requested',
   ADD COLUMN IF NOT EXISTS diagnostic_observed jsonb NOT NULL DEFAULT '{}'::jsonb,
   ADD COLUMN IF NOT EXISTS diagnostic_suggested jsonb NOT NULL DEFAULT '{}'::jsonb,
   ADD COLUMN IF NOT EXISTS diagnostic_provenance jsonb NOT NULL DEFAULT '{}'::jsonb;
