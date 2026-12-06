@@ -44,6 +44,145 @@ fail() {
   exit 2
 }
 
+cleanup_fixture_output() {
+  local out="$1" run_dir="$2" original_status="$3" app_image="$4" expected_image_id="$5"
+  local real_out budget_dir actual_image_id app_user
+
+  if (( original_status != 0 )); then
+    printf 'phase=fixture_diagnostics|result=RETAINED|path=%s\n' "$out"
+    return 0
+  fi
+
+  if [[ "$out" != /tmp/fg2-full-pg17.* || "$run_dir" != "$out/run" || -L "$out" || ! -d "$out" || -L "$run_dir" || ! -d "$run_dir" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=unsafe_output_path\n' >&2
+    return 1
+  fi
+  if ! real_out="$(realpath -e -- "$out")" || [[ "$real_out" != "$out" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=output_path_not_canonical\n' >&2
+    return 1
+  fi
+
+  budget_dir="$run_dir/fg2-provider-budget"
+  if [[ -L "$budget_dir" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_symlink_rejected\n' >&2
+    return 1
+  fi
+  if [[ -e "$budget_dir" ]]; then
+    if [[ ! -d "$budget_dir" ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_not_directory\n' >&2
+      return 1
+    fi
+    if ! actual_image_id="$(docker image inspect --format '{{.Id}}' "$app_image" 2>/dev/null)" \
+      || [[ "$actual_image_id" != "$expected_image_id" ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=app_image_pin_mismatch\n' >&2
+      return 1
+    fi
+    if ! app_user="$(docker image inspect --format '{{.Config.User}}' "$app_image" 2>/dev/null)" \
+      || [[ "$app_user" != '1000:1000' ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=app_cleanup_uid_mismatch\n' >&2
+      return 1
+    fi
+    if ! docker run --pull=never --rm --network none --read-only --user "$app_user" \
+      --mount "type=bind,src=$run_dir,dst=/cleanup" "$app_image" /bin/sh -ceu \
+      'test "$(id -u):$(id -g)" = "1000:1000"; test -d /cleanup/fg2-provider-budget; test ! -L /cleanup/fg2-provider-budget; rm -rf -- /cleanup/fg2-provider-budget; test ! -e /cleanup/fg2-provider-budget; test ! -L /cleanup/fg2-provider-budget'; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_cleanup_failed\n' >&2
+      return 1
+    fi
+    if [[ -e "$budget_dir" || -L "$budget_dir" ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_remains\n' >&2
+      return 1
+    fi
+  fi
+
+  if ! rm -rf -- "$out" || [[ -e "$out" || -L "$out" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=output_cleanup_failed\n' >&2
+    return 1
+  fi
+  printf 'phase=fixture_cleanup|result=PASS|budget=removed_as_uid_1000|output=removed|scope=/tmp/fg2-full-pg17\n'
+}
+
+cleanup_and_exit() {
+  local status="$1" out="$2" run_dir="$3" app_image="$4" app_image_id="$5" cleanup_status=0
+  cleanup_fixture_output "$out" "$run_dir" "$status" "$app_image" "$app_image_id" || cleanup_status=$?
+  if (( status == 0 && cleanup_status != 0 )); then
+    status="$cleanup_status"
+  fi
+  if (( status != 0 )) && [[ -e "$out" || -L "$out" ]]; then
+    printf 'phase=fixture_diagnostics|result=RETAINED|path=%s\n' "$out"
+  fi
+  exit "$status"
+}
+
+run_cleanup_trap_case() {
+  local out="$1" run_dir="$2" requested_status="$3" app_image="$4" app_image_id="$5" result=0
+  (
+    local test_out="$out" test_run_dir="$run_dir" test_app_image="$app_image" test_app_image_id="$app_image_id"
+    trap 'status=$?; trap - EXIT; cleanup_and_exit "$status" "$test_out" "$test_run_dir" "$test_app_image" "$test_app_image_id"' EXIT
+    exit "$requested_status"
+  ) || result=$?
+  return "$result"
+}
+
+test_cleanup_ownership_and_traps() {
+  local control_dir success_out success_run failure_out failure_run symlink_out symlink_run target
+  local suffix app_image_id actual_image_id app_user result nonowner_log
+  control_dir="$(mktemp -d /tmp/fg2-cleanup-control.XXXXXX)"
+  suffix="${control_dir##*.}"
+  success_out="$(mktemp -d /tmp/fg2-full-pg17.cleanup-success.XXXXXX)"
+  success_run="$success_out/run"
+  failure_out="$(mktemp -d /tmp/fg2-full-pg17.cleanup-failure.XXXXXX)"
+  failure_run="$failure_out/run"
+  symlink_out="$(mktemp -d /tmp/fg2-full-pg17.cleanup-symlink.XXXXXX)"
+  symlink_run="$symlink_out/run"
+  target="$control_dir/external-target"
+  nonowner_log="$control_dir/nonowner.log"
+  printf 'keep-%s\n' "$suffix" >"$control_dir/sentinel"
+  mkdir "$success_run" "$failure_run" "$symlink_run" "$target"
+  chmod 711 "$success_out" "$failure_out" "$symlink_out"
+  chmod 1777 "$success_run" "$failure_run" "$symlink_run"
+  printf 'diagnostic evidence\n' >"$failure_out/evidence.txt"
+  printf 'outside sentinel\n' >"$target/preserve.txt"
+
+  actual_image_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE")"
+  app_image_id="$APP_IMAGE_ID"
+  app_user="$(docker image inspect --format '{{.Config.User}}' "$APP_IMAGE")"
+  [[ "$actual_image_id" == "$app_image_id" && "$app_user" == '1000:1000' ]] || return 1
+
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 \
+    --mount "type=bind,src=$success_run,dst=/runner" "$APP_IMAGE" /bin/sh -ceu \
+    'mkdir -m700 /runner/fg2-provider-budget; printf state >/runner/fg2-provider-budget/state'
+  if docker run --pull=never --rm --network none --read-only --user 1001:1001 \
+    --mount "type=bind,src=$success_run,dst=/runner" "$APP_IMAGE" /bin/sh -ceu \
+    'rm -rf -- /runner/fg2-provider-budget' >"$nonowner_log" 2>&1; then
+    printf 'phase=fixture_cleanup_regression|result=FAIL|code=nonowner_unexpectedly_removed_budget\n' >&2
+    return 1
+  fi
+  [[ -d "$success_run/fg2-provider-budget" ]] || return 1
+  run_cleanup_trap_case "$success_out" "$success_run" 0 "$APP_IMAGE" "$APP_IMAGE_ID" || return 1
+  [[ ! -e "$success_out" && ! -L "$success_out" ]] || return 1
+
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 \
+    --mount "type=bind,src=$failure_run,dst=/runner" "$APP_IMAGE" /bin/sh -ceu \
+    'mkdir -m700 /runner/fg2-provider-budget; printf state >/runner/fg2-provider-budget/state'
+  result=0
+  run_cleanup_trap_case "$failure_out" "$failure_run" 23 "$APP_IMAGE" "$APP_IMAGE_ID" || result=$?
+  [[ "$result" == 23 && -f "$failure_out/evidence.txt" ]] || return 1
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 \
+    --mount "type=bind,src=$failure_run,dst=/runner,readonly" "$APP_IMAGE" /bin/sh -ceu \
+    'test "$(cat /runner/fg2-provider-budget/state)" = state'
+  cleanup_fixture_output "$failure_out" "$failure_run" 0 "$APP_IMAGE" "$APP_IMAGE_ID" >/dev/null || return 1
+
+  ln -s "$target" "$symlink_run/fg2-provider-budget"
+  result=0
+  run_cleanup_trap_case "$symlink_out" "$symlink_run" 0 "$APP_IMAGE" "$APP_IMAGE_ID" || result=$?
+  [[ "$result" == 1 && -f "$target/preserve.txt" && -L "$symlink_run/fg2-provider-budget" ]] || return 1
+  rm -f -- "$symlink_run/fg2-provider-budget"
+  rm -rf -- "$symlink_out"
+  [[ -f "$control_dir/sentinel" && "$(cat "$control_dir/sentinel")" == "keep-$suffix" ]] || return 1
+  rm -rf -- "$control_dir"
+  printf 'phase=fixture_cleanup_regression|result=PASS|success_trap=removed|failure_trap=preserved_exit_23|nonowner=denied|symlink_target=preserved|external_sentinel=preserved\n'
+}
+
 artifact_sha256() {
   local output digest
   if ! output="$(sha256sum -- "$1" 2>/dev/null)"; then return 1; fi
@@ -130,12 +269,7 @@ cleanup() {
   [[ -n "$pg_id" ]] && containers+=("$pg_id")
   if ((${#containers[@]})); then docker rm -f "${containers[@]}" >/dev/null 2>&1 || true; fi
   [[ -n "$net_id" ]] && docker network rm "$net_id" >/dev/null 2>&1 || true
-  if (( status == 0 )); then
-    rm -rf "$out"
-  else
-    printf 'phase=fixture_diagnostics|result=RETAINED|path=%s\n' "$out"
-  fi
-  exit "$status"
+  cleanup_and_exit "$status" "$out" "$run_dir" "$APP_IMAGE" "$APP_IMAGE_ID"
 }
 trap cleanup EXIT
 
@@ -157,6 +291,7 @@ for index in 0 1 2; do
   actual="$inspect_output"
   [[ "$actual" == "$expected" ]] || fail preflight IMAGE_PIN_MISMATCH
 done
+test_cleanup_ownership_and_traps || fail fixture_cleanup_regression CLEANUP_CONTRACT_FAILED
 for name in "$net" "$pg" "$pgrst"; do
   if docker network inspect "$name" >/dev/null 2>&1 || docker container inspect "$name" >/dev/null 2>&1; then
     fail preflight RANDOM_RESOURCE_COLLISION
