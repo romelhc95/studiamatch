@@ -425,6 +425,14 @@ def test_bounded_first_run_is_opt_in_and_does_not_change_the_schedule() -> None:
     assert "cron: '0 5 * * *'" in header
 
 
+def test_production_pipeline_serializes_runs_for_the_same_ref_without_cancelling() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    concurrency = workflow.split("concurrency:", 1)[1].split("permissions:", 1)[0]
+
+    assert "group: studiamatch-fg2-${{ github.ref }}" in concurrency
+    assert "cancel-in-progress: false" in concurrency
+
+
 def test_controlled_manifest_is_bound_through_each_downstream_job() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
     assert "cohort_manifest_b64: ${{ steps.harvest.outputs.cohort_manifest_b64 }}" in workflow
@@ -469,7 +477,7 @@ def test_production_manual_and_schedule_workers_require_real_enrichment() -> Non
 
 def test_openai_secret_is_bound_only_to_backend_enrichment_step_for_manual_and_schedule() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    enrichment = workflow.split("      - name: Multicloud AI Enrichment", 1)[1].split("\n  # 🚉 STATION 3", 1)[0]
+    enrichment = workflow.split("      - name: OpenAI Enrichment", 1)[1].split("\n  # 🚉 STATION 3", 1)[0]
     assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in enrichment
     assert workflow.count("OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}") == 1
     assert "OPENAI_API_KEY" not in workflow.split("jobs:", 1)[1].split("  phase_2_enrichment:", 1)[0]
@@ -1087,7 +1095,12 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(
         restored_bytes = base64.b64decode(outputs["cohort_manifest_b64"], validate=True)
         assert hashlib.sha256(restored_bytes).hexdigest() == outputs["cohort_manifest_sha256"]
         restored.write_bytes(restored_bytes)
-        stage_env = {**base_env, "RUNNER_TEMP": str(runner), "FG2_COHORT_MANIFEST_SHA256": outputs["cohort_manifest_sha256"]}
+        stage_env = {
+            **base_env,
+            "RUNNER_TEMP": str(runner),
+            "FG2_COHORT_MANIFEST_B64": outputs["cohort_manifest_b64"],
+            "FG2_COHORT_MANIFEST_SHA256": outputs["cohort_manifest_sha256"],
+        }
         return restored, stage_env
 
     def run_worker(
@@ -1571,13 +1584,14 @@ def test_enrichment_provider_diagnostics_redact_exception_and_response_bodies(mo
         "post",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(FakeProviderError()),
     )
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-secret")
+    assert worker._call_openai("synthetic prompt sentinel") is None
 
     diagnostic_text = "\n".join(events)
     assert "synthetic provider response sentinel" not in diagnostic_text
     assert "synthetic prompt sentinel" not in diagnostic_text
     assert "status_code=400" in diagnostic_text
-    assert "provider=Cloudflare category=request_rejected" in diagnostic_text
+    assert "provider=OpenAI category=request_rejected" in diagnostic_text
 
 
 def test_enrichment_runtime_registers_openai_primary_and_cloudflare_fallback(monkeypatch) -> None:
@@ -1612,8 +1626,8 @@ def test_enrichment_runtime_registers_openai_primary_and_cloudflare_fallback(mon
 
     worker = enrichment_worker.EnrichmentWorker()
 
-    assert [provider.name for provider in registered] == ["OpenAI", "Cloudflare"]
-    assert [provider.name for provider in worker.orchestrator.providers] == ["OpenAI", "Cloudflare"]
+    assert [provider.name for provider in registered] == ["OpenAI"]
+    assert [provider.name for provider in worker.orchestrator.providers] == ["OpenAI"]
     assert all(callable(provider.health_fn) for provider in registered)
     assert registered[0].health_fn() is True
     assert not hasattr(enrichment_worker, "OPENCODE_API_KEY")
@@ -2222,14 +2236,13 @@ def test_openai_complete_payload_runs_through_enrichment_record_persistence(tmp_
     worker.orchestrator = enrichment_worker.ProviderOrchestrator(
         providers=[
             enrichment_worker.LLMProvider("OpenAI", worker._call_openai, lambda: True),
-            enrichment_worker.LLMProvider("Cloudflare", worker._call_cloudflare, lambda: True),
         ],
         logger=enrichment_worker.logger,
     )
     monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
 
     try:
-        assert worker.orchestrator.run_health_checks() == ["OpenAI", "Cloudflare"]
+        assert worker.orchestrator.run_health_checks() == ["OpenAI"]
         assert enrichment_worker.process_enrichment_records(worker, [cleansed], set()) == 1
     finally:
         server.shutdown()
@@ -2249,7 +2262,8 @@ def test_openai_complete_payload_runs_through_enrichment_record_persistence(tmp_
     assert persisted_state["rpc_events"] == ["atomic_enrichment_promote"]
 
 
-def test_total_provider_transport_failure_does_not_persist_and_is_sanitized(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("failure", ["disconnect", "429", "401", "invalid_json", "timeout", "budget"])
+def test_total_provider_transport_failure_does_not_persist_and_is_sanitized(tmp_path, monkeypatch, failure) -> None:
     """A real HTTP disconnect plus failed fallback makes one attempt each and writes no row."""
     import socket
 
@@ -2301,6 +2315,12 @@ def test_total_provider_transport_failure_does_not_persist_and_is_sanitized(tmp_
             request_length = int(self.headers.get("Content-Length", "0"))
             self.rfile.read(request_length)
             if self.path == "/openai":
+                if failure in {"429", "401", "invalid_json"}:
+                    self.send_response(int(failure) if failure.isdigit() else 200)
+                    self.send_header("Content-Length", "8")
+                    self.end_headers()
+                    self.wfile.write(b"not-json")
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", "80")
@@ -2346,6 +2366,8 @@ def test_total_provider_transport_failure_does_not_persist_and_is_sanitized(tmp_
             path = "cloudflare"
         else:
             raise AssertionError("unexpected external POST in provider fixture")
+        if failure == "timeout":
+            raise enrichment_worker.requests.Timeout("synthetic sensitive body")
         return real_post(f"http://127.0.0.1:{server.server_port}/{path}", **kwargs)
 
     worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
@@ -2357,15 +2379,19 @@ def test_total_provider_transport_failure_does_not_persist_and_is_sanitized(tmp_
     worker.orchestrator = enrichment_worker.ProviderOrchestrator(
         providers=[
             enrichment_worker.LLMProvider("OpenAI", worker._call_openai, lambda: True),
-            enrichment_worker.LLMProvider("Cloudflare", worker._call_cloudflare, lambda: True),
         ],
         logger=CaptureLogger(),
     )
     monkeypatch.setattr(enrichment_worker, "logger", worker.orchestrator.logger)
     monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
+    if failure == "budget":
+        from scripts.shared.openai_capacity import reserve_payload
+        monkeypatch.setenv("FG2_OPENAI_MAX_CALLS", "1")
+        reserve_payload({"max_output_tokens": 1})
+
     try:
-        assert worker.orchestrator.run_health_checks() == ["OpenAI", "Cloudflare"]
-        with pytest.raises(enrichment_worker.ControlledEnrichmentUnavailable):
+        assert worker.orchestrator.run_health_checks() == ["OpenAI"]
+        with pytest.raises((enrichment_worker.ControlledEnrichmentUnavailable, enrichment_worker.CapacityRejected)):
             enrichment_worker.process_enrichment_records(
                 worker,
                 state["tables"]["cleansed_programs"],
@@ -2376,12 +2402,16 @@ def test_total_provider_transport_failure_does_not_persist_and_is_sanitized(tmp_
         server.server_close()
         server_thread.join(timeout=1)
 
-    assert attempts == ["OpenAI", "Cloudflare"]
+    assert attempts == ([] if failure == "budget" else ["OpenAI"])
     assert state_path.read_bytes() == initial_bytes
     diagnostics = "\n".join(events)
-    assert "provider=OpenAI category=request_error" in diagnostics
-    assert "provider=Cloudflare category=transient_http status_code=503" in diagnostics
-    assert "stage=provider_fallback category=real_provider_result_missing" in diagnostics
+    expected = {"disconnect": "request_error", "429": "rate_limited",
+                "401": "auth_or_permission", "invalid_json": "invalid_response_json", "timeout": "timeout"}
+    if failure != "budget":
+        assert "provider=OpenAI category=" + expected[failure] in diagnostics
+    assert "provider=Cloudflare" not in diagnostics
+    if failure != "budget":
+        assert "stage=provider_fallback category=real_provider_result_missing" in diagnostics
     assert "synthetic provider response body sentinel" not in diagnostics
     assert "synthetic-openai-key" not in diagnostics
     assert "synthetic-cloudflare-key" not in diagnostics
@@ -2446,6 +2476,163 @@ def test_openai_adapter_rejects_missing_key_oversize_input_and_bad_responses(mon
     assert len(calls) == 4
     diagnostic = "\n".join(events)
     assert sentinel not in diagnostic
+    assert "synthetic-openai-secret" not in diagnostic
+
+
+def test_openai_429_records_only_bounded_error_code_type_and_allowlisted_headers(monkeypatch) -> None:
+    from scripts.core import enrichment_worker
+
+    events = []
+    metadata_events = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    class FakeResponse:
+        status_code = 429
+        raw = SimpleNamespace(isclosed=True)
+
+        def __init__(self):
+            self.closed = False
+            self.headers = {
+                "Content-Length": "167",
+                "x-request-id": "req-synthetic-123",
+                "retry-after": "12",
+                "x-ratelimit-limit-requests": "10",
+                "x-ratelimit-remaining-requests": "0",
+                "x-ratelimit-reset-requests": "6s",
+                "x-ratelimit-remaining-tokens": "45000",
+                "x-ratelimit-reset-tokens": "1s",
+                "x-ratelimit-limit-tokens": "60000\nsynthetic-header-sentinel",
+                "set-cookie": "synthetic-cookie-sentinel",
+            }
+            self.body = json.dumps({"error": {
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+                "message": "synthetic response body sentinel",
+            }}).encode("utf-8")
+
+        def iter_content(self, chunk_size=None):
+            assert not self.closed, "metadata body must be read before the response closes"
+            yield self.body
+
+        def close(self):
+            self.closed = True
+
+    response = FakeResponse()
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-secret")
+    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: response)
+    response._fg2_record_provider_error_metadata = lambda metadata: (
+        metadata_events.append((dict(metadata), response.closed))
+    )
+
+    assert worker._call_openai("synthetic course prompt sentinel") is None
+    assert response.closed
+    assert len(metadata_events) == 1
+    metadata, closed_when_recorded = metadata_events[0]
+    assert closed_when_recorded is False
+    assert metadata == {
+        "status_code": 429,
+        "metadata_status": "parsed",
+        "error_type": "insufficient_quota",
+        "error_code": "insufficient_quota",
+        "request_id": "req-synthetic-123",
+        "retry_after": "12",
+        "rate_limit_limit_requests": "10",
+        "rate_limit_remaining_requests": "0",
+        "rate_limit_reset_requests": "6s",
+        "rate_limit_limit_tokens": "unknown",
+        "rate_limit_remaining_tokens": "45000",
+        "rate_limit_reset_tokens": "1s",
+    }
+    diagnostic = "\n".join(events)
+    assert "category=rate_limited status_code=429" in diagnostic
+    assert "error_code=insufficient_quota" in diagnostic
+    assert "error_type=insufficient_quota" in diagnostic
+    assert "req-synthetic-123" in diagnostic
+    assert "retry_after=12" in diagnostic
+    assert "synthetic response body sentinel" not in diagnostic
+    assert "synthetic-header-sentinel" not in diagnostic
+    assert "synthetic-cookie-sentinel" not in diagnostic
+    assert "synthetic course prompt sentinel" not in diagnostic
+    assert "synthetic-openai-secret" not in diagnostic
+
+
+@pytest.mark.parametrize(
+    ("body", "content_length", "read_error"),
+    [
+        (b"not-json synthetic body sentinel", "32", False),
+        (b"{}", str(16 * 1024 + 1), False),
+        (b"", "0", True),
+    ],
+)
+def test_openai_error_metadata_is_unknown_for_malformed_or_oversized_body(
+    monkeypatch, body, content_length, read_error
+) -> None:
+    from scripts.core import enrichment_worker
+
+    events = []
+    metadata_events = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    class FakeResponse:
+        status_code = 429
+        raw = SimpleNamespace(isclosed=True)
+
+        def __init__(self):
+            self.closed = False
+            self.headers = {"Content-Length": content_length}
+
+        def iter_content(self, chunk_size=None):
+            assert not self.closed
+            if read_error:
+                raise enrichment_worker.requests.Timeout("synthetic response timeout sentinel")
+            yield body
+
+        def close(self):
+            self.closed = True
+
+    response = FakeResponse()
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-secret")
+    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: response)
+    response._fg2_record_provider_error_metadata = lambda metadata: metadata_events.append(dict(metadata))
+
+    assert worker._call_openai("synthetic prompt sentinel") is None
+    assert response.closed
+    assert metadata_events == [{
+        "status_code": 429,
+        "metadata_status": "unavailable",
+        "error_type": "unknown",
+        "error_code": "unknown",
+        "request_id": "unknown",
+        "retry_after": "unknown",
+        "rate_limit_limit_requests": "unknown",
+        "rate_limit_remaining_requests": "unknown",
+        "rate_limit_reset_requests": "unknown",
+        "rate_limit_limit_tokens": "unknown",
+        "rate_limit_remaining_tokens": "unknown",
+        "rate_limit_reset_tokens": "unknown",
+    }]
+    diagnostic = "\n".join(events)
+    assert "category=rate_limited status_code=429" in diagnostic
+    assert "error_metadata=unavailable" in diagnostic
+    assert "synthetic body sentinel" not in diagnostic
+    assert "synthetic prompt sentinel" not in diagnostic
+    assert "synthetic response timeout sentinel" not in diagnostic
     assert "synthetic-openai-secret" not in diagnostic
 
 
@@ -2517,7 +2704,7 @@ def test_openai_adapter_parses_responses_and_classifies_timeout_refusal_and_inco
     assert "synthetic-openai-secret" not in diagnostics
 
 
-def test_openai_primary_falls_back_to_cloudflare_and_health_checks_do_not_call_api(monkeypatch) -> None:
+def test_openai_only_health_and_failure_never_register_cloudflare(monkeypatch) -> None:
     from scripts.core import enrichment_worker
 
     db_calls = []
@@ -2559,10 +2746,9 @@ def test_openai_primary_falls_back_to_cloudflare_and_health_checks_do_not_call_a
     worker._call_openai = lambda _prompt: json.dumps(dict(valid_payload, official_name="OpenAI course"))
     worker._call_cloudflare = lambda _prompt: json.dumps(dict(valid_payload, official_name="Fallback course"))
     worker.orchestrator.providers[0].call_fn = worker._call_openai
-    worker.orchestrator.providers[1].call_fn = worker._call_cloudflare
     monkeypatch.setattr(enrichment_worker.requests, "post", lambda *a, **k: db_calls.append((a, k)))
 
-    assert worker.orchestrator.run_health_checks() == ["OpenAI", "Cloudflare"]
+    assert worker.orchestrator.run_health_checks() == ["OpenAI"]
     assert db_calls == []
     result, provider = worker._call_llm_for_pillars("Synthetic", "Synthetic description")
     assert result["official_name"] == "OpenAI course"
@@ -2570,9 +2756,9 @@ def test_openai_primary_falls_back_to_cloudflare_and_health_checks_do_not_call_a
 
     worker._call_openai = lambda _prompt: None
     worker.orchestrator.providers[0].call_fn = worker._call_openai
-    result, provider = worker._call_llm_for_pillars("Synthetic", "Synthetic description")
-    assert result["official_name"] == "Fallback course"
-    assert provider == "Cloudflare"
+    with pytest.raises(enrichment_worker.ControlledEnrichmentUnavailable):
+        worker._call_llm_for_pillars("Synthetic", "Synthetic description")
+    assert db_calls == []
 
 
 def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatch) -> None:
@@ -2623,7 +2809,6 @@ def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatc
 
     providers = [
         enrichment_worker.LLMProvider("OpenAI", worker._call_openai, lambda: True),
-        enrichment_worker.LLMProvider("Cloudflare", worker._call_cloudflare, lambda: True),
     ]
     worker.orchestrator = enrichment_worker.ProviderOrchestrator(
         providers, enrichment_worker.logger
@@ -2637,7 +2822,7 @@ def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatc
     )
     assert parsed is None and provider is None
     assert requests_seen == []
-    assert sum("category=input_limit_exceeded" in event for event in events) == 2
+    assert sum("category=input_limit_exceeded" in event for event in events) == 1
 
     for invalid in (
         {}, [],
@@ -2651,13 +2836,12 @@ def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatc
     # A syntactically valid but schema-invalid primary result is treated as a
     # provider failure, so the valid Cloudflare fallback may be considered.
     providers[0].call_fn = lambda _prompt: "{}"
-    providers[1].call_fn = lambda _prompt: json.dumps(valid)
     worker.orchestrator.run_health_checks()
     parsed, provider = worker.orchestrator.call_with_fallback(
         "small prompt", worker._clean_json_response,
         validate_fn=enrichment_worker._matches_openai_pillars_schema,
     )
-    assert parsed == valid and provider == "Cloudflare"
+    assert parsed is None and provider is None
     assert any("provider=OpenAI category=invalid_response_schema" in event for event in events)
 
 
@@ -2729,181 +2913,21 @@ def test_provider_transport_without_socket_requires_confirmed_closed_response() 
     )
 
 
-def test_cloudflare_uses_current_direct_model_and_sanitizes_provider_failures(monkeypatch) -> None:
-    from types import SimpleNamespace
+@pytest.mark.parametrize("token,account", [("present", "present"), ("", "")])
+def test_fg2_direct_cloudflare_is_disabled_even_with_bindings(monkeypatch, token, account):
     from scripts.core import enrichment_worker
-
-    events: list[str] = []
-    requests_seen: list[tuple[str, dict]] = []
-
-    class CaptureLogger:
-        def warning(self, message, *args):
-            events.append(message % args if args else message)
-
-        def error(self, message, *args):
-            events.append(message % args if args else message)
-
-    class FakeResponse:
-        status_code = 200
-        raw = SimpleNamespace(isclosed=True)
-
-        def __init__(self):
-            self.body = json.dumps({
-                "result": {"response": '{"official_name":"Synthetic"}'}
-            }).encode("utf-8")
-            self.headers = {"Content-Length": str(len(self.body))}
-
-        def iter_content(self, chunk_size=None):
-            yield self.body
-
-        def close(self):
-            return None
-
-    def fake_post(url, **kwargs):
-        requests_seen.append((url, kwargs))
-        return FakeResponse()
-
+    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", token)
+    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", account)
+    seen = []
+    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *a, **kw: seen.append(kw))
     worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
-    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-secret-sentinel")
-    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-account-sentinel")
-    monkeypatch.setattr(enrichment_worker.requests, "post", fake_post)
-
-    assert worker._call_cloudflare("synthetic prompt sentinel") == '{"official_name":"Synthetic"}'
-    assert len(requests_seen) == 1
-    url, kwargs = requests_seen[0]
-    assert url.endswith("/ai/run/@cf/google/gemma-4-26b-a4b-it")
-    assert kwargs["json"]["messages"][1]["content"] == "synthetic prompt sentinel"
-    assert kwargs["headers"]["Authorization"].partition(" ")[2] == "synthetic-secret-sentinel"
-    assert kwargs["timeout"] == (
-        enrichment_worker.PROVIDER_CONNECT_TIMEOUT_SECONDS,
-        enrichment_worker.PROVIDER_READ_TIMEOUT_SECONDS,
-    )
-    assert kwargs["allow_redirects"] is False
-    assert kwargs["stream"] is True
-    assert kwargs["json"]["max_completion_tokens"] == 2_048
-    assert "synthetic-secret-sentinel" not in "\n".join(events)
-    assert "synthetic-account-sentinel" not in "\n".join(events)
-    assert "synthetic prompt sentinel" not in "\n".join(events)
+    with pytest.raises(enrichment_worker.ControlledEnrichmentUnavailable, match="DISABLED"):
+        worker._call_cloudflare("public education")
+    assert seen == []
 
 
-def test_cloudflare_missing_bindings_and_invalid_responses_fail_closed(monkeypatch) -> None:
-    from types import SimpleNamespace
-    from scripts.core import enrichment_worker
-
-    events: list[str] = []
-    requests_seen: list[tuple[tuple, dict]] = []
-
-    class CaptureLogger:
-        def warning(self, message, *args):
-            events.append(message % args if args else message)
-
-        def error(self, message, *args):
-            events.append(message % args if args else message)
-
-    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
-    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
-    monkeypatch.setattr(enrichment_worker, "requests", SimpleNamespace(post=lambda *args, **kwargs: requests_seen.append((args, kwargs))))
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "  ")
-    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-account-sentinel")
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert not requests_seen
-    assert "category=missing_configuration" in events[-1]
-    assert "missing_bindings=CF_API_TOKEN" in events[-1]
-
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-secret-sentinel")
-
-    class InvalidJsonResponse:
-        status_code = 200
-        headers = {}
-        raw = SimpleNamespace(isclosed=True)
-
-        @staticmethod
-        def iter_content(chunk_size=None):
-            yield b"not-json-synthetic-response-body-sentinel"
-
-        @staticmethod
-        def close():
-            return None
-
-    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: InvalidJsonResponse())
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert "category=invalid_response_json" in events[-1]
-
-    class InvalidShapeResponse:
-        status_code = 200
-
-        def __init__(self):
-            self.raw = SimpleNamespace(isclosed=True)
-            self.body = json.dumps({
-                "result": {"response": {"unexpected": "synthetic response body sentinel"}}
-            }).encode("utf-8")
-            self.headers = {"Content-Length": str(len(self.body))}
-
-        def iter_content(self, chunk_size=None):
-            yield self.body
-
-        def close(self):
-            return None
-
-    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: InvalidShapeResponse())
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert "category=invalid_provider_response" in events[-1]
-    diagnostic_text = "\n".join(events)
-    for sentinel in (
-        "synthetic-secret-sentinel",
-        "synthetic-account-sentinel",
-        "synthetic response body sentinel",
-        "synthetic prompt sentinel",
-    ):
-        assert sentinel not in diagnostic_text
-
-
-def test_cloudflare_provider_statuses_and_timeouts_are_categorized_without_retry(monkeypatch) -> None:
-    from scripts.core import enrichment_worker
-
-    events: list[str] = []
-    calls: list[int] = []
-
-    class CaptureLogger:
-        def warning(self, message, *args):
-            events.append(message % args if args else message)
-
-        def error(self, message, *args):
-            events.append(message % args if args else message)
-
-    class StatusResponse:
-        def __init__(self, status_code):
-            self.status_code = status_code
-
-    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
-    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-secret-sentinel")
-    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-account-sentinel")
-
-    for status_code, category in (
-        (403, "auth_or_permission"),
-        (410, "model_or_endpoint"),
-        (429, "rate_limited"),
-        (503, "transient_http"),
-    ):
-        def fake_post(*_args, _status_code=status_code, **_kwargs):
-            calls.append(_status_code)
-            return StatusResponse(_status_code)
-
-        monkeypatch.setattr(enrichment_worker.requests, "post", fake_post)
-        assert worker._call_cloudflare("synthetic prompt sentinel") is None
-        assert f"category={category}" in events[-1]
-
-    def timeout(*_args, **_kwargs):
-        calls.append(-1)
-        raise enrichment_worker.requests.Timeout("synthetic timeout body sentinel")
-
-    monkeypatch.setattr(enrichment_worker.requests, "post", timeout)
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert "category=timeout" in events[-1]
-    assert len(calls) == 5
-    diagnostic_text = "\n".join(events)
-    assert "synthetic timeout body sentinel" not in diagnostic_text
-    assert "synthetic-secret-sentinel" not in diagnostic_text
-    assert "synthetic-account-sentinel" not in diagnostic_text
+@pytest.fixture(autouse=True)
+def isolated_openai_capacity_contract(tmp_path, monkeypatch):
+    monkeypatch.setenv("FG2_PROVIDER_BUDGET_ROOT", str(tmp_path / "capacity"))
+    monkeypatch.setenv("FG2_PROVIDER_RUN_ID", "isolated-test")
+    monkeypatch.setenv("FG2_OPENAI_MAX_CALLS", "50")

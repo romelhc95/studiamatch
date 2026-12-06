@@ -215,7 +215,12 @@ docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixt
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260531_fase121_auto_generated.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261120120000_fg2_profile_onboarding_state.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261128000100_fg2_fill_only_recovery.sql >/dev/null
-docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/seed_profiles.sql >/dev/null
+if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" != "1" ]]; then
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/seed_profiles.sql >/dev/null
+else
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -c \
+    "INSERT INTO auth.users (id, email) VALUES ('30000000-0000-0000-0000-000000000001', 'fixture-admin@fg2.invalid')" >/dev/null
+fi
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260828_h3_admin_auth.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260830_h3_expanded_contract.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260828_h3_admin_course_queue_view.sql >/dev/null
@@ -256,6 +261,11 @@ common_docker_args=(
   --mount "type=bind,src=$ROOT/.github,dst=/workspace/.github,readonly"
   --mount "type=bind,src=$run_dir,dst=/run"
 )
+if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
+  : "${FG2_291_REPLAY_EVIDENCE_DIR:?set the read-only run #291 evidence directory}"
+  [[ -d "$FG2_291_REPLAY_EVIDENCE_DIR" ]] || fail fg2_291_replay EVIDENCE_DIRECTORY_MISSING
+  common_docker_args+=(--mount "type=bind,src=$FG2_291_REPLAY_EVIDENCE_DIR,dst=/replay,readonly")
+fi
 approved_docker_args=("${common_docker_args[@]}")
 for index in "${!approved_docker_args[@]}"; do
   case "${approved_docker_args[$index]}" in
@@ -586,6 +596,14 @@ run_worker() {
   local selection_mode="${6:-rotation_prefix}"
   local manifest_sha manifest_b64 log
   local recovery_args=()
+  local worker_docker_args=("${common_docker_args[@]}")
+  if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
+    for index in "${!worker_docker_args[@]}"; do
+      if [[ "${worker_docker_args[$index]}" == "FG2_FIXTURE_RESPONSE_FILE="* ]]; then
+        worker_docker_args[$index]='FG2_FIXTURE_RESPONSE_FILE=/run/fg2-291-responses-baseline.json'
+      fi
+    done
+  fi
   if [[ "$recovery_source" == "true" ]]; then
     recovery_args+=(--env FG2_FIXTURE_RECOVERY_SOURCE=1)
   fi
@@ -596,7 +614,7 @@ run_worker() {
     fail "$phase" MANIFEST_INPUT_NOT_ENCODABLE
   fi
   log="$out/${phase}.log"
-  if docker run "${common_docker_args[@]}" \
+  if docker run "${worker_docker_args[@]}" \
       "${recovery_args[@]}" \
       --env GITHUB_RUN_ID="$run_id" \
       --env FG2_APPROVED_LOT_SELECTION="$selection_mode" \
@@ -695,6 +713,15 @@ assert_counts() {
     -c "SELECT set_config('fg2.fixture_expected_staging','$staging',false), set_config('fg2.fixture_expected_cleansed','$cleansed',false), set_config('fg2.fixture_expected_enriched','$enriched',false), set_config('fg2.fixture_expected_courses','$courses',false)" \
     -f /fixture/assert_state.sql >/dev/null
 }
+
+if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
+  # Reproduce the pinned schedule selection with a read-only product snapshot,
+  # PG17/PostgREST, synthetic HTML, and the local-only sanitized exception trace.
+  # shellcheck source=tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh
+  source "$FIXTURE/fg2_291_scheduled_replay.inc.sh"
+  printf 'phase=fg2_291_scheduled_replay|result=%s|network=internal_no_egress|pro_writes=0\n' "$FG2_291_REPLAY_RESULT"
+  exit 0
+fi
 
 if [[ "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" ]]; then
   # This opt-in replay binds the exact read-only snapshot and previously

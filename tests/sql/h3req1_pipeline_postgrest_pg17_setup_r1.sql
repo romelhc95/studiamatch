@@ -35,8 +35,8 @@ $$;
 
 CREATE TABLE public.institutions (
   id uuid PRIMARY KEY,
-  name text NOT NULL,
-  slug text UNIQUE NOT NULL,
+  name varchar NOT NULL,
+  slug varchar UNIQUE NOT NULL,
   website_url text
 );
 CREATE TABLE public.institution_site_profiles (
@@ -90,14 +90,17 @@ CREATE TABLE public.courses (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   institution_id uuid REFERENCES public.institutions(id) ON DELETE CASCADE,
   category_id uuid REFERENCES public.categories(id),
-  name text NOT NULL,
-  slug text NOT NULL,
+  name varchar NOT NULL,
+  slug varchar NOT NULL,
   url text UNIQUE,
   price_pen numeric,
   price_status text DEFAULT 'publicado',
-  mode text,
-  duration text,
+  mode varchar,
+  address text,
+  region varchar,
+  duration varchar,
   category text,
+  category_confirmed boolean,
   description_long text,
   syllabus text,
   target_audience text,
@@ -106,11 +109,12 @@ CREATE TABLE public.courses (
   benefits text,
   objectives text,
   start_date date,
-  start_date_text text,
+  start_date_text varchar,
   course_type text,
   brochure_url text,
+  brochure_text text,
   expected_monthly_salary numeric,
-  seniority_level text,
+  seniority_level varchar,
   roi_months numeric,
   provider_used text,
   is_mock_data boolean DEFAULT false,
@@ -130,13 +134,11 @@ CREATE TABLE public.leads (
 );
 CREATE TABLE public.market_salaries (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  category_id uuid REFERENCES public.categories(id),
-  category_name text NOT NULL,
-  min_salary_junior numeric NOT NULL,
-  avg_salary numeric NOT NULL,
-  min_salary_mid numeric,
-  min_salary_senior numeric,
-  currency text DEFAULT 'PEN',
+  category_id uuid REFERENCES public.categories(id) ON DELETE CASCADE,
+  category_name text UNIQUE NOT NULL,
+  salary_junior numeric NOT NULL,
+  salary_average numeric NOT NULL,
+  salary_senior numeric NOT NULL,
   last_updated timestamptz DEFAULT now()
 );
 CREATE OR REPLACE FUNCTION public.increment_view_count(p_course_id uuid)

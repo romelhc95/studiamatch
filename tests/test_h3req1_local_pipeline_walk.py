@@ -3224,8 +3224,164 @@ def test_course_sync_fg2_course_id_refresh_handles_url_alias_and_retains_manual_
     quality = next(event for event in adapter.status_events if event["status"] == "quality-updated")
     assert quality["field_sources"]["name"] == "manual_override"
     assert manual_state["manual_overrides"]["name"] == "Nombre editorial vigente"
+    assert manual_state["editorial_status"] == "active"
     refreshed_course = next(row for row in adapter.tables["courses"] if row["id"] == COURSE_ID)
     assert refreshed_course["name"] == "Nombre detectado en refresh"
+
+
+def test_course_sync_uses_manifest_raw_url_for_approved_id_when_canonical_changes() -> None:
+    profile = {
+        "institution_id": INSTITUTION_ID,
+        "pipeline_enabled": True,
+        "production_enabled": True,
+        "pipeline_ready": True,
+        "website_url": BASE_URL,
+    }
+    raw_url = f"{BASE_URL}/programs/source-detail"
+    canonical_url = f"{BASE_URL}/programs/canonical-target"
+    content_sha = hashlib.sha256(b"captured source content").hexdigest()
+    adapter = SyntheticPipelineAdapter(profile)
+    adapter.tables["courses"].append({
+        "id": COURSE_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "name": "Existing source course",
+        "is_active": True,
+        "last_404_at": None,
+    })
+    adapter.tables["staging_raw"].append({
+        "id": STAGING_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "processed",
+        "content_hash": content_sha,
+    })
+    adapter.tables["cleansed_programs"].append({
+        "id": CLEANSED_ID,
+        "staging_id": STAGING_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": canonical_url,
+        "status": "enriched",
+    })
+    enriched = {
+        "id": ENRICHED_ID,
+        "cleansed_id": CLEANSED_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": canonical_url,
+        "official_name": "Canonical alias refresh",
+        "duration_text": "6 meses",
+        "duration_months": 6,
+        "total_cost_est": 1250.0,
+        "requirements": "Synthetic requirement",
+        "graduate_profile": "Synthetic audience",
+        "degree_type": "Curso",
+        "start_date": "2027-04-01",
+        "categories": ["Data"],
+        "ai_summary": "Synthetic canonical-alias refresh.",
+        "provider_used": "synthetic-provider",
+        "is_mock_data": False,
+        "status": "pending",
+        "metadata": {},
+        "_fg2_approved_course_id": COURSE_ID,
+        "_fg2_expected_url_sha256": url_sha256(canonical_url),
+        "_fg2_expected_raw_url_sha256": url_sha256(raw_url),
+        "_fg2_manifest_staging_id": STAGING_ID,
+        "_fg2_manifest_cleansed_id": CLEANSED_ID,
+        "_fg2_manifest_content_sha256": content_sha,
+    }
+    adapter.tables["enriched_programs"].append(dict(enriched))
+    with patch.object(sync_vector_module, "get_db_client", return_value=adapter):
+        syncer = _enable_synthetic_sync_fixture(SyncVectorWorker())
+
+    with patch.object(integrity_ping_module, "resolve_public_host", return_value=["93.184.216.34"]):
+        assert syncer.sync_to_production(enriched) is True
+
+    refreshed_course = next(row for row in adapter.tables["courses"] if row["id"] == COURSE_ID)
+    assert refreshed_course["url"] == raw_url
+    assert refreshed_course["name"] == "Canonical alias refresh"
+    assert len(adapter.upsert_calls) == 1
+
+
+def test_course_sync_rejects_canonical_alias_bound_to_a_different_course_id() -> None:
+    profile = {
+        "institution_id": INSTITUTION_ID,
+        "pipeline_enabled": True,
+        "production_enabled": True,
+        "pipeline_ready": True,
+        "website_url": BASE_URL,
+    }
+    raw_url = f"{BASE_URL}/programs/source-detail"
+    canonical_url = f"{BASE_URL}/programs/canonical-target"
+    content_sha = hashlib.sha256(b"captured source content").hexdigest()
+    adapter = SyntheticPipelineAdapter(profile)
+    adapter.tables["courses"].extend([
+        {
+            "id": COURSE_ID,
+            "institution_id": INSTITUTION_ID,
+            "url": raw_url,
+            "name": "Existing source course",
+            "is_active": True,
+            "last_404_at": None,
+        },
+        {
+            "id": "70000000-0000-0000-0000-000000000099",
+            "institution_id": INSTITUTION_ID,
+            "url": canonical_url,
+            "name": "Different canonical target",
+            "is_active": True,
+            "last_404_at": None,
+        },
+    ])
+    adapter.tables["staging_raw"].append({
+        "id": STAGING_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "processed",
+        "content_hash": content_sha,
+    })
+    adapter.tables["cleansed_programs"].append({
+        "id": CLEANSED_ID,
+        "staging_id": STAGING_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": canonical_url,
+        "status": "enriched",
+    })
+    enriched = {
+        "id": ENRICHED_ID,
+        "cleansed_id": CLEANSED_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": canonical_url,
+        "official_name": "Must remain blocked",
+        "duration_text": "6 meses",
+        "duration_months": 6,
+        "total_cost_est": 1250.0,
+        "requirements": "Synthetic requirement",
+        "graduate_profile": "Synthetic audience",
+        "degree_type": "Curso",
+        "start_date": "2027-04-01",
+        "categories": ["Data"],
+        "ai_summary": "Synthetic canonical-alias collision.",
+        "provider_used": "synthetic-provider",
+        "is_mock_data": False,
+        "status": "pending",
+        "metadata": {},
+        "_fg2_approved_course_id": COURSE_ID,
+        "_fg2_expected_url_sha256": url_sha256(canonical_url),
+        "_fg2_expected_raw_url_sha256": url_sha256(raw_url),
+        "_fg2_manifest_staging_id": STAGING_ID,
+        "_fg2_manifest_cleansed_id": CLEANSED_ID,
+        "_fg2_manifest_content_sha256": content_sha,
+    }
+    adapter.tables["enriched_programs"].append(dict(enriched))
+    with patch.object(sync_vector_module, "get_db_client", return_value=adapter):
+        syncer = _enable_synthetic_sync_fixture(SyncVectorWorker())
+
+    with patch.object(integrity_ping_module, "resolve_public_host", return_value=["93.184.216.34"]):
+        with pytest.raises(InvalidControlledRun, match="canonical course URL is ambiguous at sync"):
+            syncer.sync_to_production(enriched)
+
+    assert adapter.upsert_calls == []
+    assert len(adapter.tables["courses"]) == 2
 
 
 def test_sync_cohort_carries_the_approved_course_id_to_the_writer() -> None:

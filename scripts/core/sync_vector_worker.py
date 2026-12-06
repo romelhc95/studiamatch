@@ -264,6 +264,29 @@ class SyncVectorWorker:
                 entry["staging_id"].lower(): entry
                 for entry in cohort_manifest.payload["entries"]
             }
+            # Cleansing can reject a refreshed source while leaving its prior
+            # synced/pending descendants intact. Those historical descendants
+            # are not work for this run and must never reach the sync writer.
+            rejected = set()
+            terminal_rows = self.db.select_pipeline_raise(
+                "staging_raw", filters=f"status=eq.discarded&{uuid_in_filter('id', raw_ids)}",
+                columns="id,institution_id,url,status,content_hash,metadata,discard_reason",
+                limit=len(raw_ids),
+            )
+            for raw in terminal_rows:
+                if raw.get("status") != "discarded":
+                    continue
+                entry = entry_by_staging.get(str(raw.get("id", "")).lower())
+                metadata = raw.get("metadata") or {}
+                if isinstance(metadata, str):
+                    metadata = json.loads(metadata)
+                reason = raw.get("discard_reason") or metadata.get("discard_reason")
+                if (entry is None or raw.get("institution_id") != entry["institution_id"]
+                    or raw.get("content_hash") != entry["content_sha256"]
+                    or url_sha256(raw.get("url", "")) != entry["url_sha256"]
+                    or not isinstance(reason, str) or not reason.strip()):
+                    raise InvalidControlledRun("sync terminal cleansing rejection has no exact evidence")
+                rejected.add(raw["id"].lower())
             approved_course_by_staging = {}
             for entry in cohort_manifest.payload["entries"]:
                 if "course_id" not in entry:
@@ -272,6 +295,8 @@ class SyncVectorWorker:
             eligible_cleansed = []
             for row in cleansed_rows:
                 raw_id = row["staging_id"].lower()
+                if raw_id in rejected:
+                    continue
                 entry = entry_by_staging[raw_id]
                 if str(row.get("institution_id", "")).lower() != raw_institution[raw_id]:
                     raise InvalidControlledRun("sync cleansed cohort institution changed")
@@ -372,7 +397,7 @@ class SyncVectorWorker:
         """Recheck raw→cleansed→enriched URL identity before any FG2 writer."""
         expected_url_sha = enriched.get("_fg2_expected_url_sha256")
         if expected_url_sha is None:
-            return
+            return None
         enriched_id = str(enriched.get("id") or "")
         cleansed_id = str(enriched.get("_fg2_manifest_cleansed_id") or enriched.get("cleansed_id") or "")
         staging_id = str(enriched.get("_fg2_manifest_staging_id") or "")
@@ -425,9 +450,10 @@ class SyncVectorWorker:
             or raw_row.get("content_hash") != enriched.get("_fg2_manifest_content_sha256")
         ):
             raise InvalidControlledRun("sync cohort URL identity changed before write")
+        return raw_row.get("url")
 
     def sync_to_production(self, enriched):
-        self._verify_fg2_manifest_url_identity(enriched)
+        manifest_raw_url = self._verify_fg2_manifest_url_identity(enriched)
         production_run_requires_real_provider = os.getenv(
             "FG2_REQUIRE_REAL_PROVIDER", ""
         ).strip().lower() in {"1", "true", "yes"}
@@ -674,14 +700,30 @@ class SyncVectorWorker:
             ):
                 raise InvalidControlledRun("approved FG2 course ID is malformed")
             course_inventory = self._load_fg2_course_inventory()
-            aliases = [
+            # A manifest-approved course is bound to the exact selected raw
+            # URL. Cleansing can promote a legitimate canonical/effective URL
+            # that differs from the stored course URL, so validate the ID
+            # against the raw chain first. Still reject a canonical alias that
+            # already resolves to another or multiple course rows.
+            source_url = manifest_raw_url or validated_url
+            source_aliases = [
+                row for row in course_inventory
+                if isinstance(row, dict)
+                and course_identity_url(row.get('url') or '') == course_identity_url(source_url)
+            ]
+            if (
+                len(source_aliases) != 1
+                or str(source_aliases[0].get('id', '')).lower() != approved_course_id.lower()
+            ):
+                raise InvalidControlledRun("canonical course URL is ambiguous at sync")
+            canonical_aliases = [
                 row for row in course_inventory
                 if isinstance(row, dict)
                 and course_identity_url(row.get('url') or '') == course_identity_url(validated_url)
             ]
-            if (
-                len(aliases) != 1
-                or str(aliases[0].get('id', '')).lower() != approved_course_id.lower()
+            if canonical_aliases and (
+                len(canonical_aliases) != 1
+                or str(canonical_aliases[0].get('id', '')).lower() != approved_course_id.lower()
             ):
                 raise InvalidControlledRun("canonical course URL is ambiguous at sync")
             existing = self.db.select_service_raise(
@@ -694,7 +736,7 @@ class SyncVectorWorker:
                 raise InvalidControlledRun("approved FG2 course ID is missing or ambiguous at sync")
             if (
                 str(existing[0].get('institution_id')) != str(inst_id)
-                or course_identity_url(existing[0].get('url') or '') != course_identity_url(validated_url)
+                or course_identity_url(existing[0].get('url') or '') != course_identity_url(source_url)
             ):
                 raise InvalidControlledRun("approved FG2 course ID no longer matches its institution and URL")
         elif approved_course_bound:

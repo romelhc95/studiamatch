@@ -4,9 +4,9 @@ import logging
 import re
 import sys
 from uuid import UUID
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import List, Dict, Any, Optional, Tuple, Generator
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 import html
@@ -141,6 +141,144 @@ def aggressive_html_clean(raw_html: str) -> str:
     text = re.sub(r'[ \t]+', ' ', text)
     return text.strip()
 
+def course_temporal_context(raw_html: str, *, url: str = "", name: str = "") -> Tuple[str, str]:
+    """Extract the current document's course outline, only for temporal evidence.
+
+    Full educational text is cleaned separately and is never pruned here for
+    Enrichment. Independent offers are identified by heading/URL and semantic
+    article/section structure, not by a site-specific class or date ordering.
+    Ambiguous primary identities yield no body date, never a related fallback.
+    """
+    soup = BeautifulSoup(raw_html or "", "html.parser")
+    for tag in soup(["head", "header", "footer", "nav", "aside", "script", "style", "noscript"]):
+        tag.decompose()
+
+    def title_key(value):
+        return slugify(value or "")
+
+    def title_agrees(left, right):
+        stop = {"curso", "programa", "maestria", "de", "en", "el", "la", "y", "del"}
+        a, b = set(title_key(left).split("-")) - stop, set(title_key(right).split("-")) - stop
+        return bool(a and b and (a <= b or b <= a))
+
+    def identifies_other_course(linked):
+        if linked is None or linked.has_attr("download"):
+            return False
+        target = urljoin(url, linked.get("href", ""))
+        parsed = urlsplit(target)
+        if parsed.scheme not in {"http", "https"} or normalize_url(target) == normalize_url(url):
+            return False
+        if re.search(r"\.(?:pdf|docx?|xlsx?|pptx?|zip|png|jpe?g|gif|svg|ics)$", parsed.path, re.I):
+            return False
+        label = linked.get_text(" ", strip=True)
+        if title_key(label) in {current_key, primary_key}:
+            return False  # another URL of this course is not another offer
+        # A URL difference alone is not an offer: enrollment, contact and
+        # brochure actions coexist with the current course's date fields.
+        course_title = re.match(r"^(?:curso|programa|maestr[ií]a|diplomado|course|master|certificate)\b", label, re.I)
+        label_tokens = set(title_key(label).split("-"))
+        action_tokens = {"download", "form", "contact", "information", "enroll", "register", "admissions", "apply", "submit",
+                         "descargar", "folleto", "brochure", "inscripcion", "contacto", "postular", "informacion", "formulario", "solicitar"}
+        slug_tokens = set(title_key(parsed.path.rstrip("/").split("/")[-1]).split("-")) - action_tokens
+        return bool(course_title or (len(slug_tokens) >= 2 and slug_tokens <= label_tokens))
+
+    current_key = title_key(name)
+    headings = soup.find_all("h1")
+    exact = [h for h in headings if current_key and title_key(h.get_text(" ", strip=True)) == current_key]
+    if len(exact) == 1:
+        primary = exact[0]
+    elif len(headings) == 1:
+        if name and not title_agrees(name, headings[0].get_text(" ", strip=True)):
+            return "", "ambiguous_course_identity"
+        primary = headings[0]
+    elif headings:
+        return "", "ambiguous_course_identity"
+    else:
+        matches = [h for h in soup.find_all(re.compile(r"^h[1-6]$"))
+                   if current_key and title_key(h.get_text(" ", strip=True)) == current_key]
+        if len(matches) > 1:
+            return "", "ambiguous_course_identity"
+        primary = matches[0] if matches else None
+
+    root = soup.body or soup
+    # The current course can span hero/details/cohort sibling sections outside
+    # main. Retain that document outline; prune independent offers below.
+    primary_key = title_key(primary.get_text(" ", strip=True)) if primary else current_key
+    # Related offers may precede or follow the current article. Never use DOM
+    # position to choose their date. Keep multiple sections/cohorts of this one.
+    section_label = re.compile(r"^(?:fecha|inicio|clases|horario|cohorte|edici[oó]n|admisi[oó]n|convocatoria|semestre|ciclo)\b", re.I)
+    field_heading = re.compile(r"^(?:modalidad|duraci[oó]n|precio|requisitos|inversi[oó]n|ubicaci[oó]n)\s*:", re.I)
+    owner_main = primary.find_parent("main") if primary else None
+    inherited_articles = []
+    if owner_main is not None:
+        for article in owner_main.find_all("article"):
+            h = article.find(re.compile(r"^h[1-6]$"))
+            if h and field_heading.match(h.get_text(" ", strip=True)) and article.find_parent(["main", "section", "article"]) is owner_main:
+                inherited_articles.append(article)
+    for block in list(root.find_all(["article", "section"])):
+        if block.parent is None or (primary and (block is primary or primary in block.descendants)):
+            continue
+        heading = block.find(re.compile(r"^h[1-6]$"))
+        if not heading:
+            continue
+        label = heading.get_text(" ", strip=True)
+        key = title_key(label)
+        linked = heading.find("a", href=True) or heading.find_parent("a", href=True)
+        foreign_link = identifies_other_course(linked)
+        inherits_owner = len(inherited_articles) == 1 and block is inherited_articles[0]
+        if not foreign_link and (key in {current_key, primary_key} or section_label.match(label) or inherits_owner):
+            continue
+        independent = block.name == "article" or heading.name == "h1" or foreign_link
+        # A section with a distinct sub-article is an outline of other offers;
+        # pruning the articles below suffices even without a related CSS class.
+        if independent:
+            block.decompose()
+
+    # Non-semantic cards can still identify an independent offer by a heading
+    # linked to a different course. Exclude only its own bounded container.
+    for heading in list(root.find_all(re.compile(r"^h[1-6]$"))):
+        if heading.parent is None or heading is primary:
+            continue
+        linked = heading.find("a", href=True) or heading.find_parent("a", href=True)
+        foreign_link = identifies_other_course(linked)
+        block = heading.find_parent(["article", "section", "li", "div"])
+        label = heading.get_text(" ", strip=True)
+        own_label = title_key(label) in {current_key, primary_key} or section_label.match(label) or field_heading.match(label)
+        # A leaf outline with its own title and temporal value is an independent
+        # offer even without an anchor or semantic article tag. Unknown titles
+        # cannot donate their dates to the primary course.
+        separate_outline = bool(
+            not own_label and block is not None and block is not root
+            and block.find(re.compile(r"^h[1-6]$")) is heading
+            and _COURSE_TEMPORAL_VALUE.search(aggressive_html_clean(str(block)))
+        )
+        if heading.name != "h1" and not foreign_link and not separate_outline:
+            continue
+        if block is None or block is root or (primary and primary in block.descendants):
+            return "", "ambiguous_course_identity"
+        block.decompose()
+
+    # Cards also use a title anchor without h1-h6. Its document URL identifies
+    # another offer; resource/download links do not identify course documents.
+    for linked in list(root.find_all("a", href=True)):
+        if linked.parent is None or not identifies_other_course(linked):
+            continue
+        block = linked.find_parent(["article", "section", "li", "div"])
+        if block is None or block is root or (primary and primary in block.descendants):
+            continue
+        if block.find(re.compile(r"^h[1-6]$")) or not linked.get_text(" ", strip=True):
+            continue
+        if _COURSE_TEMPORAL_VALUE.search(aggressive_html_clean(str(block))):
+            block.decompose()
+
+    if not primary and root.find(re.compile(r"^h[1-6]$")):
+        return "", "ambiguous_course_identity"
+    scope = "current_course_outline" if primary else "single_document_unheaded"
+    if len(inherited_articles) > 1:
+        scope = "ambiguous_course_blocks_excluded"
+    return aggressive_html_clean(str(root)), scope
+
+
 def detect_locations(text: str) -> List[str]:
     cities = ["Lima", "Arequipa", "Trujillo", "Chiclayo", "Piura", "Iquitos", "Cusco", "Chimbote", "Huancayo", "Tacna", "Ica", "Juliaca", "Ayacucho", "Cajamarca", "Pucallpa", "Sullana", "Huanuco", "Huánuco", "Chincha", "Tarapoto", "Puno", "Tumbes", "Talara", "Huaraz", "Cerro de Pasco", "Abancay", "Moquegua", "Ilo", "Puerto Maldonado"]
     found = []
@@ -158,24 +296,65 @@ def is_soft_404(text: str) -> bool:
     patterns = [r"p[áa]gina no encontrada", r"error 404", r"no existe la p[áa]gina", r"lo sentimos.*?p[áa]gina.*?no existe", r"404 - ", r"page not found"]
     return any(re.search(p, text.lower()) for p in patterns)
 
-def detect_obsolete_dates(text: str, url: str = "", name: str = "") -> Optional[str]:
-    today = datetime.now()
-    current_year = today.year
+_COURSE_MONTH = (
+    r"(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december)"
+)
+_COURSE_DATE = (
+    rf"(?:\d{{4}}[-/]\d{{1,2}}[-/]\d{{1,2}}|\d{{1,2}}[/-]\d{{1,2}}[/-]\d{{4}}|"
+    rf"\d{{1,2}}\s+(?:de\s+)?{_COURSE_MONTH}(?:\s*,?\s+(?:de\s+)?\d{{4}})?|"
+    rf"{_COURSE_MONTH}\s+(?:de\s+)?\d{{4}}|20\d{{2}})"
+)
+_COURSE_START_LABEL = (
+    r"(?:fecha\s+de\s+inicio|inicio(?:\s+de\s+(?:clases|curso|programa|inscripciones))?|"
+    r"inicia|comienza|start\s+date|clases(?:\s+(?:inician|comienzan))?)"
+)
+_COURSE_DATE_LABEL = (
+    rf"(?:{_COURSE_START_LABEL}|admisi[oó]n|edici[oó]n|cohorte|convocatoria|semestre|ciclo|vencimiento)"
+)
+_COURSE_TEMPORAL_VALUE = re.compile(
+    rf"\b{_COURSE_DATE_LABEL}\b[\s:–—-]*(?:el\s+|del\s+)?(?P<date>{_COURSE_DATE})(?!\w)",
+    re.IGNORECASE,
+)
+_COURSE_START_VALUE = re.compile(
+    rf"\b{_COURSE_START_LABEL}\b[\s:–—-]*(?:el\s+|del\s+)?(?P<date>{_COURSE_DATE})(?!\w)",
+    re.IGNORECASE,
+)
 
-    # 1. Buscar cualquier año de 4 dígitos (2000-2029) en URL o Nombre
-    # Si el año es menor al actual, es obsoleto de inmediato (Hard Exclusion)
-    year_match = re.findall(r'\b(20[0-2][0-9])\b', f"{url} {name}")
-    if year_match:
-        for y in year_match:
-            if int(y) < current_year:
-                return f"hard_obsolete_year:{y}"
 
-    # 2. Buscar menciones de años pasados en el cuerpo del texto con contexto de fechas
-    for year in [str(y) for y in range(2000, current_year)]:
-        if re.search(r'(?:inicio|clases|admisi[óo]n|fecha|ciclo|semestre|vencimiento).*?\b' + year + r'\b', text, re.IGNORECASE | re.DOTALL):
-            return f"obsolete_year_context:{year}"
+def _course_temporal_evidence(text: str, *, today: date, starts_only: bool = False):
+    """Only a temporal label directly followed by a date binds a course offer.
 
-    return None
+    Whitespace permits HTML label/value siblings, but no wildcard can cross a
+    requirement, biography, version or another section to find a remote year.
+    """
+    evidence = []
+    pattern = _COURSE_START_VALUE if starts_only else _COURSE_TEMPORAL_VALUE
+    for match in pattern.finditer(text or ""):
+        value = match.group("date").strip()
+        if re.fullmatch(r"20\d{2}", value):
+            parsed = date(int(value), 1, 1)
+            expired = int(value) < today.year
+        else:
+            parsed, expired = parse_start_date(value, today=today)
+        if parsed is not None:
+            evidence.append((parsed, expired, value))
+    return evidence
+
+
+def detect_obsolete_dates(text: str, url: str = "", name: str = "", *, today: date = None) -> Optional[str]:
+    """Evaluate temporal evidence already scoped to the current course."""
+    today = today or datetime.now().date()
+    # URLs carry evidence only through explicit offer labels/date syntax; a
+    # naked year in a product/version slug is not an expired edition.
+    url_text = re.sub(r"(?<!\d)[-_/]|[-_/](?!\d)", " ", url or "")
+    evidence = []
+    for context in (name, url_text, text):
+        evidence.extend(_course_temporal_evidence(context, today=today))
+    if not evidence or any(not expired for _, expired, _ in evidence):
+        return None
+    latest, _, _ = max(evidence, key=lambda item: item[0])
+    return f"obsolete_year_context:{latest.year}"
 
 def extract_price(text: str) -> Tuple[Optional[float], str]:
     price_match = re.search(r'S/\.?\s*([\d,.]+)', text, re.IGNORECASE)
@@ -188,25 +367,20 @@ def extract_price(text: str) -> Tuple[Optional[float], str]:
     return None, "consultar"
 
 
-def detect_expired_start_date(text: str):
+def detect_expired_start_date(text: str, *, today: date = None):
     """Fase 117: Busca menciones de fecha de inicio. Retorna (date_text, error_or_none).
     - (date_text, None): fecha encontrada y NO expirada → guardar en metadata
     - (None, error_msg): fecha expirada → descartar
     - (None, None): no se encontró fecha
     """
-    patterns = [
-        r'(?:inicio|inicia|comienza|fecha de inicio|start date)[:\s]+([A-Za-záéíóúñ]+\s+\d{4})',
-        r'(?:inicio|inicia|comienza|fecha de inicio|start date)[:\s]+(\d{1,2}\s+(?:de\s+)?[A-Za-záéíóúñ]+(?:\s+(?:de\s+)?\d{4})?)',
-    ]
-    for pat in patterns:
-        match = re.search(pat, text, re.IGNORECASE)
-        if match:
-            date_text = match.group(1)
-            parsed_date, is_expired = parse_start_date(date_text)
-            if is_expired:
-                return None, f"expired_start_date:{date_text}"
-            return date_text, None
-    return None, None
+    evidence = _course_temporal_evidence(text, today=today or datetime.now().date(), starts_only=True)
+    if not evidence:
+        return None, None
+    # Current/future offerings take precedence over a historical edition
+    # elsewhere on the same page; do not discard based on the oldest year.
+    current = [item for item in evidence if not item[1]]
+    _, expired, value = max(current or evidence, key=lambda item: item[0])
+    return (None, f"expired_start_date:{value}") if expired else (value, None)
 
 class CleansingWorker:
     def __init__(self, db_client: Optional[DatabaseClient] = None) -> None:
@@ -754,10 +928,16 @@ class CleansingWorker:
             # Filtros de Calidad y Hubs
             discard_reason = self.is_invalid_course(final_raw_name, combined_desc, base_url, clean_text_context, institution_id=inst_id)
             if not discard_reason and self.is_hub_page(base_url): discard_reason = "is_hub_page"
-            if not discard_reason: discard_reason = detect_obsolete_dates(clean_text_context, base_url, final_raw_name)
+            temporal_contexts = [course_temporal_context(
+                m.get('raw_html') or '', url=m.get('canonical_url') or m.get('effective_url') or m['url'],
+                name=m.get('raw_name') or final_raw_name,
+            ) for m in members]
+            temporal_text = '\n'.join(text for text, _ in temporal_contexts)
+            temporal_scope = sorted({status for _, status in temporal_contexts})
+            if not discard_reason: discard_reason = detect_obsolete_dates(temporal_text, base_url, final_raw_name)
             regex_start_date = None
             if not discard_reason:
-                regex_start_date, discard_reason_dates = detect_expired_start_date(clean_text_context)
+                regex_start_date, discard_reason_dates = detect_expired_start_date(temporal_text)
                 discard_reason = discard_reason_dates
 
             if discard_reason:
@@ -779,7 +959,7 @@ class CleansingWorker:
                 "clean_name": clean_name, "clean_description": combined_full_text[:15000],
                 "modality": mode, "location": ", ".join(locations), "base_price": price, "currency": "PEN", "status": "pending",
                 "metadata": _mark_canary_metadata({"raw_name": final_raw_name, "price_status": p_status, "cleansed_at": datetime.now().isoformat(), "locations_list": locations, "sibling_urls": [m['url'] for m in members],
-                                                   "regex_price": price, "regex_start_date": regex_start_date,
+                                                   "regex_price": price, "regex_start_date": regex_start_date, "temporal_scope": temporal_scope,
                                                    "modality_evidence": _modality_evidence(main_raw, base_url, mode)})
             })
             for m in members: staging_updates.append({"id": m['id'], "status": "processed"})

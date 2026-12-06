@@ -11,9 +11,20 @@ from pathlib import Path
 
 
 def restore_manifest() -> None:
-    encoded = os.environ.get("FG2_FIXTURE_MANIFEST_B64")
-    expected = os.environ.get("FG2_FIXTURE_MANIFEST_SHA256")
+    encoded = os.environ.get("FG2_COHORT_MANIFEST_B64")
+    expected = os.environ.get("FG2_COHORT_MANIFEST_SHA256")
+    workflow_binding = bool(encoded or expected)
+    if not workflow_binding:
+        encoded = os.environ.get("FG2_FIXTURE_MANIFEST_B64")
+        expected = os.environ.get("FG2_FIXTURE_MANIFEST_SHA256")
+    elif any(name in os.environ for name in (
+        "FG2_FIXTURE_MANIFEST_B64", "FG2_FIXTURE_MANIFEST_SHA256", "FG2_FIXTURE_RESTORED_MANIFEST"
+    )):
+        raise SystemExit("phase=manifest_restore|result=FAIL|code=fixture_route_with_workflow_binding")
     if not encoded and not expected:
+        target_script = Path(sys.argv[1]).name if len(sys.argv) > 1 else ""
+        if os.environ.get("FG2_COHORT_SCOPED") == "true" and target_script != "master_orchestrator.py":
+            raise SystemExit("phase=manifest_restore|result=FAIL|code=missing_workflow_binding")
         return
     if not encoded or not expected:
         raise SystemExit("phase=manifest_restore|result=FAIL|code=missing_binding")
@@ -24,13 +35,19 @@ def restore_manifest() -> None:
     actual = hashlib.sha256(raw).hexdigest()
     if actual != expected.lower():
         raise SystemExit("phase=manifest_restore|result=FAIL|code=digest_mismatch")
-    target = Path(os.environ.get("FG2_FIXTURE_RESTORED_MANIFEST", "/tmp/fg2-cohort-manifest.json"))
+    if workflow_binding:
+        target = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "fg2-cohort-manifest.json"
+    else:
+        target = Path(os.environ.get("FG2_FIXTURE_RESTORED_MANIFEST", "/tmp/fg2-cohort-manifest.json"))
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     target.write_bytes(raw)
-    print(f"phase=manifest_restore|result=PASS|sha256={actual}")
+    print(f"phase=manifest_restore|result=PASS|binding={'workflow' if workflow_binding else 'test_fixture'}|sha256={actual}")
 
 
 def export_manifest_for_host() -> None:
-    target = os.environ.get("FG2_FIXTURE_EXPORT_MANIFEST")
+    target = os.environ.get("FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST")
+    if not target and os.environ.get("FG2_COHORT_SCOPED") != "true":
+        target = os.environ.get("FG2_FIXTURE_EXPORT_MANIFEST")
     if not target:
         return
     if target != "/run/fg2-cohort-manifest.json":
@@ -39,7 +56,7 @@ def export_manifest_for_host() -> None:
         os.chmod(target, 0o644)
     except OSError:
         raise SystemExit("phase=manifest_export|result=FAIL|code=chmod_failed") from None
-    print("phase=manifest_export|result=PASS|mode=0644")
+    print("phase=manifest_export|result=PASS|binding=local_workflow_handoff|mode=0644")
 
 
 def main() -> None:

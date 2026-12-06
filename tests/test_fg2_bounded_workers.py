@@ -2154,3 +2154,242 @@ def test_invalid_provider_schema_aborts_controlled_enrichment_before_writes(
         })
 
     assert worker.db.writes == []
+
+
+@pytest.mark.parametrize('defect', [None, 'missing_reason', 'content_drift', 'owner_drift'])
+def test_sync_excludes_only_exact_terminal_cleansing_rejection_without_writes(defect):
+    raw={**raw_row(),'status':'discarded','metadata':{'discard_reason':'obsolete_date'}}
+    if defect=='missing_reason':raw['metadata']={}
+    elif defect=='content_drift':raw['content_hash']='f'*64
+    elif defect=='owner_drift':raw['institution_id']='00000000-0000-0000-0000-000000000002'
+    database=SelectAdapter({'staging_raw':[raw],
+        'cleansed_programs':[{'id':CLEANSED_ID,'staging_id':RAW_ID,'institution_id':INSTITUTION_ID,'url':URL,'status':'enriched'}],
+        'enriched_programs':[{'id':ENRICHED_ID,'cleansed_id':CLEANSED_ID,'institution_id':INSTITUTION_ID,'url':URL,'status':'pending'}]})
+    worker=SyncVectorWorker.__new__(SyncVectorWorker);worker.db=database;worker.ready_inst_ids={INSTITUTION_ID}
+    if defect:
+        with pytest.raises(InvalidControlledRun,match='terminal cleansing rejection'):
+            worker.get_pending_enriched(cohort_manifest=cohort_manifest())
+    else:
+        assert worker.get_pending_enriched(cohort_manifest=cohort_manifest())==[]
+    assert database.writes==[]
+    assert not any(table=='enriched_programs' for table,_ in database.calls)
+
+
+@pytest.mark.parametrize('non_temporal',[
+    'Capacitación recomendada: Excel 2019 Básico – Intermedio.',
+    'Interpretación estándar ISO/IEC 27001:2022',
+    'Requisitos técnicos: Ms Office 2016 o superior',
+])
+def test_course_validity_does_not_join_classes_to_distant_product_year(non_temporal):
+    from datetime import date
+    from scripts.core.cleansing_worker import aggressive_html_clean,detect_obsolete_dates
+    markup='<main><h2>Clases virtuales en vivo</h2><p>Fecha de inicio:</p><p>11 de Diciembre, 2026</p><h2>Requisitos</h2><p>'+non_temporal+'</p></main>'
+    assert detect_obsolete_dates(aggressive_html_clean(markup),today=date(2026,12,4)) is None
+
+
+@pytest.mark.parametrize('text,url,name',[
+    ('Inicio de clases: 15 de mayo de 2024','',''),
+    ('Fecha de inicio:\n2024-05-15','',''),
+    ('Admisión: 2024','',''),
+    ('','','Curso — Edición 2024'),
+    ('','https://course.example/edicion-2024/programa',''),
+    ('','https://course.example/inicio-2024-05-15/programa',''),
+])
+def test_course_validity_keeps_explicit_expired_offerings_rejected(text,url,name):
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    assert detect_obsolete_dates(text,url,name,today=date(2026,12,4)) is not None
+
+
+@pytest.mark.parametrize('text,url,name',[
+    ('Fecha de inicio:\n11 de Diciembre, 2026','',''),
+    ('Inicio de clases\n30 DE MARZO DE 2027','',''),
+    ('Inicio: 15 de noviembre de 2026','',''),
+    ('Inicio de clases: 2027\nProfesor premiado en 2004 y 2019','',''),
+    ('Clases virtuales\nRequisitos: Office 2016','',''),
+    ('Contenido: ISO/IEC 27001:2022','https://course.example/iso-27001-2022','ISO 27001:2022'),
+    ('Requisitos: Excel 2019','https://course.example/excel-2019','Excel 2019'),
+    ('Inicio:\nInformación pendiente\nRequisitos técnicos\n2016','',''),
+    ('Edición 2024\nInicio de clases: agosto de 2027','',''),
+    ('Biografía: inició su carrera en 2004. Copyright 2019','',''),
+])
+def test_course_validity_requires_temporal_evidence_and_accepts_current_offer(text,url,name):
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    assert detect_obsolete_dates(text,url,name,today=date(2026,12,4)) is None
+
+
+def test_explicit_start_year_is_not_rolled_to_future_and_clock_is_injected():
+    from datetime import date
+    from scripts.shared.utils import parse_start_date
+    from scripts.core.cleansing_worker import detect_expired_start_date
+    assert parse_start_date('15 de mayo de 2024',today=date(2026,12,4)) == (date(2024,5,15),True)
+    assert parse_start_date('15 de mayo',today=date(2026,12,4)) == (date(2027,5,15),False)
+    assert detect_expired_start_date('Fecha de inicio: 15 de mayo de 2024',today=date(2026,12,4))[1] is not None
+    assert detect_expired_start_date('Fecha de inicio: 11 de Diciembre, 2026',today=date(2026,12,4)) == ('11 de Diciembre, 2026',None)
+
+
+@pytest.mark.parametrize('date_text,expected',[
+    ('2026-08-01',True),('2026-09-05',False),('2026-12-04',False),
+    ('15/05/2024',True),('30 de marzo de 2027',False),('Abril 2024',True),
+])
+def test_course_temporal_dates_preserve_ninety_day_grace(date_text,expected):
+    from datetime import date
+    from scripts.shared.utils import parse_start_date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    parsed,expired=parse_start_date(date_text,today=date(2026,12,4))
+    assert parsed is not None and expired==expected
+    assert bool(detect_obsolete_dates('Inicio: '+date_text,today=date(2026,12,4)))==expected
+
+
+@pytest.mark.parametrize('markup',[
+    '<footer>Inicio: enero 2004</footer><main><p>Inicio de clases</p><p>Agosto de 2027</p></main>',
+    '<main><h2>Requisitos</h2><p>Office 2016 o superior</p><dl><dt>Inicio de clases:</dt><dd>30 de marzo de 2027</dd></dl></main>',
+    '<main><h2>Docentes</h2><p>Premio Nacional 2004; trayectoria desde 2005.</p><h2>Inicio de clases</h2><p>Agosto de 2027</p></main>',
+    '<main><p>Clases en vivo</p><section><h2>Requisitos</h2><p>2016</p></section></main>',
+])
+def test_course_temporal_labels_respect_html_boundaries_and_non_temporal_sections(markup):
+    from datetime import date
+    from scripts.core.cleansing_worker import aggressive_html_clean,detect_obsolete_dates
+    assert detect_obsolete_dates(aggressive_html_clean(markup),today=date(2026,12,4)) is None
+
+
+def test_course_url_explicit_past_date_in_current_year_remains_expired():
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    assert detect_obsolete_dates('',url='https://course.example/inicio-2026-01-01/program',today=date(2026,12,4))
+
+
+@pytest.mark.parametrize("label", ["Edición", "Vencimiento", "Semestre", "Cohorte", "Admisión", "Convocatoria", "Ciclo"])
+def test_offer_temporal_context_is_not_persisted_as_course_start_date(label):
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_expired_start_date, detect_obsolete_dates
+    text = label + ": agosto de 2027"
+    assert detect_obsolete_dates(text, today=date(2026, 12, 4)) is None
+    assert detect_expired_start_date(text, today=date(2026, 12, 4)) == (None, None)
+    assert detect_expired_start_date(text + "\nInicio de clases: 11 de diciembre de 2026", today=date(2026, 12, 4)) == ("11 de diciembre de 2026", None)
+
+
+@pytest.mark.parametrize('own_date,related_date,expected,discarded', [
+    ('15 de mayo de 2024', 'agosto de 2027', None, True),
+    ('agosto de 2027', '15 de mayo de 2024', 'agosto de 2027', False),
+    (None, 'agosto de 2027', None, False),
+])
+def test_current_course_temporal_metadata_never_uses_related_card(monkeypatch, own_date, related_date, expected, discarded):
+    from datetime import datetime
+    from scripts.core import cleansing_worker
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 12)
+
+    monkeypatch.setattr(cleansing_worker, 'datetime', Clock)
+    own = '<p>Inicio: ' + own_date + '</p>' if own_date else '<p>Consultar disponibilidad</p>'
+    markup = ('<main><article><h1>Curso principal de datos</h1>' + own + '</article>'
+              '<section class="related-courses"><h2>Otros cursos</h2><article>'
+              '<h3>Curso distinto de redes</h3><p>Inicio: ' + related_date + '</p></article></section></main>')
+    database = SelectAdapter({})
+    worker = CleansingWorker(db_client=database)
+    worker.is_invalid_course = lambda *_args, **_kwargs: None
+    worker.is_hub_page = lambda *_args: False
+    result = worker.process_batch([{**raw_row(), 'raw_html': markup, 'raw_name': 'Curso principal de datos'}])
+    if discarded:
+        assert result == 0 and database.rpc_calls == []
+        assert database.writes[0][2]['status'] == 'discarded'
+        assert '2024' in database.writes[0][2]['metadata']['discard_reason']
+    else:
+        assert result == 1
+        item = database.rpc_calls[0][1]['p_cleansed_data'][0]
+        assert item['metadata']['regex_start_date'] == expected
+        assert 'Curso distinto de redes' in item['clean_description']  # educational channel unchanged
+
+
+@pytest.mark.parametrize('markup,name,url,expected,discarded,scope', [
+    ('<main><section><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2027</p></article></section><article><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p></article></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><section><h2>Cohorte anterior</h2><p>Inicio: mayo de 2024</p></section><section><h2>Cohorte nueva</h2><dl><dt>Inicio de clases</dt><dd>agosto de 2027</dd></dl></section><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><article><h1>Curso principal de datos</h1></article><section><h2>Inicio de clases</h2><p>Inicio:</p><p>11 de diciembre de 2026</p></section><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, '11 de diciembre de 2026', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><a href="/program/other">Curso ajeno</a><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><div><a href="/program/other">Curso ajeno</a><p>Inicio: agosto de 2029</p></div><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/brochure.pdf">Curso ajeno: folleto comparativo</a><p>Inicio: agosto de 2027</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a download href="/brochure">Curso ajeno: folleto comparativo</a><p>Inicio: agosto de 2027</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/download-form">Download Form</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/course/alias">Curso principal de datos</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/course/alias">Curso principal de datos</a><p>Inicio: agosto de 2027</p></div><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/admissions">Postula aquí</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/contact">Solicita información</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/download?id=brochure">Descargar folleto</a><p>Curso ajeno: solo comparación</p><p>Inicio: agosto de 2027</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/course/data-science">Data Science</a><p>Inicio: agosto de 2029</p></div><p>Curso ajeno excluido</p><p>Inicio: agosto de 2027</p></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><h3>Curso ajeno</h3><h4>Inicio de clases</h4><p>agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><div><h3>Curso ajeno</h3><h4>Inicio de clases</h4><p>agosto de 2029</p></div><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p><div><h3>Curso ajeno</h3><h4>Inicio de clases</h4><p>agosto de 2029</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><article><h3>MODALIDAD: VIRTUAL</h3><p>Inicio: agosto de 2027</p><div><h4>Curso ajeno</h4><h5>Inicio de clases</h5><p>agosto de 2029</p></div></article></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p><div><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p><div><h3><a href="/program/other">Curso ajeno</a></h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><h3><a href="/program/other">Curso ajeno</a></h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: 15 de noviembre de 2026</p><article><h3>Curso ajeno</h3><p>Inicio: mayo de 2024</p></article></main>', 'Curso principal de datos', URL, '15 de noviembre de 2026', False, 'current_course_outline'),
+    ('<main><section><h2>Otros cursos</h2><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2027</p></article></section></main>', 'Curso de datos Edición 2024', 'https://synthetic.example/edicion-2024', None, True, None),
+    ('<main><article><h1>Curso ajeno uno</h1><p>Inicio: agosto de 2027</p></article><article><h1>Curso ajeno dos</h1><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, None, False, 'ambiguous_course_identity'),
+    ('<main><article><h1>Curso principal de datos</h1><p>Sin fecha acreditada</p></article><article><h1>Curso ajeno</h1><p>Inicio: agosto de 2027</p></article></main>', 'Curso principal de datos', URL, None, False, 'current_course_outline'),
+])
+def test_course_outline_binds_dates_before_metadata_persistence(monkeypatch, markup, name, url, expected, discarded, scope):
+    from datetime import datetime
+    from scripts.core import cleansing_worker
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 12)
+
+    monkeypatch.setattr(cleansing_worker, 'datetime', Clock)
+    database = SelectAdapter({})
+    worker = CleansingWorker(db_client=database)
+    worker.is_invalid_course = lambda *_args, **_kwargs: None
+    worker.is_hub_page = lambda *_args: False
+    result = worker.process_batch([{**raw_row(), 'url': url, 'raw_html': markup, 'raw_name': name}])
+    if discarded:
+        assert result == 0 and database.rpc_calls == []
+        assert database.writes[0][2]['status'] == 'discarded'
+        assert '2024' in database.writes[0][2]['metadata']['discard_reason']
+    else:
+        assert result == 1
+        item = database.rpc_calls[0][1]['p_cleansed_data'][0]
+        assert item['metadata']['regex_start_date'] == expected
+        assert item['metadata']['temporal_scope'] == [scope]
+        assert 'Curso ajeno' in item['clean_description']
+
+
+@pytest.mark.parametrize('own_date,foreign_first', [('mayo de 2024',False),('mayo de 2024',True),('agosto de 2027',False)])
+def test_unlinked_div_h1_is_a_separate_course_not_a_date_fallback(own_date,foreign_first):
+    from datetime import date
+    from scripts.core.cleansing_worker import course_temporal_context,detect_expired_start_date,detect_obsolete_dates
+    own='<article><h1>Curso principal de datos</h1><p>Inicio: '+own_date+'</p></article>'
+    foreign='<div><h1>Curso distinto de redes</h1><p>Inicio: agosto de 2029</p></div>'
+    markup='<main>'+((foreign+own) if foreign_first else (own+foreign))+'</main>'
+    text,scope=course_temporal_context(markup,url=URL,name='Curso principal de datos')
+    assert scope=='current_course_outline' and '2029' not in text
+    expired=own_date=='mayo de 2024'
+    assert bool(detect_obsolete_dates(text,today=date(2026,12,4)))==expired
+    start,error=detect_expired_start_date(text,today=date(2026,12,4))
+    assert (start is None and error) if expired else (start=='agosto de 2027' and error is None)
+
+
+def test_course_article_inherits_only_unambiguous_current_main_outline():
+    from scripts.core.cleansing_worker import course_temporal_context
+    own='<article><h3>MODALIDAD: SEMIPRESENCIAL</h3><p>Inicio de clases: agosto de 2027</p></article>'
+    h1='<h1>Curso principal de datos</h1>'
+    text,scope=course_temporal_context('<main>'+h1+own+'</main>',url=URL,name='Curso principal de datos')
+    assert 'agosto de 2027' in text and scope=='current_course_outline'
+    other='<article><h3>PRECIO: consultar</h3><p>Inicio: agosto de 2029</p></article>'
+    text,scope=course_temporal_context('<main>'+h1+own+other+'</main>',url=URL,name='Curso principal de datos')
+    assert '2027' not in text and '2029' not in text
+    assert scope=='ambiguous_course_blocks_excluded'
+    text,_=course_temporal_context('<main>'+h1+'<section><h2>Otros cursos</h2>'+own+'</section></main>',url=URL,name='Curso principal de datos')
+    assert '2027' not in text
+
+
+def test_unique_h1_conflicting_with_staging_name_does_not_supply_start_date():
+    from scripts.core.cleansing_worker import course_temporal_context
+    text,scope=course_temporal_context('<main><h1>Curso distinto de redes</h1><p>Inicio: agosto de 2027</p></main>',url=URL,name='Curso principal de datos')
+    assert text=='' and scope=='ambiguous_course_identity'

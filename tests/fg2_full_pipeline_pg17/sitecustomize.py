@@ -26,6 +26,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
+from fg2_stored_response_replay import ReplayError, load_replay_from_environment
+
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 _core_script_dir = str(Path(__file__).resolve().parents[2] / "scripts" / "core")
 if _core_script_dir not in sys.path:
@@ -59,11 +61,20 @@ def _fixture_url_key(value: str) -> str:
 _response_path = Path(os.environ["FG2_FIXTURE_RESPONSE_FILE"])
 _responses = json.loads(_response_path.read_text(encoding="utf-8"))
 _responses = {_fixture_url_key(key): value for key, value in _responses.items()}
+_fixture_hosts = {urlsplit(key).hostname for key in _responses if urlsplit(key).hostname}
+_fixture_hosts.update(
+    urlsplit(str(value.get("final_url") or "")).hostname
+    for value in _responses.values()
+    if urlsplit(str(value.get("final_url") or "")).hostname
+)
 _event_path = Path(os.environ["FG2_FIXTURE_EVENT_LOG"])
+_stored_openai_replay = load_replay_from_environment()
 _openai_replay_path = os.environ.get("FG2_FIXTURE_OPENAI_RESPONSE_FILE")
 _openai_replay_response = None
 _openai_replay_sha256 = None
 if _openai_replay_path:
+    if _stored_openai_replay is not None:
+        raise RuntimeError("stored_replay_conflicts_with_single_response_fixture")
     _openai_replay_raw = Path(_openai_replay_path).read_bytes()
     _openai_replay_response = json.loads(_openai_replay_raw)
     if (
@@ -181,7 +192,7 @@ _original_getaddrinfo = socket.getaddrinfo
 
 def _synthetic_public_dns(host, port, *args, **kwargs):
     hostname = str(host or "").rstrip(".").lower()
-    if hostname.endswith(".fg2.example") or hostname == "posgrado.utec.edu.pe":
+    if hostname.endswith(".fg2.example") or hostname == "posgrado.utec.edu.pe" or hostname in _fixture_hosts:
         return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port or 443))]
     return _original_getaddrinfo(host, port, *args, **kwargs)
 
@@ -296,7 +307,7 @@ def _install_synthetic_provider_boundary(orchestrator_class):
     def _fixture_init(orchestrator, providers, logger=None):
         original_init(orchestrator, providers, logger)
         providers = orchestrator.providers
-        if len(providers) != 2 or [provider.name for provider in providers] != ["OpenAI", "Cloudflare"]:
+        if len(providers) != 1 or [provider.name for provider in providers] != ["OpenAI"]:
             raise RuntimeError("fixture_provider_order_mismatch")
         primary = providers[0]
         primary.name = "fixture-provider"
@@ -353,6 +364,9 @@ def _install_loopback_http_provider_boundary():
 
         def do_POST(self):
             request_length = int(self.headers.get("Content-Length", "0"))
+            replay_prompt_sha256 = None
+            replay_response_sha256 = None
+            replay_error_code = None
             try:
                 request = json.loads(self.rfile.read(request_length))
                 if self.path == "/openai":
@@ -366,6 +380,8 @@ def _install_loopback_http_provider_boundary():
                     )
                     response_pillars = pillars
                     prompt = request.get("input")
+                    if isinstance(prompt, str):
+                        replay_prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
                     recovery_match = (
                         re.search(
                             r"^\[SYS\] Nombre: Post-272 recovered course ([0-9]{2})$",
@@ -387,16 +403,32 @@ def _install_loopback_http_provider_boundary():
                         response_pillars["duration_text"] = "1 mes"
                         response_pillars["duration_months"] = 1
                         response_pillars["degree_type"] = "Maestría"
-                    response = _openai_replay_response or {
-                        "status": "completed",
-                        "output": [{
-                            "type": "message",
-                            "content": [{
-                                "type": "output_text",
-                                "text": json.dumps(response_pillars, ensure_ascii=False),
+                    if _stored_openai_replay is not None:
+                        if not isinstance(prompt, str):
+                            valid = False
+                            response = {"error": {"type": "stored_response_prompt_invalid"}}
+                        else:
+                            try:
+                                replay_entry = _stored_openai_replay.response_for_prompt(prompt)
+                            except ReplayError as exc:
+                                valid = False
+                                replay_error_code = str(exc)
+                                response = {"error": {"type": replay_error_code}}
+                            else:
+                                replay_prompt_sha256 = replay_entry.prompt_sha256
+                                replay_response_sha256 = replay_entry.response_sha256
+                                response = replay_entry.response
+                    else:
+                        response = _openai_replay_response or {
+                            "status": "completed",
+                            "output": [{
+                                "type": "message",
+                                "content": [{
+                                    "type": "output_text",
+                                    "text": json.dumps(response_pillars, ensure_ascii=False),
+                                }],
                             }],
-                        }],
-                    }
+                        }
                     provider_name = "OpenAI"
                 elif self.path == "/cloudflare":
                     valid = True
@@ -424,7 +456,12 @@ def _install_loopback_http_provider_boundary():
                 provider_name,
                 status,
                 valid,
-                response_sha256=_openai_replay_sha256 if provider_name == "OpenAI" else None,
+                response_sha256=(
+                    replay_response_sha256
+                    or (_openai_replay_sha256 if provider_name == "OpenAI" else None)
+                ),
+                prompt_sha256=replay_prompt_sha256,
+                replay_error_code=replay_error_code,
             )
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -465,6 +502,8 @@ def _record_provider_response(
     valid: bool,
     *,
     response_sha256: str | None = None,
+    prompt_sha256: str | None = None,
+    replay_error_code: str | None = None,
 ) -> None:
     event = {
         "boundary": "provider_loopback",
@@ -475,6 +514,10 @@ def _record_provider_response(
     }
     if response_sha256 is not None:
         event["replay_response_sha256"] = response_sha256
+    if prompt_sha256 is not None:
+        event["replay_prompt_sha256"] = prompt_sha256
+    if replay_error_code is not None and re.fullmatch(r"[a-z0-9_]+", replay_error_code):
+        event["replay_error_code"] = replay_error_code
     line = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode()
     descriptor = os.open(_event_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
     try:

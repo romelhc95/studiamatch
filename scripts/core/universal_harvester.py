@@ -75,6 +75,11 @@ _FG2_DIAGNOSTIC_TABLES = frozenset({
     "cleansed_programs",
     "enriched_programs",
 })
+_FG2_TRACE_REASON_CODES = frozenset({
+    "cas_exact_one_zero_rows",
+    "pending_promotion_payload_mismatch",
+    "unclassified_failure",
+})
 
 
 def _fg2_diagnostics_enabled():
@@ -240,6 +245,8 @@ try:
         UnsafePublicTarget,
         append_manifest_entry,
         append_manifest_blocker,
+        append_manifest_alias_resolution,
+        append_manifest_redirect_coverage,
         append_manifest_discovery_row,
         approved_url_alias_filter,
         cleanse_course_url,
@@ -453,6 +460,10 @@ class HarvesterRunError(RuntimeError):
     """Raised when FG2 cannot prove a safe complete outcome."""
 
 
+class ScheduledStagingIdentityAmbiguous(HarvesterRunError):
+    """A same-owner URL collision blocks one scheduled seed, never either row."""
+
+
 class HarvesterPartialError(HarvesterRunError):
     """Raised for a per-URL failure that must preserve the source state."""
 
@@ -484,11 +495,54 @@ def _emit_failure_for_exception(phase, error):
 
     trace_path = os.getenv("FG2_FIXTURE_TRACE_FAILURE_FILE")
     if trace_path:
-        safe_message = re.sub(r"https?://\S+", "[url-redacted]", str(error))
-        safe_message = re.sub(r"[\r\n\t]+", " ", safe_message)[:240]
+        cause = getattr(error, "__cause__", None)
+        cause_message = str(cause) if isinstance(cause, DatabaseAPIError) else ""
+        reason_code = "unclassified_failure"
+        if (
+            isinstance(cause, DatabaseAPIError)
+            and getattr(cause, "table", None) == "staging_raw"
+            and re.match(r"^DB patch expected exactly one row for staging_raw, got 0(?:\s|$)", cause_message)
+        ):
+            reason_code = "cas_exact_one_zero_rows"
+        elif type(error) is HarvesterRunError and str(error) == "pending promotion result is ambiguous":
+            reason_code = "pending_promotion_payload_mismatch"
+        reason_code = reason_code if reason_code in _FG2_TRACE_REASON_CODES else "unclassified_failure"
+
+        exception_types = {
+            DatabaseWriteOutcomeUnknown: "database_write_outcome_unknown",
+            DatabaseAPIError: "database_api_error",
+            InvalidControlledRun: "invalid_controlled_run",
+            HarvesterRunError: "harvester_run_error",
+            TimeoutError: "timeout",
+            OSError: "os_error",
+            json.JSONDecodeError: "json_decode_error",
+            TypeError: "type_error",
+            ValueError: "value_error",
+        }
+        exception_type = next(
+            (safe_name for exception_class, safe_name in exception_types.items()
+             if isinstance(error, exception_class)),
+            "other",
+        )
+        cause_type = (
+            "database_write_outcome_unknown"
+            if isinstance(cause, DatabaseWriteOutcomeUnknown)
+            else "database_api_error"
+            if isinstance(cause, DatabaseAPIError)
+            else "other"
+        )
+        cause_table = getattr(cause, "table", None) if isinstance(cause, DatabaseAPIError) else None
+        cause_table = cause_table if cause_table in _FG2_DIAGNOSTIC_TABLES else "unknown"
+        cause_http = getattr(cause, "status_code", None) if isinstance(cause, DatabaseAPIError) else None
+        if not isinstance(cause_http, int) or isinstance(cause_http, bool) or not 100 <= cause_http <= 599:
+            cause_http = "unknown"
+        safe_phase = phase if phase in _FG2_DIAGNOSTIC_PHASES else "unknown"
         try:
             with open(trace_path, "a", encoding="utf-8") as trace:
-                trace.write(f"{phase}|{category}|{type(error).__name__}|{safe_message}\n")
+                trace.write(
+                    f"{safe_phase}|{category}|{exception_type}|reason_code={reason_code}"
+                    f"|cause_type={cause_type}|cause_table={cause_table}|cause_http={cause_http}\n"
+                )
         except OSError:
             pass
     table = getattr(error, "table", None)
@@ -1157,7 +1211,64 @@ class UniversalHarvester:
             "previous_content_hash": row.get("previous_content_hash"),
             "expected_staging_url": row.get("expected_staging_url") or row.get("url"),
             "course_snapshot": row.get("course_snapshot"),
+            "expected_staging_aliases": row.get("expected_staging_aliases", {
+                field: row[field] for field in ("effective_url", "canonical_url") if field in row
+            }),
         }
+
+    def _scheduled_staging_alias_inventory(self, urls, *, course_aliases=False, error_context):
+        """Read a bounded global union of all persisted URL identity columns.
+
+        PostgREST cannot OR across columns through the current client helper, so
+        query each identity column independently and deduplicate the union by
+        staging ID. Three rows per query are enough to prove that a collision
+        exceeds the only resolvable case (two same-owner rows).
+        """
+        normalized_urls = sorted({normalize_url(value) for value in urls if value})
+        if not normalized_urls:
+            raise HarvesterRunError("scheduled staging identity is malformed")
+        alias_filter = (
+            course_url_alias_filter(normalized_urls)
+            if course_aliases
+            else approved_url_alias_filter(normalized_urls)
+        )
+        rows_by_id = {}
+        columns = "id,url,status,institution_id,content_hash,effective_url,canonical_url"
+        identity_fields = (
+            "id", "url", "status", "institution_id", "content_hash",
+            "effective_url", "canonical_url",
+        )
+        for column in ("url", "effective_url", "canonical_url"):
+            filters = alias_filter.replace("url=", f"{column}=", 1)
+            try:
+                rows = self.db.select_pipeline_raise(
+                    "staging_raw",
+                    filters=filters,
+                    columns=columns,
+                    order="id.asc",
+                    limit=3,
+                )
+            except Exception as exc:
+                raise HarvesterRunError(
+                    f"failed to verify {error_context} staging identity"
+                ) from exc
+            if not isinstance(rows, list) or len(rows) > 3:
+                raise HarvesterRunError(f"malformed {error_context} staging inventory")
+            for candidate in rows:
+                if (
+                    not isinstance(candidate, dict)
+                    or not isinstance(candidate.get("id"), str)
+                    or not candidate["id"]
+                ):
+                    raise HarvesterRunError(f"malformed {error_context} staging inventory")
+                candidate_id = candidate["id"].lower()
+                previous = rows_by_id.get(candidate_id)
+                if previous is not None and any(
+                    previous.get(field) != candidate.get(field) for field in identity_fields
+                ):
+                    raise HarvesterRunError(f"inconsistent {error_context} staging inventory")
+                rows_by_id.setdefault(candidate_id, dict(candidate))
+        return [rows_by_id[key] for key in sorted(rows_by_id)]
 
     def _select_staging_rows_by_url(self, url):
         normalized_url = normalize_url(url)
@@ -1220,19 +1331,45 @@ class UniversalHarvester:
                 raise HarvesterRunError("approved FG2 lot staging identity appeared after preflight")
             return []
         if self.controlled and getattr(self, "scheduled_cohort", False):
-            try:
-                rows = self.db.select_pipeline_raise(
-                    "staging_raw",
-                    filters=approved_url_alias_filter([normalized_url]),
-                    columns="id,url,status,institution_id,content_hash",
-                    order="id.asc",
-                    limit=2,
+            rows = self._scheduled_staging_alias_inventory(
+                [normalized_url], error_context="scheduled"
+            )
+            expected_owner = str(self.institution.get("id") or "").lower()
+            if any(
+                str(row.get("institution_id") or "").lower() != expected_owner
+                for row in rows
+            ):
+                raise HarvesterRunError("scheduled staging owner identity drifted")
+            if len(rows) > 2:
+                self._record_ambiguous_staging_blockers(normalized_url, rows)
+                raise ScheduledStagingIdentityAmbiguous(
+                    "scheduled staging identity is ambiguous"
                 )
-            except Exception as exc:
-                raise HarvesterRunError("failed to verify scheduled staging identity") from exc
-            if not isinstance(rows, list):
-                raise HarvesterRunError("malformed scheduled staging inventory")
             if len(rows) > 1:
+                owner_ids = {
+                    str(row.get("institution_id") or "").lower()
+                    for row in rows if isinstance(row, dict)
+                }
+                expected_owner = str(self.institution.get("id") or "").lower()
+                if len(owner_ids) == 1 and owner_ids == {expected_owner}:
+                    selected = self._resolve_scheduled_staging_aliases(normalized_url, rows)
+                    if selected is not None:
+                        self._scheduled_resolved_staging_aliases = getattr(
+                            self, "_scheduled_resolved_staging_aliases", {}
+                        )
+                        self._scheduled_resolved_staging_aliases[normalized_url] = {
+                            "selected_staging_id": selected.get("id"),
+                            "ignored_staging_ids": sorted(
+                                row.get("id") for row in rows if row.get("id") != selected.get("id")
+                            ),
+                        }
+                        cached = dict(selected)
+                        self._staging_rows_by_url[normalized_url] = cached
+                        return [cached]
+                    self._record_ambiguous_staging_blockers(normalized_url, rows)
+                    raise ScheduledStagingIdentityAmbiguous(
+                        "scheduled staging identity is ambiguous"
+                    )
                 raise HarvesterRunError("scheduled staging identity is ambiguous")
             if not rows:
                 return []
@@ -1254,7 +1391,9 @@ class UniversalHarvester:
             ).lower():
                 raise HarvesterRunError("scheduled staging owner identity drifted")
 
-            cached = dict(row, url=normalized_url)
+            # Keep the persisted spelling for exact CAS filters; use the
+            # normalized URL only as the in-memory identity/cache key.
+            cached = dict(row)
             self._staging_rows_by_url[normalized_url] = cached
             return [cached]
         try:
@@ -1269,10 +1408,174 @@ class UniversalHarvester:
             raise HarvesterRunError("malformed URL ownership payload")
         return rows
 
+    def _resolve_scheduled_staging_aliases(self, normalized_url, rows):
+        """Select one processed same-owner row only when its full lineage is unique.
+
+        All aliases remain unchanged. Any partial, duplicated, foreign, or
+        inconsistent lineage returns None so the caller records both rows as
+        blocked and performs no writes.
+        """
+        if (
+            len(rows) != 2
+            or any(not isinstance(row, dict) for row in rows)
+            or any(row.get("status") != "processed" for row in rows)
+        ):
+            return None
+        owner_id = str(self.institution.get("id") or "").lower()
+        identity_rows = []
+        for row in rows:
+            row_id = row.get("id")
+            content_hash = row.get("content_hash")
+            row_owner = str(row.get("institution_id") or "").lower()
+            row_identity = normalize_url(
+                row.get("canonical_url") or row.get("effective_url") or row.get("url") or ""
+            )
+            if (
+                not isinstance(row_id, str)
+                or not row_id
+                or row_owner != owner_id
+                or row_identity != normalized_url
+                or not isinstance(content_hash, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", content_hash)
+            ):
+                return None
+            identity_rows.append(row)
+
+        lineage_by_staging = {}
+        try:
+            for row in identity_rows:
+                children = self.db.select_pipeline_raise(
+                    "cleansed_programs",
+                    filters=f"staging_id=eq.{quote(row['id'], safe='')}",
+                    columns="id,staging_id,institution_id,url,status",
+                    order="id.asc",
+                    limit=2,
+                )
+                if not isinstance(children, list) or len(children) > 1:
+                    return None
+                lineage_by_staging[row["id"]] = children
+            winners = [row for row in identity_rows if len(lineage_by_staging[row["id"]]) == 1]
+            if len(winners) != 1:
+                return None
+            winner = winners[0]
+            cleansed = lineage_by_staging[winner["id"]][0]
+            cleansed_id = cleansed.get("id")
+            if (
+                not isinstance(cleansed_id, str)
+                or not cleansed_id
+                or str(cleansed.get("staging_id") or "").lower() != winner["id"].lower()
+                or str(cleansed.get("institution_id") or "").lower() != owner_id
+                or cleansed.get("status") != "enriched"
+                or course_identity_url(cleansed.get("url") or "")
+                != course_identity_url(normalized_url)
+            ):
+                return None
+            enriched_rows = self.db.select_pipeline_raise(
+                "enriched_programs",
+                filters=f"cleansed_id=eq.{quote(cleansed_id, safe='')}",
+                columns="id,cleansed_id,institution_id,url,status",
+                order="id.asc",
+                limit=2,
+            )
+            if not isinstance(enriched_rows, list) or len(enriched_rows) != 1:
+                return None
+            enriched = enriched_rows[0]
+            enriched_id = enriched.get("id")
+            if (
+                not isinstance(enriched_id, str)
+                or not enriched_id
+                or str(enriched.get("cleansed_id") or "").lower() != cleansed_id.lower()
+                or str(enriched.get("institution_id") or "").lower() != owner_id
+                or enriched.get("status") != "synced"
+                or course_identity_url(enriched.get("url") or "")
+                != course_identity_url(normalized_url)
+            ):
+                return None
+            courses = self.db.select_service_raise(
+                "courses",
+                filters=course_url_alias_filter([normalized_url]),
+                columns="id,institution_id,url,is_active,is_verified",
+                order="id.asc",
+                limit=2,
+            )
+            if not isinstance(courses, list) or len(courses) != 1:
+                return None
+            course = courses[0]
+            course_id = course.get("id")
+            if (
+                not isinstance(course_id, str)
+                or not course_id
+                or str(course.get("institution_id") or "").lower() != owner_id
+                or course_identity_url(course.get("url") or "")
+                != course_identity_url(normalized_url)
+            ):
+                return None
+        except Exception as exc:
+            raise HarvesterRunError("failed to verify scheduled alias lineage") from exc
+
+        ignored_ids = sorted(
+            row["id"] for row in identity_rows if row["id"] != winner["id"]
+        )
+        append_manifest_alias_resolution(
+            self.cohort_manifest_path,
+            {
+                "institution_id": owner_id,
+                "url_sha256": url_sha256(normalized_url),
+                "selected_staging_id": winner["id"],
+                "ignored_staging_ids": ignored_ids,
+                "basis": "unique_complete_downstream_lineage",
+                "cleansed_id": cleansed_id,
+                "enriched_id": enriched_id,
+                "course_id": course_id,
+            },
+        )
+        return winner
+
     def _record_existing_staging_blocker(self, normalized_url):
         row = self._staging_rows_by_url.get(normalized_url)
         if row and row.get("status") in PROTECTED_STAGING_STATUSES:
             self._record_refresh_blocker(row)
+
+    def _record_ambiguous_staging_blockers(self, normalized_url, rows):
+        """Record same-owner alias conflicts without selecting or changing a row."""
+        if not self.controlled or not getattr(self, "scheduled_cohort", False):
+            return
+        owner_id = str(self.institution.get("id") or "")
+        digest = url_sha256(normalized_url)
+        max_rows = FG2_LIMITS["max_urls_per_institution"] * 2
+        for row in rows:
+            if not isinstance(row, dict):
+                raise HarvesterRunError("malformed scheduled staging identity")
+            staging_id = row.get("id")
+            status = row.get("status")
+            if (
+                not isinstance(staging_id, str)
+                or not staging_id
+                or str(row.get("institution_id") or "").lower() != owner_id.lower()
+                or status not in KNOWN_STAGING_STATUSES
+            ):
+                raise HarvesterRunError("malformed scheduled staging identity")
+            # A newly discovered row is not a protected-history blocker and the
+            # manifest schema deliberately rejects it here. Keep the collision
+            # fail-closed, while recording only statuses the blocker contract
+            # permits so the caller can emit the stable ambiguity result.
+            if status not in PROTECTED_STAGING_STATUSES:
+                continue
+            if staging_id in self._recorded_blocker_ids:
+                continue
+            if len(self._recorded_blocker_ids) >= max_rows:
+                raise HarvesterRunError("scheduled staging blocker budget exceeded")
+            content_hash = row.get("content_hash")
+            blocker = {
+                "institution_id": owner_id,
+                "staging_id": staging_id,
+                "url_sha256": digest,
+                "content_sha256": content_hash,
+                "status": status,
+                "reason": "ambiguous_url_identity",
+            }
+            append_manifest_blocker(self.cohort_manifest_path, blocker)
+            self._recorded_blocker_ids.add(staging_id)
 
     def _record_discovery_row(self, row):
         if not self.controlled or not isinstance(row, dict) or row.get("status") != DISCOVERED_STATUS:
@@ -1284,7 +1587,9 @@ class UniversalHarvester:
         discovery_record = {
             "institution_id": self.institution["id"],
             "staging_id": staging_id,
-            "url_sha256": url_sha256(row.get("url") or ""),
+            "url_sha256": url_sha256(
+                row.get("expected_staging_url") or row.get("url") or ""
+            ),
             "initial_status": initial_status,
             "kind": row.get("kind") or "new_discovery",
             "course_id": row.get("course_id"),
@@ -1569,50 +1874,83 @@ class UniversalHarvester:
         resolved_url = normalize_url(resolved_value or "")
         if not requested_url or not resolved_url:
             raise HarvesterRunError("resolved staging identity is malformed")
-        if course_identity_url(requested_url) == course_identity_url(resolved_url):
+        if not getattr(self, "scheduled_cohort", False):
+            if course_identity_url(requested_url) == course_identity_url(resolved_url):
+                return
+            institution_id = str(self.institution.get("id") or "")
+            if not institution_id:
+                raise HarvesterRunError("resolved staging identity has no institution binding")
+            current_id = str(row.get("id") or "").lower()
+            alias_filter = course_url_alias_filter([resolved_url])
+            seen_ids = set()
+            for column in ("url", "effective_url", "canonical_url"):
+                field_filter = alias_filter.replace("url=", f"{column}=", 1)
+                try:
+                    rows = self.db.select_pipeline_raise(
+                        "staging_raw",
+                        filters=(
+                            f"{field_filter}"
+                            f"&institution_id=eq.{quote(institution_id, safe='')}"
+                        ),
+                        columns="id,institution_id,url,status,content_hash",
+                        limit=2,
+                    )
+                except Exception as exc:
+                    raise HarvesterRunError(
+                        "failed to verify resolved staging identity before promotion"
+                    ) from exc
+                if not isinstance(rows, list) or len(rows) > 2:
+                    raise HarvesterRunError("resolved staging identity lookup is malformed")
+                for candidate in rows:
+                    if not isinstance(candidate, dict) or not isinstance(candidate.get("id"), str):
+                        raise HarvesterRunError("resolved staging identity lookup is malformed")
+                    candidate_id = candidate["id"].lower()
+                    if candidate_id == current_id or candidate_id in seen_ids:
+                        continue
+                    raise HarvesterRunError(
+                        "resolved staging identity is already bound to another staging row"
+                    )
+                seen_ids.update(
+                    candidate["id"].lower()
+                    for candidate in rows
+                    if isinstance(candidate, dict) and isinstance(candidate.get("id"), str)
+                )
             return
 
         institution_id = str(self.institution.get("id") or "")
         if not institution_id:
             raise HarvesterRunError("resolved staging identity has no institution binding")
         current_id = str(row.get("id") or "").lower()
-        alias_filter = course_url_alias_filter([resolved_url])
-        seen_ids = set()
-        for column in ("url", "effective_url", "canonical_url"):
-            field_filter = alias_filter.replace("url=", f"{column}=", 1)
-            try:
-                rows = self.db.select_pipeline_raise(
-                    "staging_raw",
-                    filters=(
-                        f"{field_filter}"
-                        f"&institution_id=eq.{quote(institution_id, safe='')}"
-                    ),
-                    columns="id,institution_id,url,status,content_hash",
-                    limit=2,
-                )
-            except Exception as exc:
-                raise HarvesterRunError(
-                    "failed to verify resolved staging identity before promotion"
-                ) from exc
-            if not isinstance(rows, list) or len(rows) > 2:
-                raise HarvesterRunError("resolved staging identity lookup is malformed")
-            for candidate in rows:
-                if (
-                    not isinstance(candidate, dict)
-                    or not isinstance(candidate.get("id"), str)
-                ):
-                    raise HarvesterRunError("resolved staging identity lookup is malformed")
-                candidate_id = candidate["id"].lower()
-                if candidate_id == current_id or candidate_id in seen_ids:
-                    continue
+        rows = self._scheduled_staging_alias_inventory(
+            [requested_url, resolved_url],
+            course_aliases=True,
+            error_context="resolved",
+        )
+        if any(
+            str(candidate.get("institution_id") or "").lower() != institution_id.lower()
+            for candidate in rows
+        ):
+            raise HarvesterRunError("resolved staging identity has a foreign owner")
+        candidate_ids = {str(candidate["id"]).lower() for candidate in rows}
+        if current_id not in candidate_ids:
+            raise HarvesterRunError("resolved staging identity no longer includes current staging row")
+        if len(candidate_ids) > 2:
+            raise HarvesterRunError("resolved staging identity is ambiguous")
+        if len(candidate_ids) == 2:
+            resolution = getattr(self, "_scheduled_resolved_staging_aliases", {}).get(
+                requested_url
+            )
+            ignored_ids = {
+                str(value).lower()
+                for value in (resolution or {}).get("ignored_staging_ids", [])
+            }
+            selected_id = str((resolution or {}).get("selected_staging_id") or "").lower()
+            if selected_id != current_id or candidate_ids != {current_id, *ignored_ids}:
                 raise HarvesterRunError(
                     "resolved staging identity is already bound to another staging row"
                 )
-            seen_ids.update(
-                candidate["id"].lower()
-                for candidate in rows
-                if isinstance(candidate, dict) and isinstance(candidate.get("id"), str)
-            )
+            if resolution.get("inventory_sha256") is not None and stable_json_sha256(rows) != resolution["inventory_sha256"]:
+                raise HarvesterRunError("resolved redirect inventory drifted before promotion")
 
     def _promote_discovered_to_pending(self, row, item):
         self._validate_pending_payload(row, item)
@@ -1672,6 +2010,8 @@ class UniversalHarvester:
         )
         if original_status == "processed":
             filters += f"&content_hash=eq.{quote(previous_content_hash, safe='')}"
+            for field, value in row.get("expected_staging_aliases", {}).items():
+                filters += f"&{field}=" + ("is.null" if value is None else f"eq.{quote(value, safe='')}")
 
         def matches_pending_row(candidate):
             return (
@@ -1682,6 +2022,8 @@ class UniversalHarvester:
                 and candidate.get("url") == patch_payload.get("url")
                 and normalize_url(candidate.get("url") or "") == normalize_url(item["url"])
                 and candidate.get("content_hash") == item.get("content_hash")
+                and all(candidate.get(field) == patch_payload.get(field)
+                        for field in ("effective_url", "canonical_url") if field in patch_payload)
             )
 
         try:
@@ -1695,7 +2037,7 @@ class UniversalHarvester:
                 rows = self.db.select_pipeline_raise(
                     "staging_raw",
                     filters=f"id=eq.{quote(str(expected_id), safe='')}",
-                    columns="id,url,status,institution_id,content_hash",
+                    columns="id,url,status,institution_id,content_hash,effective_url,canonical_url",
                     limit=2,
                 )
             except Exception as read_error:
@@ -2862,7 +3204,18 @@ class UniversalHarvester:
                     "kind": "new_discovery",
                     "course_id": None,
                 }
-        return self._save_discovered_url(normalized)
+        try:
+            return self._save_discovered_url(normalized)
+        except ScheduledStagingIdentityAmbiguous:
+            if not (self.controlled and getattr(self, "scheduled_cohort", False)):
+                raise
+            return {
+                "id": None,
+                "url": normalized,
+                "status": "identity_blocked",
+                "kind": "blocked_identity",
+                "course_id": None,
+            }
 
     def _save_discovered_url(self, url):
         normalized = normalize_url(url)
@@ -2870,6 +3223,15 @@ class UniversalHarvester:
             if normalized not in self.approved_lot_scope:
                 raise HarvesterRunError("discovered URL is outside the reviewed FG2 lot")
         staging_rows = self._select_staging_rows_by_url(normalized)
+        if self.controlled:
+            for row in staging_rows:
+                owner = row.get("institution_id")
+                status = row.get("status")
+                if owner != self.institution.get("id"):
+                    raise HarvesterRunError(f"cross-institution URL collision for {normalized}")
+                if status in PROTECTED_STAGING_STATUSES and status != "processed":
+                    self._record_refresh_blocker(row)
+                    return {"id": row["id"], "url": normalized, "status": status}
         course = self._course_for_refresh(normalized) if self.controlled else {}
         if self.controlled and self.approved_lot is not None:
             self._preflight_approved_scope_before_write(normalized, staging_rows, course)
@@ -2947,6 +3309,103 @@ class UniversalHarvester:
         self._record_discovery_row(stored)
         return stored
 
+    def _redirect_to_existing_course(self, row, item):
+        """Refresh a proven canonical course without rewriting its source alias."""
+        if not (self.controlled and getattr(self, "scheduled_cohort", False)):
+            return None
+        requested = normalize_url(item.get("url") or "")
+        resolved = normalize_url(item.get("canonical_url") or item.get("effective_url") or requested)
+        if course_identity_url(requested) == course_identity_url(resolved):
+            return None
+        rows = self._scheduled_staging_alias_inventory(
+            [requested, resolved], course_aliases=True, error_context="redirect"
+        )
+        owner = str(self.institution["id"]).lower()
+        if any(str(x.get("institution_id", "")).lower() != owner for x in rows):
+            raise HarvesterRunError("redirect target has a foreign owner")
+        if len(rows) > 2:
+            raise HarvesterRunError("redirect target has a third staging identity")
+        if len(rows) < 2:
+            return None
+        source = next((x for x in rows if x["id"] == row["id"]), None)
+        target = next((x for x in rows if x["id"] != row["id"]), None)
+        prior_source = self._staging_rows_by_url.get(requested)
+        if (source is None or target is None or source.get("status") != "discovered"
+            or not isinstance(prior_source, dict) or source != prior_source
+            or course_identity_url(source.get("url") or "") != course_identity_url(requested)
+            or course_identity_url(target.get("canonical_url") or target.get("effective_url") or target.get("url") or "") != course_identity_url(resolved)
+            or target.get("status") not in {"processed", "pending"}):
+            raise HarvesterRunError("redirect source or target identity drifted")
+        # The source must have no downstream identity. The canonical target must
+        # have exactly one complete existing lineage, including a unique course.
+        source_children = self.db.select_pipeline_raise("cleansed_programs",
+            filters=f"staging_id=eq.{quote(source['id'], safe='')}", columns="id", limit=2)
+        clean = self.db.select_pipeline_raise("cleansed_programs",
+            filters=f"staging_id=eq.{quote(target['id'], safe='')}",
+            columns="id,staging_id,institution_id,url,status", limit=2)
+        if source_children or not isinstance(clean, list) or len(clean) != 1:
+            raise HarvesterRunError("redirect target lineage is incomplete or ambiguous")
+        c = clean[0]
+        enriched = self.db.select_pipeline_raise("enriched_programs",
+            filters=f"cleansed_id=eq.{quote(c['id'], safe='')}",
+            columns="id,cleansed_id,institution_id,url,status", limit=2)
+        if not isinstance(enriched, list) or len(enriched) != 1:
+            raise HarvesterRunError("redirect target lineage is incomplete or ambiguous")
+        e = enriched[0]
+        if (c.get("staging_id") != target["id"] or c.get("status") != "enriched"
+            or e.get("cleansed_id") != c["id"] or e.get("status") != "synced"
+            or any(str(x.get("institution_id", "")).lower() != owner
+                   or course_identity_url(x.get("url") or "") != course_identity_url(resolved) for x in (c, e))):
+            raise HarvesterRunError("redirect target lineage identity drifted")
+        course = self._course_for_refresh(resolved)
+        if course.get("kind") != "refresh_existing":
+            raise HarvesterRunError("redirect target has no existing course")
+        # Re-read the entire global inventory after lineage reads, before any
+        # CAS. The source stays untouched; the target CAS still binds old hash,
+        # state, owner and the exact persisted URL spelling.
+        current = self._scheduled_staging_alias_inventory(
+            [requested, resolved], course_aliases=True, error_context="redirect"
+        )
+        if current != rows:
+            raise HarvesterRunError("redirect inventory drifted before refresh")
+        manifest = FG2CohortManifest.load(self.cohort_manifest_path, allow_empty=True).payload
+        entry = next((x for x in manifest["entries"] if x["staging_id"] == target["id"]), None)
+        if target["status"] == "pending":
+            if (entry is None or entry.get("kind") != "refresh_existing"
+                or entry.get("course_id") != course["course_id"]
+                or entry.get("content_sha256") != item["content_hash"]
+                or target.get("content_hash") != item["content_hash"]):
+                raise HarvesterRunError("redirect target is not covered by this run")
+            promoted = target
+        else:
+            # Reuse only the target proven above. Re-discovering its URL would
+            # conflate the preserved source alias with the processed target.
+            self._scheduled_resolved_staging_aliases = getattr(self, "_scheduled_resolved_staging_aliases", {})
+            self._scheduled_resolved_staging_aliases[resolved] = {
+                "selected_staging_id": target["id"], "ignored_staging_ids": [source["id"]],
+                "inventory_sha256": stable_json_sha256(current),
+            }
+            self._staging_rows_by_url[resolved] = dict(target)
+            target_refresh = {**target, "url": resolved, "expected_staging_url": target["url"],
+                "status": "discovered", "original_status": "processed",
+                "previous_content_hash": target.get("content_hash"), **course}
+            self._remember_discovered_row(target_refresh)
+            self._record_discovery_row(target_refresh)
+            promoted = self._save_to_staging({**item, "url": resolved})
+        # Both paths have actual current-run target discovery/entry evidence;
+        # an unchanged processed target is explicitly verified, never invented.
+        append_manifest_redirect_coverage(self.cohort_manifest_path, {
+            "institution_id": self.institution["id"],
+            "source_staging_id": source["id"], "source_url_sha256": url_sha256(source["url"]),
+            "source_state_sha256": stable_json_sha256({k: source.get(k) for k in (
+                "id", "url", "status", "institution_id", "content_hash", "effective_url", "canonical_url"
+            )}),
+            "target_staging_id": target["id"], "target_url_sha256": url_sha256(target["url"]),
+            "course_id": course["course_id"], "content_sha256": item["content_hash"],
+            "cleansed_id": c["id"], "enriched_id": e["id"],
+        })
+        return promoted
+
     def _save_to_staging(self, item):
         normalized_url = normalize_url(item.get("url") or "")
         row = self._discovered_rows_by_url.get(normalized_url)
@@ -2956,9 +3415,14 @@ class UniversalHarvester:
             row = self._discovered_row_for_url(normalized_url)
         if self.controlled and not row.get("kind"):
             row.update(self._course_for_refresh(normalized_url))
+        redirected = self._redirect_to_existing_course(row, item)
+        if redirected is not None:
+            return redirected
         manifest_entry = None
         if self.controlled:
             manifest_url = item.get("url")
+            if getattr(self, "scheduled_cohort", False):
+                manifest_url = row.get("expected_staging_url") or row.get("url") or manifest_url
             if self.approved_lot is not None:
                 approved_scope = self.approved_lot_scope.get(normalized_url)
                 if approved_scope is None:
@@ -3246,17 +3710,53 @@ async def main(argv=None):
 
         if cohort_scoped:
             snapshot = harvester.request_budget.snapshot()
-            outcome = (
-                "partial"
-                if getattr(harvester, "sitemap_budget_reached", False)
-                else "complete" if promoted_count else "no_op"
-            )
+            blocker_count = len(getattr(harvester, "_recorded_blocker_ids", set()))
+            if getattr(harvester, "sitemap_budget_reached", False):
+                outcome = "partial"
+                result_reason = "protected_or_ambiguous_rows_skipped" if blocker_count else None
+            elif promoted_count:
+                outcome = "partial" if blocker_count else "complete"
+                result_reason = "protected_or_ambiguous_rows_skipped" if blocker_count else None
+            elif blocker_count:
+                blockers = FG2CohortManifest.load(args.cohort_manifest, allow_empty=True).payload.get(
+                    "blocked_staging_rows", []
+                )
+                source_blockers = [
+                    row for row in blockers
+                    if str(row.get("institution_id", "")).lower() == str(inst["id"]).lower()
+                ]
+                reasons = {row.get("reason") for row in source_blockers}
+                outcome = "blocked"
+                result_reason = (
+                    "identity_conflicts_without_actionable_rows"
+                    if reasons == {"ambiguous_url_identity"}
+                    else "protected_staging_rows_only"
+                    if reasons == {"historical_staging_state_protected"}
+                    else "protected_or_ambiguous_rows_skipped"
+                )
+            else:
+                successful_no_op = bool(
+                    snapshot["http_requests"] > 0
+                    and (
+                        bool(urls)
+                        or getattr(harvester, "_discovery_fetch_successes", 0) > 0
+                    )
+                )
+                outcome = "no_op" if successful_no_op else "blocked"
+                result_reason = (
+                    "successful_refresh_content_unchanged"
+                    if urls
+                    else "successful_fetch_no_new_course_rows"
+                    if successful_no_op
+                    else "no_successful_discovery_evidence"
+                )
             update_manifest_institution(
                 args.cohort_manifest,
                 institution_id=inst["id"],
                 http_requests=snapshot["http_requests"],
                 unique_urls=snapshot["unique_urls"],
                 result=outcome,
+                result_reason=result_reason,
             )
             if not promoted_count:
                 if args.scheduled_cohort:

@@ -29,6 +29,7 @@ from scripts.core.fg2_bounded_run import (
     FG2CohortManifest,
     FG2RequestBudget,
     FG2_LIMITS,
+    append_manifest_blocker,
     append_manifest_discovery_row,
     append_manifest_entry,
     cleansed_url_sha256_for_record,
@@ -42,6 +43,7 @@ from scripts.core.fg2_bounded_run import (
     validate_controlled_profile,
     profile_url_policy_rejection,
 )
+from scripts.shared.db_client import DatabaseAPIError
 
 
 INSTITUTION_A = "00000000-0000-0000-0000-000000000001"
@@ -132,8 +134,10 @@ class FakeDB:
         self.cleansed_rows = []
         self.enriched_rows = []
         self.writes: list[tuple] = []
+        self.pipeline_reads: list[tuple[str, dict]] = []
 
     def select_pipeline_raise(self, table: str, **kwargs):
+        self.pipeline_reads.append((table, dict(kwargs)))
         if table == "institution_site_profiles":
             filters = kwargs.get("filters", "")
             institution_id = filters.removeprefix("institution_id=eq.").lower()
@@ -174,6 +178,9 @@ class FakeDB:
         elif filters.startswith("id=eq."):
             wanted = filters.removeprefix("id=eq.").lower()
             rows = [row for row in rows if str(row.get("id", "")).lower() == wanted]
+        elif filters.startswith(("staging_id=eq.", "cleansed_id=eq.")):
+            field, wanted = filters.split("=eq.", 1)
+            rows = [row for row in rows if str(row.get(field, "")).lower() == unquote(wanted).lower()]
         elif filters.startswith("url=eq."):
             wanted = unquote(filters.removeprefix("url=eq."))
             rows = [row for row in rows if row.get("url") == wanted]
@@ -246,6 +253,45 @@ class FakeDB:
     def insert(self, *args, **kwargs):
         self.writes.append((args, kwargs))
         return None
+
+
+class PersistedUrlCasFakeDB(FakeDB):
+    """Model PostgREST's exact URL/status/hash compare-and-set predicate."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cas_attempts: list[tuple[str, str, str]] = []
+
+    def patch_exact_one_raise(self, table: str, filters: str, data: dict, expected_id: str):
+        assert table == "staging_raw"
+        row = next((item for item in self.staging_rows if item.get("id") == expected_id), None)
+        assert row is not None
+        url_match = re.search(r"(?:^|&)url=eq.([^&]*)", filters)
+        status_match = re.search(r"(?:^|&)status=eq.([^&]*)", filters)
+        hash_match = re.search(r"(?:^|&)content_hash=eq.([^&]*)", filters)
+        expected_url = unquote(url_match.group(1)) if url_match else ""
+        expected_status = unquote(status_match.group(1)) if status_match else ""
+        expected_hash = unquote(hash_match.group(1)) if hash_match else None
+        self.cas_attempts.append((expected_url, expected_status, expected_hash or ""))
+        if (
+            row.get("url") != expected_url
+            or row.get("status") != expected_status
+            or (expected_hash is not None and row.get("content_hash") != expected_hash)
+            or any(
+                (match.group(1) == "is.null" and row.get(field) is not None)
+                or (match.group(1).startswith("eq.") and row.get(field) != unquote(match.group(1)[3:]))
+                for field in ("effective_url", "canonical_url")
+                if (match := re.search(r"(?:^|&)" + field + r"=([^&]*)", filters))
+            )
+        ):
+            raise DatabaseAPIError(
+                "DB patch expected exactly one row for staging_raw, got 0",
+                table="staging_raw",
+                status_code=200,
+            )
+        row.update(data)
+        self.writes.append((table, filters, dict(data)))
+        return dict(row)
 
 
 def approved_lot(
@@ -739,14 +785,191 @@ def test_scheduled_cohort_reads_staging_only_for_selected_url_identity():
     assert existing == set()
     assert rows == [expected]
     database.select_all_pipeline.assert_not_called()
-    database.select_pipeline_raise.assert_called_once_with(
-        "staging_raw",
-        filters=harvester_module.approved_url_alias_filter([URL_B]),
-        columns="id,url,status,institution_id,content_hash",
-        order="id.asc",
-        limit=2,
+    assert database.select_pipeline_raise.call_count == 3
+    assert [
+        call.kwargs["filters"].split("=", 1)[0]
+        for call in database.select_pipeline_raise.call_args_list
+    ] == ["url", "effective_url", "canonical_url"]
+    assert all(call.kwargs["limit"] == 3 for call in database.select_pipeline_raise.call_args_list)
+    assert all("institution_id=" not in call.kwargs["filters"] for call in database.select_pipeline_raise.call_args_list)
+    assert all(
+        call.kwargs["columns"] == "id,url,status,institution_id,content_hash,effective_url,canonical_url"
+        for call in database.select_pipeline_raise.call_args_list
     )
     assert harvester._staging_rows_by_url[URL_B]["id"] == STAGING_B
+
+
+@pytest.mark.parametrize("identity_field", ["url", "effective_url", "canonical_url"])
+@pytest.mark.parametrize("third_status", ["processing", "discovered"])
+def test_scheduled_alias_inventory_rejects_third_identity_in_every_column_before_lineage(
+    tmp_path, identity_field, third_status
+):
+    rows = [
+        {
+            "id": STAGING_B,
+            "institution_id": INSTITUTION_B,
+            "url": URL_B,
+            "status": "discovered",
+            "content_hash": "a" * 64,
+        },
+        {
+            "id": "40000000-0000-0000-0000-000000000061",
+            "institution_id": INSTITUTION_B,
+            "url": "https://b.example/programs/alias-two",
+            "effective_url": None,
+            "canonical_url": None,
+            "status": "processing",
+            "content_hash": "b" * 64,
+        },
+        {
+            "id": "40000000-0000-0000-0000-000000000062",
+            "institution_id": INSTITUTION_B,
+            "url": "https://b.example/programs/alias-three",
+            "effective_url": None,
+            "canonical_url": None,
+            "status": third_status,
+            "content_hash": "c" * 64,
+        },
+    ]
+    rows[1][identity_field] = URL_B
+    rows[2][identity_field] = URL_B
+    database = FakeDB()
+    database.staging_rows = rows
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    cohort_path = tmp_path / f"third-alias-{identity_field}-{third_status}.json"
+    initialize_manifest(
+        cohort_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    harvester.cohort_manifest_path = cohort_path
+
+    with pytest.raises(HarvesterRunError, match="scheduled staging identity is ambiguous"):
+        harvester._select_staging_rows_by_url(URL_B)
+
+    assert database.writes == []
+    assert len(database.pipeline_reads) == 3
+    assert database.pipeline_reads[0][1]["limit"] == 3
+    manifest = FG2CohortManifest.load(cohort_path, allow_empty=True)
+    assert manifest.payload["entries"] == []
+    blockers = manifest.payload["blocked_staging_rows"]
+    expected_blocked_ids = {
+        row["id"] for row in rows[1:]
+        if row["status"] in {"processing", "processed"}
+    }
+    assert {row["staging_id"] for row in blockers} == expected_blocked_ids
+    assert all(row["status"] in {"processing", "processed"} for row in blockers)
+    assert all(row["staging_id"] != STAGING_B for row in blockers)
+
+
+def test_scheduled_alias_inventory_deduplicates_one_row_found_in_all_three_columns():
+    row = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "effective_url": URL_B,
+        "canonical_url": URL_B,
+        "status": "processing",
+        "content_hash": "d" * 64,
+    }
+    database = FakeDB()
+    database.staging_rows = [row]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+
+    assert harvester._select_staging_rows_by_url(URL_B) == [row]
+    assert len(database.pipeline_reads) == 3
+    assert database.writes == []
+
+
+@pytest.mark.parametrize("identity_field", ["url", "effective_url", "canonical_url"])
+def test_scheduled_alias_inventory_rejects_foreign_owner_hidden_in_each_column(identity_field):
+    current = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "discovered",
+        "content_hash": "a" * 64,
+    }
+    foreign = {
+        "id": "40000000-0000-0000-0000-000000000063",
+        "institution_id": INSTITUTION_A,
+        "url": "https://a.example/programs/unrelated",
+        "status": "discarded",
+        "content_hash": "b" * 64,
+    }
+    foreign[identity_field] = URL_B
+    database = FakeDB()
+    database.staging_rows = [current, foreign]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+
+    with pytest.raises(HarvesterRunError, match="scheduled staging owner identity drifted"):
+        harvester._select_staging_rows_by_url(URL_B)
+
+    assert database.writes == []
+    assert len(database.pipeline_reads) == 3
+
+
+def test_scheduled_cohort_preserves_persisted_url_when_selecting_normalized_alias():
+    persisted_alias = f"{URL_B}/"
+    row = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": persisted_alias,
+        "status": "processed",
+        "content_hash": "e" * 64,
+    }
+    database = Mock()
+    database.select_pipeline_raise.return_value = [row]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+
+    selected = harvester._select_staging_rows_by_url(URL_B)
+
+    assert selected[0]["url"] == persisted_alias
+    assert harvester._staging_rows_by_url[URL_B]["url"] == persisted_alias
+
+
+def test_local_failure_trace_uses_safe_codes_and_never_emits_exception_text(tmp_path, monkeypatch):
+    trace_path = tmp_path / "sanitized-failure.trace"
+    monkeypatch.setenv("FG2_FIXTURE_TRACE_FAILURE_FILE", str(trace_path))
+    error = HarvesterRunError(
+        "pending promotion result is ambiguous password=outer-secret Bearer sb_secret_outer"
+    )
+    error.__cause__ = harvester_module.DatabaseAPIError(
+        "DB patch expected exactly one row for staging_raw, got 0 "
+        "url=https://private.example/programs/one "
+        "id=40000000-0000-0000-0000-000000000091 "
+        f"hash={'a' * 64} password=inner-secret Bearer sb_secret_inner",
+        table="staging_raw",
+    )
+
+    harvester_module._emit_failure_for_exception("staging_write", error)
+
+    trace = trace_path.read_text(encoding="utf-8")
+    assert trace.startswith("staging_write|harvester_rejected|harvester_run_error|")
+    assert "reason_code=cas_exact_one_zero_rows" in trace
+    assert "cause_type=database_api_error|cause_table=staging_raw|cause_http=unknown" in trace
+    for forbidden in (
+        "pending promotion result is ambiguous",
+        "DB patch expected exactly one row",
+        "private.example",
+        "40000000-0000-0000-0000-000000000091",
+        "a" * 64,
+        "outer-secret",
+        "inner-secret",
+        "sb_secret_outer",
+        "sb_secret_inner",
+        "Bearer",
+    ):
+        assert forbidden not in trace
 
 
 def test_scheduled_cohort_rejects_selected_staging_row_owned_by_another_institution():
@@ -768,7 +991,52 @@ def test_scheduled_cohort_rejects_selected_staging_row_owned_by_another_institut
     database.patch_exact_one_raise.assert_not_called()
 
 
-def test_scheduled_cohort_fails_closed_on_duplicate_selected_staging_identity():
+def test_scheduled_processing_row_is_blocked_before_course_identity_reads(tmp_path: Path):
+    processing = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "processing",
+        "content_hash": "a" * 64,
+    }
+    database = Mock()
+    database.select_pipeline_raise.return_value = [processing]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    cohort_path = tmp_path / "processing-only.json"
+    initialize_manifest(
+        cohort_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    harvester.cohort_manifest_path = cohort_path
+
+    result = harvester._save_discovered_url(URL_B)
+
+    assert result == {"id": STAGING_B, "url": URL_B, "status": "processing"}
+    database.select_service_raise.assert_not_called()
+    database.insert.assert_not_called()
+    database.patch_exact_one_raise.assert_not_called()
+    manifest = FG2CohortManifest.load(cohort_path, allow_empty=True)
+    assert manifest.payload["blocked_staging_rows"] == [{
+        "institution_id": INSTITUTION_B,
+        "staging_id": STAGING_B,
+        "url_sha256": url_sha256(URL_B),
+        "content_sha256": "a" * 64,
+        "status": "processing",
+        "reason": "historical_staging_state_protected",
+    }]
+
+
+def test_scheduled_cohort_records_same_owner_identity_conflict_without_selecting_either_row(tmp_path: Path):
     first = {
         "id": STAGING_B,
         "institution_id": INSTITUTION_B,
@@ -784,10 +1052,428 @@ def test_scheduled_cohort_fails_closed_on_duplicate_selected_staging_identity():
     database = Mock()
     database.select_pipeline_raise.return_value = [first, duplicate]
     harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    cohort_path = tmp_path / "identity-conflict.json"
+    initialize_manifest(
+        cohort_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    harvester.cohort_manifest_path = cohort_path
 
     with pytest.raises(HarvesterRunError, match="scheduled staging identity is ambiguous"):
         harvester._select_staging_rows_by_url(URL_B)
 
+    manifest = FG2CohortManifest.load(cohort_path, allow_empty=True)
+    database.insert.assert_not_called()
+    database.patch_exact_one_raise.assert_not_called()
+    assert manifest.payload["entries"] == []
+    assert {row["staging_id"] for row in manifest.payload["blocked_staging_rows"]} == {
+        STAGING_B,
+        duplicate["id"],
+    }
+    assert all(row["reason"] == "ambiguous_url_identity" for row in manifest.payload["blocked_staging_rows"])
+
+
+def test_scheduled_candidate_quarantines_ambiguous_identity_and_returns_to_other_seeds(tmp_path: Path):
+    first = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "processed",
+        "content_hash": "a" * 64,
+    }
+    duplicate = {
+        **first,
+        "id": "40000000-0000-0000-0000-000000000003",
+        "url": f"{URL_B}/",
+    }
+    database = Mock()
+    database.select_pipeline_raise.return_value = [first, duplicate]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    cohort_path = tmp_path / "identity-conflict-continued.json"
+    initialize_manifest(
+        cohort_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    harvester.cohort_manifest_path = cohort_path
+
+    blocked = harvester._queue_discovered_candidate(URL_B)
+
+    manifest = FG2CohortManifest.load(cohort_path, allow_empty=True)
+    assert blocked["status"] == "identity_blocked"
+    assert manifest.payload["entries"] == []
+    assert len(manifest.payload["blocked_staging_rows"]) == 2
+    database.insert.assert_not_called()
+    database.patch_exact_one_raise.assert_not_called()
+
+
+def test_scheduled_three_way_alias_collision_fails_closed_without_truncated_lineage(tmp_path: Path):
+    rows = [
+        {
+            "id": STAGING_B,
+            "institution_id": INSTITUTION_B,
+            "url": URL_B,
+            "status": "processed",
+            "content_hash": "a" * 64,
+            "effective_url": URL_B,
+            "canonical_url": URL_B,
+        },
+        {
+            "id": "40000000-0000-0000-0000-000000000053",
+            "institution_id": INSTITUTION_B,
+            "url": f"{URL_B}/",
+            "status": "processed",
+            "content_hash": "b" * 64,
+            "effective_url": URL_B,
+            "canonical_url": URL_B,
+        },
+        {
+            "id": "40000000-0000-0000-0000-000000000054",
+            "institution_id": INSTITUTION_B,
+            "url": f"{URL_B}?source=older",
+            "status": "processed",
+            "content_hash": "c" * 64,
+            "effective_url": URL_B,
+            "canonical_url": URL_B,
+        },
+    ]
+    database = Mock()
+    database.select_pipeline_raise.return_value = rows
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    cohort_path = tmp_path / "three-way-alias.json"
+    initialize_manifest(
+        cohort_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    harvester.cohort_manifest_path = cohort_path
+    rows_before = json.loads(json.dumps(rows))
+
+    with pytest.raises(HarvesterRunError, match="scheduled staging identity is ambiguous"):
+        harvester._select_staging_rows_by_url(URL_B)
+
+    manifest = FG2CohortManifest.load(cohort_path, allow_empty=True)
+    assert rows == rows_before
+    assert database.select_pipeline_raise.call_count == 3
+    database.select_service_raise.assert_not_called()
+    database.insert.assert_not_called()
+    database.patch_exact_one_raise.assert_not_called()
+    assert manifest.payload["entries"] == []
+    assert manifest.payload["discovery_rows"] == []
+    assert manifest.payload["resolved_staging_aliases"] == []
+    assert {
+        blocker["staging_id"] for blocker in manifest.payload["blocked_staging_rows"]
+    } == {row["id"] for row in rows}
+    assert all(
+        blocker["reason"] == "ambiguous_url_identity"
+        for blocker in manifest.payload["blocked_staging_rows"]
+    )
+
+
+def test_scheduled_cohort_resolves_alias_only_with_unique_complete_downstream_lineage(tmp_path: Path):
+    ignored_id = "40000000-0000-0000-0000-000000000004"
+    persisted_alias = f"{URL_B}?utm_source=historical"
+    selected = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": persisted_alias,
+        "status": "processed",
+        "content_hash": "a" * 64,
+        "effective_url": URL_B,
+        "canonical_url": URL_B,
+    }
+    ignored = {
+        "id": ignored_id,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "processed",
+        "content_hash": "b" * 64,
+        "effective_url": URL_B,
+        "canonical_url": URL_B,
+    }
+    cleansed = {
+        "id": "40000000-0000-0000-0000-000000000014",
+        "staging_id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": f"{URL_B}/",
+        "status": "enriched",
+    }
+    enriched = {
+        "id": "40000000-0000-0000-0000-000000000024",
+        "cleansed_id": cleansed["id"],
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "synced",
+    }
+    course = {
+        "id": "40000000-0000-0000-0000-000000000034",
+        "institution_id": INSTITUTION_B,
+        "url": f"{URL_B}/",
+        "is_active": True,
+        "is_verified": False,
+    }
+    database = Mock()
+
+    def select_pipeline(table, filters="", **_kwargs):
+        if table == "staging_raw":
+            return [selected, ignored]
+        if table == "cleansed_programs":
+            return [cleansed] if STAGING_B in filters else []
+        if table == "enriched_programs":
+            return [enriched] if cleansed["id"] in filters else []
+        raise AssertionError(f"unexpected pipeline read: {table}")
+
+    database.select_pipeline_raise.side_effect = select_pipeline
+    database.select_service_raise.return_value = [course]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    manifest_path = tmp_path / "resolved-alias.json"
+    initialize_manifest(
+        manifest_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    harvester.cohort_manifest_path = manifest_path
+
+    result = harvester._queue_discovered_candidate(URL_B)
+    harvester._verify_resolved_staging_identity(
+        result,
+        {
+            "url": URL_B,
+            "effective_url": URL_B,
+            "canonical_url": URL_B,
+        },
+    )
+
+    manifest = FG2CohortManifest.load(manifest_path, allow_empty=True)
+    assert result["status"] == "discovered"
+    assert result["id"] == STAGING_B
+    assert harvester._staging_rows_by_url[URL_B]["url"] == persisted_alias
+    assert manifest.payload["entries"] == []
+    assert manifest.payload["blocked_staging_rows"] == []
+    assert manifest.payload["discovery_rows"] == [{
+        "institution_id": INSTITUTION_B,
+        "staging_id": STAGING_B,
+        "url_sha256": harvester_module.url_sha256(persisted_alias),
+        "initial_status": "processed",
+        "kind": "refresh_existing",
+        "course_id": course["id"],
+        "content_sha256": selected["content_hash"],
+    }]
+    assert manifest.payload["resolved_staging_aliases"] == [{
+        "institution_id": INSTITUTION_B,
+        "url_sha256": harvester_module.url_sha256(URL_B),
+        "selected_staging_id": STAGING_B,
+        "ignored_staging_ids": [ignored_id],
+        "basis": "unique_complete_downstream_lineage",
+        "cleansed_id": cleansed["id"],
+        "enriched_id": enriched["id"],
+        "course_id": course["id"],
+    }]
+    database.insert.assert_not_called()
+    database.patch_exact_one_raise.assert_not_called()
+
+
+@pytest.mark.parametrize("identity_field", ["url", "effective_url", "canonical_url"])
+def test_scheduled_resolved_identity_equal_url_still_rejects_third_row_before_write(
+    identity_field,
+):
+    institution_id = INSTITUTION_B
+    rows = [
+        {
+            "id": STAGING_B,
+            "institution_id": institution_id,
+            "url": URL_B,
+            "status": "discovered",
+            "content_hash": "a" * 64,
+        },
+        {
+            "id": "40000000-0000-0000-0000-000000000071",
+            "institution_id": institution_id,
+            "url": "https://b.example/programs/alias-two",
+            "status": "processed",
+            "content_hash": "b" * 64,
+        },
+        {
+            "id": "40000000-0000-0000-0000-000000000072",
+            "institution_id": institution_id,
+            "url": "https://b.example/programs/alias-three",
+            "status": "processed",
+            "content_hash": "c" * 64,
+        },
+    ]
+    rows[1][identity_field] = URL_B
+    rows[2][identity_field] = URL_B
+    database = FakeDB()
+    database.staging_rows = rows
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+
+    with pytest.raises(HarvesterRunError, match="resolved staging identity is ambiguous"):
+        harvester._verify_resolved_staging_identity(
+            rows[0],
+            {
+                "url": URL_B,
+                "effective_url": URL_B,
+                "canonical_url": URL_B,
+            },
+        )
+
+    assert database.writes == []
+    assert database.staging_rows == rows
+
+
+def test_scheduled_resolved_identity_equal_url_rejects_foreign_owner_before_write():
+    current = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "discovered",
+        "content_hash": "a" * 64,
+    }
+    foreign = {
+        "id": "40000000-0000-0000-0000-000000000073",
+        "institution_id": INSTITUTION_A,
+        "url": "https://a.example/programs/foreign",
+        "effective_url": URL_B,
+        "status": "discarded",
+        "content_hash": "b" * 64,
+    }
+    database = FakeDB()
+    database.staging_rows = [current, foreign]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+
+    with pytest.raises(HarvesterRunError, match="resolved staging identity has a foreign owner"):
+        harvester._verify_resolved_staging_identity(
+            current,
+            {
+                "url": URL_B,
+                "effective_url": URL_B,
+                "canonical_url": URL_B,
+            },
+        )
+
+    assert database.writes == []
+    assert database.staging_rows == [current, foreign]
+
+
+def test_scheduled_resolved_identity_equal_url_accepts_single_current_row():
+    current = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "discovered",
+        "content_hash": "a" * 64,
+    }
+    database = FakeDB()
+    database.staging_rows = [current]
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+
+    harvester._verify_resolved_staging_identity(
+        current,
+        {"url": URL_B, "effective_url": URL_B, "canonical_url": URL_B},
+    )
+
+    assert database.writes == []
+
+
+def test_scheduled_cohort_keeps_partial_alias_lineage_blocked_without_writes(tmp_path: Path):
+    first = {
+        "id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "processed",
+        "content_hash": "a" * 64,
+        "effective_url": URL_B,
+        "canonical_url": URL_B,
+    }
+    second = {
+        **first,
+        "id": "40000000-0000-0000-0000-000000000044",
+        "url": f"{URL_B}/",
+    }
+    partial_cleanse = {
+        "id": "40000000-0000-0000-0000-000000000045",
+        "staging_id": STAGING_B,
+        "institution_id": INSTITUTION_B,
+        "url": URL_B,
+        "status": "pending",
+    }
+    database = Mock()
+
+    def select_pipeline(table, filters="", **_kwargs):
+        if table == "staging_raw":
+            return [first, second]
+        if table == "cleansed_programs":
+            return [partial_cleanse] if STAGING_B in filters else []
+        raise AssertionError(f"lineage must stop before {table}")
+
+    database.select_pipeline_raise.side_effect = select_pipeline
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    manifest_path = tmp_path / "partial-alias.json"
+    initialize_manifest(
+        manifest_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    harvester.cohort_manifest_path = manifest_path
+
+    result = harvester._queue_discovered_candidate(URL_B)
+    manifest = FG2CohortManifest.load(manifest_path, allow_empty=True)
+
+    assert result["status"] == "identity_blocked"
+    assert manifest.payload["entries"] == []
+    assert manifest.payload["discovery_rows"] == []
+    assert manifest.payload["resolved_staging_aliases"] == []
+    assert {row["staging_id"] for row in manifest.payload["blocked_staging_rows"]} == {
+        STAGING_B,
+        second["id"],
+    }
+    assert database.select_service_raise.call_count == 0
     database.insert.assert_not_called()
     database.patch_exact_one_raise.assert_not_called()
 
@@ -1003,11 +1689,12 @@ def test_scheduled_noop_records_rotation_attempt_without_refresh(monkeypatch: py
 
 
 @pytest.mark.parametrize(
-    ("stop_reason", "expected_result"),
+    ("stop_reason", "has_protected_blocker", "expected_result"),
     [
-        (None, "no_op"),
-        ("SourceBlocked", "blocked"),
-        ("OriginDeferred", "deferred"),
+        (None, False, "no_op"),
+        (None, True, "blocked"),
+        ("SourceBlocked", False, "blocked"),
+        ("OriginDeferred", False, "deferred"),
     ],
 )
 def test_scheduled_harvester_noop_or_controlled_stop_updates_rotation_and_manifest_without_lot(
@@ -1015,6 +1702,7 @@ def test_scheduled_harvester_noop_or_controlled_stop_updates_rotation_and_manife
     tmp_path: Path,
     capsys,
     stop_reason: str | None,
+    has_protected_blocker: bool,
     expected_result: str,
 ) -> None:
     institution = {"id": INSTITUTION_B, "name": "B"}
@@ -1035,6 +1723,18 @@ def test_scheduled_harvester_noop_or_controlled_stop_updates_rotation_and_manife
             }
         ],
     )
+    if has_protected_blocker:
+        append_manifest_blocker(
+            cohort_path,
+            {
+                "institution_id": INSTITUTION_B,
+                "staging_id": STAGING_B,
+                "url_sha256": url_sha256(URL_B),
+                "content_sha256": "d" * 64,
+                "status": "processing",
+                "reason": "historical_staging_state_protected",
+            },
+        )
     database = Mock()
 
     class EmptyScheduleHarvester:
@@ -1043,6 +1743,8 @@ def test_scheduled_harvester_noop_or_controlled_stop_updates_rotation_and_manife
             assert kwargs["scheduled_cohort"] is True
             assert kwargs["require_approved_lot"] is False
             assert kwargs["approved_lot_manifest"] is None
+            self.cohort_manifest_path = kwargs["cohort_manifest"]
+            self._recorded_blocker_ids = {STAGING_B} if has_protected_blocker else set()
             self.profile = {
                 "profile_status": "active",
                 "site_type": "traditional_ssr",
@@ -1120,7 +1822,14 @@ def test_scheduled_harvester_noop_or_controlled_stop_updates_rotation_and_manife
     )
     assert manifest.payload["institutions"][0]["result"] == expected_result
     assert manifest.payload["entries"] == []
-    if expected_result in {"blocked", "deferred"}:
+    if expected_result == "no_op":
+        assert manifest.payload["institutions"][0]["result_reason"] == "successful_fetch_no_new_course_rows"
+        assert manifest.payload["institutions"][0]["http_requests"] == 1
+    elif has_protected_blocker:
+        assert manifest.payload["institutions"][0]["result_reason"] == "protected_staging_rows_only"
+        assert manifest.payload["institutions"][0].get("stop") is None
+        assert manifest.payload["blocked_staging_rows"][0]["status"] == "processing"
+    if expected_result in {"blocked", "deferred"} and not has_protected_blocker:
         assert manifest.payload["institutions"][0]["stop"] == {
             "phase": "source_discovery",
             "reason_code": "source_blocked_429" if expected_result == "blocked" else "retry_after_exceeds_limit",
@@ -1136,6 +1845,77 @@ def test_scheduled_harvester_noop_or_controlled_stop_updates_rotation_and_manife
         assert event["unique_urls"] == 1
         assert event["run_id"] == "123456789"
         assert event["source_sha"] == SOURCE_SHA
+
+
+@pytest.mark.parametrize(
+    ("result", "http_requests", "unique_urls", "result_reason"),
+    [
+        ("no_op", 1, 0, "successful_fetch_no_new_course_rows"),
+        ("complete", 1, 0, None),
+    ],
+)
+def test_cohort_manifest_rejects_successful_outcomes_without_url_progress(
+    tmp_path: Path,
+    result: str,
+    http_requests: int,
+    unique_urls: int,
+    result_reason: str | None,
+) -> None:
+    cohort_path = tmp_path / "successful-source-without-url.json"
+    initialize_manifest(
+        cohort_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    payload = json.loads(cohort_path.read_text(encoding="utf-8"))
+    source = payload["institutions"][0]
+    source.update({
+        "result": result,
+        "http_requests": http_requests,
+        "unique_urls": unique_urls,
+    })
+    if result_reason is not None:
+        source["result_reason"] = result_reason
+
+    with pytest.raises(InvalidControlledRun, match="successful source outcome requires HTTP and URL progress"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+
+def test_update_manifest_rejects_noop_without_url_progress(tmp_path: Path) -> None:
+    cohort_path = tmp_path / "update-noop-without-url.json"
+    initialize_manifest(
+        cohort_path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+
+    with pytest.raises(InvalidControlledRun, match="successful source outcome requires HTTP and URL progress"):
+        update_manifest_institution(
+            cohort_path,
+            institution_id=INSTITUTION_B,
+            http_requests=1,
+            unique_urls=0,
+            result="no_op",
+            result_reason="successful_fetch_no_new_course_rows",
+        )
 
 
 def test_scheduled_partial_harvest_preserves_successes_for_downstream_workers(
@@ -3432,7 +4212,7 @@ def test_approved_lot_manifest_hash_matches_exact_alias_url_persisted_to_staging
                 "seed_sha256": payload["institutions"][0]["seed_sha256"],
                 "http_requests": 0,
                 "unique_urls": 0,
-                "result": "complete",
+                "result": "preflight_passed",
             }
         ],
         approved_lot_reference=payload["reference"],
@@ -3498,7 +4278,7 @@ def test_failed_discovered_promotion_does_not_enter_controlled_manifest(tmp_path
                 "seed_sha256": payload["institutions"][0]["seed_sha256"],
                 "http_requests": 0,
                 "unique_urls": 0,
-                "result": "complete",
+                "result": "preflight_passed",
             }
         ],
         approved_lot_reference=payload["reference"],
@@ -3567,7 +4347,7 @@ def test_lost_promotion_response_reconciles_exact_pending_row_into_manifest(tmp_
                 "seed_sha256": payload["institutions"][0]["seed_sha256"],
                 "http_requests": 0,
                 "unique_urls": 0,
-                "result": "complete",
+                "result": "preflight_passed",
             }
         ],
         approved_lot_reference=payload["reference"],
@@ -3632,7 +4412,7 @@ def test_lost_promotion_response_reconciles_exact_pending_row_into_manifest(tmp_
     database.select_pipeline_raise.assert_called_once_with(
         "staging_raw",
         filters=f"id=eq.{STAGING_B}",
-        columns="id,url,status,institution_id,content_hash",
+        columns="id,url,status,institution_id,content_hash,effective_url,canonical_url",
         limit=2,
     )
 
@@ -3686,8 +4466,8 @@ def test_schedule_refresh_finds_existing_course_stored_as_detail_alias(requested
     assert course == {"kind": "refresh_existing", "course_id": COURSE_B}
 
 
-def _processed_schedule_refresh(tmp_path: Path):
-    database = FakeDB()
+def _processed_schedule_refresh(tmp_path: Path, database_factory=FakeDB):
+    database = database_factory()
     previous_html = "<html><body>prior synced course</body></html>"
     database.staging_rows[0].update(
         status="processed",
@@ -3765,6 +4545,103 @@ def test_processed_refresh_requeues_only_changed_html_with_exact_identity_and_ha
     assert manifest.payload["entries"][0]["kind"] == "refresh_existing"
     assert manifest.payload["entries"][0]["course_id"] == COURSE_B
     assert promoted["status"] == "pending"
+
+
+def test_scheduled_processed_refresh_manifest_hashes_the_persisted_alias_url(tmp_path: Path) -> None:
+    database, harvester, cohort_path = _processed_schedule_refresh(tmp_path)
+    persisted_alias = f"{URL_B}/"
+    database.staging_rows[0]["url"] = persisted_alias
+    database.course_rows[0]["url"] = persisted_alias
+    discovered = harvester._save_discovered_url(URL_B)
+    changed_html = "<html><body>scheduled alias content changed</body></html>"
+    item = {
+        "url": URL_B,
+        "institution_id": INSTITUTION_B,
+        "status": "pending",
+        "raw_html": changed_html,
+        "raw_name": "Synthetic course",
+        "content_hash": hashlib.sha256(changed_html.encode()).hexdigest(),
+    }
+
+    promoted = harvester._save_to_staging(item)
+    manifest = FG2CohortManifest.load(cohort_path, allow_empty=True)
+
+    assert discovered["expected_staging_url"] == persisted_alias
+    assert promoted["url"] == persisted_alias
+    assert database.staging_rows[0]["url"] == persisted_alias
+    assert manifest.payload["discovery_rows"][0]["url_sha256"] == url_sha256(persisted_alias)
+    assert manifest.payload["entries"][0]["url_sha256"] == url_sha256(persisted_alias)
+    assert manifest.payload["entries"][0]["cleansed_url_sha256"] == cleansed_url_sha256_for_record(URL_B)
+
+
+def test_fg2_292_trailing_slash_cas_rejection_is_fixed_without_rewriting_identity(tmp_path: Path) -> None:
+    persisted_alias = f"{URL_B}/"
+
+    def fixture(name: str):
+        database, harvester, cohort_path = _processed_schedule_refresh(
+            tmp_path / name, database_factory=PersistedUrlCasFakeDB
+        )
+        row = database.staging_rows[0]
+        row.update(
+            url=persisted_alias,
+            canonical_url=URL_B,
+            effective_url=URL_B,
+        )
+        del harvester._select_staging_rows_by_url
+        harvester._staging_rows_by_url = {}
+        return database, harvester, cohort_path, row
+
+    changed_html = "<html><body>new public course content</body></html>"
+    item = {
+        "url": URL_B,
+        "institution_id": INSTITUTION_B,
+        "status": "pending",
+        "raw_html": changed_html,
+        "raw_name": "Synthetic course",
+        "content_hash": hashlib.sha256(changed_html.encode()).hexdigest(),
+    }
+
+    # Reproduce the pre-fix cache assignment exactly: the normalized alias is
+    # placed back into the row used to build PostgREST's exact CAS predicate.
+    old_db, old_harvester, _old_manifest, old_row = fixture("pre-fix")
+    actual_selector = old_harvester._select_staging_rows_by_url
+
+    def legacy_selector(url: str):
+        rows = actual_selector(url)
+        if not rows:
+            return rows
+        normalized = harvester_module.normalize_url(url)
+        cached = dict(rows[0], url=normalized)
+        old_harvester._staging_rows_by_url[normalized] = cached
+        return [cached]
+
+    old_harvester._select_staging_rows_by_url = legacy_selector
+    old_harvester._save_discovered_url(URL_B)
+    with pytest.raises(HarvesterRunError, match="pending promotion result is ambiguous"):
+        old_harvester._save_to_staging(item)
+    assert old_db.cas_attempts[0][0] == URL_B
+    assert old_db.cas_attempts[0][0] != old_row["url"]
+    assert old_db.writes == []
+    assert old_row["url"] == persisted_alias
+    assert old_row["status"] == "processed"
+
+    # The candidate keeps the selected row's stored spelling for the same
+    # exact-one CAS, while using the normalized spelling only as a lookup key.
+    fixed_db, fixed_harvester, _fixed_manifest, fixed_row = fixture("candidate")
+    fixed_harvester._save_discovered_url(URL_B)
+    promoted = fixed_harvester._save_to_staging(item)
+
+    assert fixed_db.cas_attempts[0][0] == persisted_alias
+    assert fixed_db.cas_attempts[0][1] == "processed"
+    assert fixed_db.cas_attempts[0][2] == hashlib.sha256(
+        b"<html><body>prior synced course</body></html>"
+    ).hexdigest()
+    assert len(fixed_db.writes) == 1
+    assert promoted["status"] == "pending"
+    assert fixed_row["url"] == persisted_alias
+    assert fixed_row["status"] == "pending"
+    assert fixed_row["canonical_url"] == URL_B
+    assert fixed_row["effective_url"] == URL_B
 
 
 def test_processed_refresh_with_unchanged_content_keeps_processed_row_out_of_cohort(tmp_path: Path) -> None:
@@ -4500,3 +5377,155 @@ def test_controlled_stream_uses_pinned_curl_cffi_response_content(status: int) -
         assert session.calls == 1
 
     asyncio.run(scenario())
+
+
+def _redirect_existing_course_case(tmp_path, source_alias=None):
+    database = PersistedUrlCasFakeDB()
+    source_url = URL_B + '/old'
+    target_url = URL_B
+    source_id = '40000000-0000-0000-0000-000000000093'
+    database.staging_rows = [
+        {'id': source_id, 'institution_id': INSTITUTION_B, 'url': source_url,
+         'effective_url': source_url, 'canonical_url': source_url,
+         'status': 'discovered', 'content_hash': 'c' * 64},
+        {'id': STAGING_B, 'institution_id': INSTITUTION_B, 'url': target_url + '/',
+         'effective_url': target_url, 'canonical_url': target_url,
+         'status': 'processed', 'content_hash': 'a' * 64},
+    ]
+    database.cleansed_rows = [{'id':'50000000-0000-0000-0000-000000000093', 'staging_id':STAGING_B,
+        'institution_id': INSTITUTION_B, 'url':target_url, 'status':'enriched'}]
+    database.enriched_rows = [{'id':'60000000-0000-0000-0000-000000000093',
+        'cleansed_id':database.cleansed_rows[0]['id'], 'institution_id':INSTITUTION_B,
+        'url':target_url, 'status':'synced'}]
+    database.course_rows[0]['url'] = target_url + '/'
+    if source_alias:
+        database.staging_rows[0][source_alias] = target_url
+    harvester = _make_inventory_harvester(database, scheduled_cohort=True)
+    harvester.cohort_manifest_path = tmp_path/'redirect-cohort.json'
+    initialize_manifest(harvester.cohort_manifest_path, run_id='123456789', run_attempt=1,
+        source_sha=SOURCE_SHA, institutions=[{'institution_id':INSTITUTION_B,
+        'profile_sha256':'b'*64,'seed_sha256':'c'*64,'http_requests':0,'unique_urls':0,'result':'preflight_passed'}])
+    harvester._queue_discovered_candidate(source_url)
+    html='<html><head><title>Existing course</title></head><body>Changed public educational content</body></html>'
+    item={'url':source_url,'effective_url':target_url,'canonical_url':target_url,
+        'institution_id':INSTITUTION_B,'status':'pending','raw_name':'Existing course',
+        'raw_html':html,'content_hash':hashlib.sha256(html.encode()).hexdigest()}
+    return harvester, database, item
+
+
+@pytest.mark.parametrize('source_alias', [None, 'effective_url', 'canonical_url'])
+def test_scheduled_redirect_refreshes_canonical_preserving_discovered_origin(tmp_path, source_alias):
+    h, db, item = _redirect_existing_course_case(tmp_path, source_alias)
+    original=dict(db.staging_rows[0])
+    result=h._save_to_staging(item)
+    assert result['id']==STAGING_B and result['status']=='pending'
+    assert db.staging_rows[0]==original
+    assert len(db.writes)==1
+    assert db.writes[0][2]['url']==URL_B+'/'
+    assert '&status=eq.processed&content_hash=eq.' in db.writes[0][1]
+    manifest=FG2CohortManifest.load(h.cohort_manifest_path,allow_empty=True).payload
+    assert len(manifest['entries'])==1
+    assert manifest['entries'][0]['course_id']==COURSE_B
+    assert manifest['redirect_course_coverage'][0]['source_staging_id']==original['id']
+    assert manifest['redirect_course_coverage'][0]['content_sha256']==item['content_hash']
+
+
+@pytest.mark.parametrize('case',['foreign','third','missing_clean','missing_enriched','duplicate_clean','source_lineage','source_drift','target_drift'])
+def test_scheduled_redirect_rejects_unsafe_target_without_data_writes(tmp_path,case):
+    h,db,item=_redirect_existing_course_case(tmp_path)
+    if case=='foreign':db.staging_rows[1]['institution_id']=INSTITUTION_A
+    elif case=='third':db.staging_rows.append({**db.staging_rows[1],'id':'40000000-0000-0000-0000-000000000094','url':URL_B+'/third','status':'discovered'})
+    elif case=='missing_clean':db.cleansed_rows=[]
+    elif case=='missing_enriched':db.enriched_rows=[]
+    elif case=='duplicate_clean':db.cleansed_rows.append({**db.cleansed_rows[0],'id':'50000000-0000-0000-0000-000000000094'})
+    elif case=='source_lineage':db.cleansed_rows.append({**db.cleansed_rows[0],'staging_id':db.staging_rows[0]['id']})
+    elif case=='source_drift':db.staging_rows[0]['content_hash']='d'*64
+    elif case=='target_drift':
+        real_select=db.select_pipeline_raise
+        calls=[0]
+        def drift(table,**kwargs):
+            if table=='staging_raw':
+                calls[0]+=1
+                if calls[0]==4:db.staging_rows[1]['content_hash']='e'*64
+            return real_select(table,**kwargs)
+        db.select_pipeline_raise=drift
+    with pytest.raises(HarvesterRunError):h._save_to_staging(item)
+    assert db.writes==[]
+
+
+def test_scheduled_redirect_unchanged_target_is_verified_without_writes(tmp_path):
+    h,db,item=_redirect_existing_course_case(tmp_path)
+    db.staging_rows[1]['content_hash']=item['content_hash']
+    before=[dict(x) for x in db.staging_rows]
+    result=h._save_to_staging(item)
+    assert result['id']==STAGING_B and result['status']=='processed'
+    assert db.staging_rows==before and db.writes==[]
+    m=FG2CohortManifest.load(h.cohort_manifest_path,allow_empty=True).payload
+    assert m['entries']==[]
+    assert {x['staging_id'] for x in m['discovery_rows']}=={x['id'] for x in before}
+    assert m['redirect_course_coverage'][0]['content_sha256']==item['content_hash']
+
+
+def test_scheduled_redirect_already_covered_target_does_not_write_twice(tmp_path):
+    h,db,item=_redirect_existing_course_case(tmp_path)
+    h._save_discovered_url(URL_B)
+    h._save_to_staging({**item,'url':URL_B})
+    assert len(db.writes)==1
+    original=dict(db.staging_rows[0])
+    h._save_to_staging(item)
+    assert len(db.writes)==1 and db.staging_rows[0]==original
+    m=FG2CohortManifest.load(h.cohort_manifest_path,allow_empty=True).payload
+    assert len(m['entries'])==1 and len(m['redirect_course_coverage'])==1
+
+
+def test_scheduled_redirect_pending_without_current_run_evidence_is_not_noop(tmp_path):
+    h,db,item=_redirect_existing_course_case(tmp_path)
+    db.staging_rows[1].update(status='pending',content_hash=item['content_hash'])
+    with pytest.raises(HarvesterRunError,match='not covered by this run'):h._save_to_staging(item)
+    assert db.writes==[]
+
+
+def test_scheduled_redirect_coverage_rejects_content_or_source_drift(tmp_path):
+    import copy
+    h,db,item=_redirect_existing_course_case(tmp_path)
+    h._save_to_staging(item)
+    m=FG2CohortManifest.load(h.cohort_manifest_path,allow_empty=True).payload
+    changed=copy.deepcopy(m);changed['redirect_course_coverage'][0]['content_sha256']='f'*64
+    with pytest.raises(InvalidControlledRun,match='target evidence'):
+        FG2CohortManifest.from_payload(changed,allow_empty=True)
+    from tests.fg2_full_pipeline_pg17.fg2_291_lineage import validate_redirect_coverage
+    assert validate_redirect_coverage(m,db.staging_rows)==[]
+    db.staging_rows[0]['canonical_url']=URL_B
+    assert validate_redirect_coverage(m,db.staging_rows)==['redirect_source_or_target_binding_changed']
+
+
+@pytest.mark.parametrize('field',['canonical_url','effective_url'])
+def test_redirect_alias_race_between_final_read_and_cas_is_rejected(tmp_path,field):
+    h,db,item=_redirect_existing_course_case(tmp_path,'canonical_url')
+    real_patch=db.patch_exact_one_raise
+    def mutate_then_cas(table,filters,data,expected_id):
+        assert '&canonical_url=eq.' in filters and '&effective_url=eq.' in filters
+        db.staging_rows[1][field]=URL_B+'/foreign-identity'
+        return real_patch(table,filters,data,expected_id)
+    db.patch_exact_one_raise=mutate_then_cas
+    with pytest.raises(HarvesterRunError,match='ambiguous; persisted row'):
+        h._save_to_staging(item)
+    assert db.writes==[]
+    assert db.staging_rows[0]['status']=='discovered'
+
+
+@pytest.mark.parametrize('field',['clean_url','enriched_url','course_url','owner','ids'])
+def test_redirect_unchanged_coverage_postflight_rejects_downstream_drift(tmp_path,field):
+    from tests.fg2_full_pipeline_pg17.fg2_291_lineage import validate_redirect_coverage
+    h,db,item=_redirect_existing_course_case(tmp_path)
+    db.staging_rows[1]['content_hash']=item['content_hash']
+    h._save_to_staging(item)
+    m=FG2CohortManifest.load(h.cohort_manifest_path,allow_empty=True).payload
+    def check():return validate_redirect_coverage(m,db.staging_rows,cleansed_rows=db.cleansed_rows,enriched_rows=db.enriched_rows,courses=db.course_rows)
+    assert check()==[]
+    if field=='clean_url':db.cleansed_rows[0]['url']=URL_B+'/other'
+    elif field=='enriched_url':db.enriched_rows[0]['url']=URL_B+'/other'
+    elif field=='course_url':db.course_rows[0]['url']=URL_B+'/other'
+    elif field=='owner':db.course_rows[0]['institution_id']=INSTITUTION_A
+    else:db.cleansed_rows[0]['id']='50000000-0000-0000-0000-000000000099'
+    assert check()==['redirect_canonical_lineage_unproven']

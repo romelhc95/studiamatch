@@ -3970,3 +3970,433 @@ El test de estado/documentación en Docker terminó **8 passed**. El gate docume
 La revisión estática independiente del diff fue completada por un revisor `security-auditor` separado, contra esta base y sin ejecutar suites: **sin hallazgos materiales**. Revisó procedencia diferida `7/7`, evidencia individual, significados de hashes, relaciones/estados y gates Enrichment→Sync→CA1. Limitación: no volvió a leer/recalcular el ZIP original; su digest y estructura se conservan de la comprobación autenticada anterior del TL. El escáner formal Codex Security sigue **NO EJECUTADO**: la inspección del target devolvió `Transport closed` antes de crear scan ID, y no se atribuye PASS ni se repite el launcher. Esta limitación formal queda visible; no invalida la revisión independiente registrada.
 
 Resultado **GO local para solicitar revisión/publicación protegida**, no GO productivo: hash del lote futuro, snapshots, digest de perfil, coste real y autorización JIT siguen pendientes y deben recalcularse tras llegar el código a main. No hubo commit, push, PR, merge, SQL, dispatch, scraping institucional, proveedor pagado ni cambio de flags o datos Pro.
+
+## FG2 #291 — postflight y replay completo local — 2026-12-04
+
+El run natural #291 permanece **FAIL**; no se repitió. Se corrigió localmente
+el postflight para comparar por ID los siete bindings protegidos antes y
+después y permitir solo las transiciones `processed→pending` respaldadas por
+la entrada exacta del manifest/CAS. Los rechazos de cambio de ID, dueño, URL,
+hash, estado o alias, duplicados y lineage ausente tienen regresiones propias.
+Las capturas de respuesta ahora usan namespace por fase, fuente e invocación,
+para evitar colisiones entre procesos con contador reiniciado; los artefactos
+se crean privados y el ledger no incluye secretos ni cuerpos.
+
+El replay Docker con PostgreSQL 17/PostgREST aislados terminó dos pasadas de
+Harvesting→Cleansing→Enrichment→Sync→Admin, además del probe de fallback. La
+primera pasada procesó 19 entradas y la segunda 10; la primera creó un curso
+`pending_review`, y la segunda no duplicó cursos. Los overrides editoriales
+se conservaron y `public_created=0`. El fallback loopback ejercitó un fallo
+OpenAI sintético seguido de una respuesta Cloudflare sintética, una vez y sin
+persistencia. No hubo HTTP externo, proveedor real ni escrituras Pro. Los
+logs y capturas de solo lectura están en
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T042240Z-aa08bce2`
+(63 archivos, todos modo 0600). Los IDs internos del replay son
+`291123001`/`291123002`; los manifests tienen SHA-256
+`f01b818b0339d45c972d7706f94e58ca4623fb0e2bd465ff773e7b90d3ffd290` y
+`57a97309f8a28e148c2e019782cadb97cd7d25ff2d6d7f0bda98e12779c1ded4`; los
+snapshots de ambas pasadas tienen SHA-256
+`9347fdc918b7360b98e088c91a334fef1284e73e1315f645c6ac9e3df3e6e357` y
+`2fc32d7e77d7e30226c4f07875b9e9b2150666cf5aa657cc5d7e7e51c4b538fe`.
+
+El snapshot local ligado a main `c0bf60cb66cae83718c4e8463dae12e90d82cf56`
+seleccionó cuatro fuentes. Cibertec y UTEC completaron sus entradas sintéticas;
+New Horizons quedó bloqueada por cinco filas históricas `processing` y Lima
+quedó parcial por una identidad ambigua. Por eso `complete_cohort=false` y
+`real_source_coverage=NOT_PROVEN`: el replay no se presenta como cierre
+funcional ni como prueba de sitios/proveedores reales.
+
+Validación Docker del conjunto FG2 afectado: **694 passed, 8 subtests passed**,
+una advertencia de deprecación PyPDF2; la revalidación focal posterior a la
+edición documental pasó **78/78**. El protected-path guard admitió el set FG2
+exacto y rechazó vecinos; el selector documental R21 pasó en 853/853 fuentes
+asignadas y 129/129 documentos activos alcanzables. El checker documental
+integral sigue **FAIL348**: comparación limpia base/WIP, listas completas
+idénticas, cero nuevos/resueltos; SHA-256 normalizado
+`dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`. El
+scanner Codex Security formal sigue **NO EJECUTADO**.
+
+El paquete queda local y sin commit/push/PR. Falta revisión TL del candidato y
+una nueva autorización de tráfico exacta, porque la invocación real anterior
+469f ya se consumió y no se transfiere al WIP nuevo. No hay autorización de
+merge, Pro/SQL/DML, dispatch, gasto, flags o scheduler; la primera ejecución
+natural corregida sigue pendiente.
+
+Para la solicitud nueva de egreso se redujeron los límites a los mínimos
+respaldados por la evidencia existente: 25 GET/10 por host en la primera
+pasada, 16 GET/10 por host en la segunda, hasta 19 llamadas por proveedor en
+la primera Enrichment y 10 por proveedor en la segunda, más un único probe
+Cloudflare aislado. La política y el ledger verifier rechazan topes mayores;
+la estimación variable es USD 0,225128 con supuestos conservadores de tokens,
+sin techo monetario duro. El freeze de identidad y los siete digests se guarda
+fuera del repositorio para no alterar la huella que calcula; su loader valida
+presencia/permisos y no imprime valores de bindings.
+
+Al ajustar esas cotas, la suite focal de política de egreso, readiness,
+resumen de manifest y presupuesto de segunda pasada terminó **75 passed** en
+Docker (una advertencia de deprecación PyPDF2). Incluye rechazo por código
+estable al exceder el total/per-host HTTP y las llamadas por proveedor; no
+hubo tráfico externo. La ejecución anterior de 694 tests y el replay de dos
+pasadas siguen siendo evidencia del código runtime sin cambios; el efecto
+nuevo se valida focalmente. La comparación documental integral se volvió a
+ejecutar en snapshots limpios tras actualizar las notas y la matriz: base y
+candidato conservan **FAIL348**, con listas completas idénticas y cero
+diagnósticos nuevos o resueltos. Los logs y su hash normalizado están
+registrados en la ficha canónica del pipeline.
+
+ShellCheck 0.11.0 verificó `run_current_snapshot_selector.sh` con los tres
+includes seguidos, incluido `real_service_rehearsal.inc.sh`; terminó exit 0
+sin suprimir SC2034. Esto acredita el uso de `egress_net_id` por el cleanup
+del wrapper, no una ejecución de la vía con tráfico real.
+
+El preflight local de variables del schedule terminó exit 0 en PG17/PostgREST
+aislados. Extrajo el workflow versionado y produjo una primera matriz de
+1.149 filas; esa versión quedó sustituida al integrar la regresión agregada y
+la trazabilidad final. La matriz vigente contiene 1.157 filas, 76 entradas de
+entorno y cero variables sin resolver; separa los valores
+efectivos locales de las diferencias frente a Actions y marca los bindings
+secretos por presencia sin guardar sus valores. La simulación usó
+`rotation_prefix`, `main`, IDs locales distintos `291000100`/`291000200`, flags
+de schedule y workers reales con la base local; no fingió un evento de
+GitHub. Los guards rechazaron variables ausentes/incorrectas, pausa, ref/evento
+incorrectos, recuperación manual, `reviewed_exact`, destino Pro, drift de
+árbol/hosts/digests y consentimiento faltante antes de red. La matriz está en
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/local-schedule-variable-rehearsal-20261204T044500886929621/schedule-variable-matrix.json`
+(modo 0600). El runner terminó `PARTIAL_NOT_GO`: el selector leyó el snapshot,
+pero el transporte de harvesting simulado se denegó antes de abrir socket y
+ambos manifiestos quedaron vacíos. Cleansing, Enrichment, Sync y CA1 validaron
+sus gates y recibieron esos manifiestos vacíos, por lo que sus resultados son
+NOOP y no procesamiento funcional. No hubo HTTP, llamadas de proveedor,
+escrituras Pro ni cambios de estado local; este preflight no reemplaza el E2E
+sintético con entradas descrito arriba ni el siguiente ensayo real autorizado.
+
+## Revisión incremental del presupuesto agregado y replay — 2026-12-04
+
+La política local de egreso reserva cada GET, POST de proveedor y escritura de fixture en un estado compartido por proceso y fase. Los workers reciben el mismo archivo privado montado desde el runner; `flock` serializa la reserva, que queda persistida y sincronizada antes de entregar el permiso al emisor. La identidad liga el digest de efectos y la fase. Un reinicio no reinicia ni devuelve cupos, y un estado corrupto, cambiado o con límites distintos falla cerrado. La prueba `test_shared_budget_is_consumed_by_two_processes_and_overflow_never_reaches_sender` inicia dos procesos concurrentes contra un presupuesto GET de dos: ambos reservan y alcanzan un emisor falso sin red. Un tercer proceso nuevo rechaza con `web_request_budget_exhausted`; el registro del emisor conserva exactamente dos líneas. El mismo mecanismo se usa para HTTP por host, OpenAI, Cloudflare y escrituras locales; los verificadores de postflight comparan los contadores persistidos con el tope de cada fase.
+
+La reproducción PG17/PostgREST más reciente está en `/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T071054Z-1ca08c67`. El ensayo previo de variables scheduled dejó timestamps `last_harvest_at` en la base PG17 descartable antes del replay; por eso la segunda ejecución vio una exclusión de frescura distinta. El runner ahora restaura la fixture completa desde el snapshot combinado inmutable antes del E2E, vuelve a comprobar siete bindings protegidos y deja intacto Pro.
+
+El selector sigue mostrando bloqueos reales del snapshot, sin limpiar ni forzar estados: primera pasada, cuatro fuentes y 19 entradas; New Horizons queda bloqueada por cinco filas protegidas `processing` y cero HTTP, mientras Lima es parcial por dos identidades URL ambiguas. Segunda pasada, el selector natural vuelve a evaluarse y selecciona tres fuentes/10 entradas; Lima y Certus quedan fuera por frescura (>50 filas recientes). Las otras exclusiones se enumeran una a una en `first-current-state-capture.log` y `second-current-state-capture.log`; no se infieren como éxitos. La salida Admin conserva revisión editorial manual, crea un curso `pending_review` en la primera pasada, cero cursos públicos y no duplica en la segunda; los siete bindings protegidos permanecen iguales.
+
+La matriz workflow exacta guardada en `evidence-preflight/schedule-variable-matrix.json` contiene 1.157 filas y 76 variables de entorno, con cero variables sin resolver; sus valores de schedule son simulados localmente y no prueban Settings remotos. La regresión `test_shared_openai_budget_serializes_processes_before_provider_sender` inicia dos procesos concurrentes con un límite compartido de una llamada: uno alcanza el emisor falso y el otro recibe `openai_call_budget_exhausted` antes de enviar; no abre sockets. El caso web separado permite exactamente dos GET entre dos procesos y rechaza el tercero antes del emisor. El test OpenAI focal terminó 1 PASS y el conjunto afectado 717 PASS, una advertencia PyPDF2.
+
+El replay de dos pasadas usa respuestas loopback sintéticas, cero HTTP externo, cero llamadas reales a proveedor y cero escrituras Pro; `complete_cohort=false` y `real_source_coverage=NOT_PROVEN`. El preflight del entrypoint scheduled queda `PARTIAL_NOT_GO`: ambos manifiestos vacíos y estaciones posteriores NOOP. La suite afectada del WIP terminó 717 PASS y una advertencia deprecada de PyPDF2. Esta evidencia es local/sintética, no constituye GO funcional ni aceptación del run #291.
+## FG2 — estado local del cierre #292 (2026-12-04)
+
+La corrección local de #292 preserva la grafía original de URL al construir el
+CAS de `staging_raw`; se distinguió del incidente #291 de cola/identidad. La
+regresión reproduce el rechazo con el selector anterior y la promoción exacta
+con el candidato. En la copia local, la ambigüedad de dos aliases de Lima solo
+se resuelve cuando una única fila tiene lineage completa; un tercer alias o
+cualquier drift bloquea sin escritura. Las cinco filas New Horizons
+`processing` siguen protegidas en Pro. El SQL status-only preparado fue
+ensayado exclusivamente en PG17 desechable, con marcador local redactado para
+representar los payloads que el snapshot saneado omite; idempotencia y
+preservación de columnas pasaron. Falta autorización DML para cualquier cambio
+Pro.
+
+El replay PG17 sintético posterior a esa transición local completó dos
+rotaciones, todas sus fuentes/estaciones y Admin; el resumen por subprocess
+confirmó `complete_cohort=true` en ambas pasadas, cotejando IDs y progreso.
+Se generaron cursos pendientes de revisión editorial, sin publicación automática.
+La corrida no usó tráfico ni proveedores reales, no escribió en Pro y no sustituye
+el ensayo real autorizado anteriormente consumido. El request nuevo debe ligar candidato/snapshot,
+selector, hosts, límites y siete digests recalculados luego de resolver la
+operación DML pendiente. La afirmación anterior de que FG2–FG3 requiere una
+lease DB fail-fast/fencing queda rectificada por la evaluación de concurrencia
+documentada en la ficha de pipeline: el grupo compartido de Actions ya excluye
+los workflows participantes; el gate de environment limita la espera a 30 días,
+aunque puede bloquear operativamente al otro flujo. No se separan grupos ni se
+añade una lease en este WIP. No declarar GO funcional ni GO integral. FAIL348 permanece FAIL;
+Codex Security formal NO EJECUTADO.
+
+## FG2 — actualización de replay y cobertura honesta — 2026-12-04
+
+El replay más reciente, renovado tras corregir la clasificación del postflight,
+está en `/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T183234Z-d41590f9`.
+En PG17 desechable, primera pasada: 4 fuentes, 25 entradas y 6 cursos
+`pending_review`; segunda selección natural: 3 fuentes, 15 entradas y cero
+duplicados nuevos. Cleansing, Enrichment, Sync y Admin pasaron; cero cursos
+públicos, el estado editorial manual quedó preservado y los bindings protegidos
+no se alteraron. Todo el tráfico web y ambos proveedores fueron loopback
+sintéticos; fallback: una respuesta Cloudflare sintética, cero OpenAI, cero
+HTTP externo, cero llamadas reales a proveedor y cero escrituras Pro.
+
+Admin ahora registra `selected_source_manifest_coverage=PASS` separado de
+`real_source_coverage=NOT_PROVEN` para `synthetic_loopback`. La suite Docker de
+los 12 archivos afectados terminó **533 PASS**, con una advertencia deprecada
+de PyPDF2; el subconjunto de verificadores Admin/política de egreso terminó
+**117 PASS**. Las ocho regresiones focales de #292, estados `processing` y
+alias también están incluidas en el total y terminaron **8 PASS** al aislarse.
+La salida sintética no se llama cobertura real. El preflight distinto del
+entrypoint scheduled continúa **PARTIAL_NOT_GO**: falló antes del socket,
+manifiestos vacíos y etapas posteriores NOOP; no se convierte en éxito porque
+el replay PG17 usa fixtures.
+
+El fallo real #292 fue reconstruido como rechazo de staging durante el CAS: el
+selector previo sustituía la URL persistida con barra final por su alias
+normalizado y el filtro exacto no encontraba la fila. La regresión demuestra
+el rechazo de la implementación anterior y la promoción única con el
+candidato, preservando URL, canonical/effective y owner. Es distinto del
+bloqueo #291 por filas protegidas/identidad.
+
+La reparación status-only de cinco filas New Horizons se ensayó solo en PG17,
+con SQL SHA-256
+`789f175fa330c193f7af137e86cf837da474e62aa75effb8bf2d706923ddc5c6`:
+5/5 `processing→discovered`, los demás campos iguales, cero descendientes, alias
+ignorado protegido y retry de 0 cambios. En Pro siguen protegidas; no se
+infiere stale ownership solo por `created_at`. El owner de Lima tiene una
+única lineage completa y el candidato conserva el alias adicional sin
+escribirlo; tres aliases, drift, owner incorrecto o lineage parcial/duplicada
+se rechazan sin truncar consultas ni escribir.
+
+La reserva agregada de egress ya está implementada en el WIP: `flock` protege
+el contador compartido persistido, identidad por digest/fase, y la reserva se
+fsync antes del sender. Dos procesos consumen el presupuesto GET=2; un tercero
+rechaza antes del sender. Con OpenAI=1, dos procesos producen un solo envío y
+un rechazo previo al sender. Reinicio no devuelve cuota; corrupción/deriva
+falla cerrado. No hubo red en estas regresiones.
+
+FG2 y FG3 aún comparten el concurrency group GitHub
+`studiamatch-fg2-${{ github.ref }}` con `cancel-in-progress=false`. La solución
+propuesta y no instalada está en
+[`pipeline.md`](componentes/pipeline.md#fg2fg3-concurrencia-y-aprobacion):
+grupos GitHub separados, más lease atómica común después del gate Production,
+fail-fast, fencing validado dentro de toda escritura, expiración/renovación y
+release; requiere DDL/JIT y validar los writers/RPC/PATCH completos. La
+disposición documental sigue **FAIL348** y el scanner Codex Security formal
+sigue **NO EJECUTADO**. No hay GO integral: falta autorización para la
+corrección DML exacta, relectura del snapshot y un nuevo ensayo real de dos
+pasadas/fallback; la autorización/llamada real anterior está consumida y no se
+transfiere.
+
+La comparación integral final, después de corregir el enlace anterior, se
+ejecutó sobre la base `c0bf60cb66cae83718c4e8463dae12e90d82cf56` y el árbol
+WIP: ambos lados terminaron FAIL con 348 diagnósticos; la salida completa de
+diagnósticos fue idéntica, SHA-256
+`738e442d6b13b3f604376a3f274747b8208f389fa3c2712e535d5fa015527a92`, cero
+nuevos y cero resueltos. La instrumentación fue temporal y solo amplió la
+salida truncada del checker y seleccionó la raíz de lectura; no modificó sus
+reglas. La cobertura resumida sí refleja las 39 fuentes nuevas: `816→855`
+asignadas, `369→408` candidate-only y `447→447` proyectadas.
+
+## FG2 — cierre local del siguiente corte, 2026-12-04
+
+Se corrigió el vínculo del selector para que use el snapshot original y no
+confunda su digest con la copia local de ensayo. La copia derivada declara la
+huella del snapshot fuente y solo se acepta con la marca exacta de reparación
+PG17: SQL `789f175fa330c193f7af137e86cf837da474e62aa75effb8bf2d706923ddc5c6`,
+scope `disposable_pg17_only`, columna `status` y los cinco IDs revisados. Un
+hash fuente, main, SQL, conjunto de IDs o marca diferente falla cerrado.
+
+El preflight actual de lectura pasó en PG17/PostgREST Docker. Base
+`c0bf60cb66cae83718c4e8463dae12e90d82cf56`; snapshot
+`3ac7b3f2cff1c58d5093d924eb10b7da4dd208efa326cc4cebbeee6895d5a159`; schema
+Pro `0801cf90e6b677c2485ffb8732755486e7cb12492c8123765f8c5be37de9d09a`;
+workflow `15d1d23e81d186afde48b74e852d9422d4aa4c358943cd43baedfacd0fec8fdd`.
+El selector seleccionó naturalmente Cibertec (5), New Horizons (5), Lima (10)
+y UTEC (5), con 24 exclusiones explícitas; Certus quedó fuera por frescura y
+PUCP por `exclusion_patterns` con forma inválida. El readiness dio
+`safe_to_attempt=true`, `complete_cohort=true`, 4/4 sources, 25 semillas,
+cero bloqueos/parciales y cero HTTP/proveedores/Pro.
+
+Las cinco filas `processing` de New Horizons se mantuvieron intactas en el
+snapshot Pro. En PG17 aislado se representó la presencia del payload saneado
+con un marcador local, se aplicó la transición status-only 5/5 a `discovered`,
+se comprobó que las demás columnas y descendientes no cambiaran y el retry
+reportó cero cambios. En Pro continúa pendiente la operación exacta del SQL
+anterior; `created_at` no demuestra abandono y el snapshot saneado no contiene
+el payload. La ejecución DML requiere la pausa, backup aceptado, relectura
+inmediata de IDs/hashes/URL/payload/descendientes, sin writers activos y
+autorización DML independiente.
+
+La identidad URL de Lima se resolvió solo para acción con dos aliases del mismo
+owner y lineage única/completa. El candidato eligió una fila y preservó la
+segunda sin PATCH; tercer alias, owner ajeno, drift o lineage ausente/parcial/
+duplicada siguen bloqueados sin consulta truncada ni escritura.
+
+El fallo #292 no se equiparó al #291. La evidencia sanitizada del run real
+`47276481993` mostró el rechazo en `harvester/staging_write`; la reconstrucción
+correlacionada señala el CAS exacto que buscaba la URL normalizada en lugar de
+la grafía persistida con slash final. El log no expone una excepción completa,
+por lo que esa causa se atribuye a reproducción, no a una traza visible. La
+regresión fuerza el comportamiento anterior y obtiene el rechazo sin writes;
+el candidato usa URL persistida para el CAS, escribe una vez y mantiene URL,
+canonical/effective y owner.
+
+La regresión Docker afectada terminó **541 passed**, una advertencia de
+deprecación PyPDF2. El replay PG17/PostgREST del corte
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T200624Z-c16828ed`
+completó dos pasadas con selección natural: primera 4 sources/25 entries;
+segunda 3 sources/15 entries. Harvesting, Cleansing, Enrichment, Sync y Admin
+pasaron en ambas; la primera dejó 6 cursos nuevos `pending_review`, la segunda
+0 nuevos, 0 públicos, overrides editoriales y filas protegidas conservados.
+Fallback sintético: una llamada Cloudflare loopback, cero OpenAI en fallback.
+Fue todo sintético/local: cero HTTP externo, cero proveedores reales y cero
+Pro writes. La ruta de Admin valida NOOP solo cuando los sources están
+justificados como `no_op` con progreso de requests/URLs; `blocked`, `deferred`,
+`partial` o estado desconocido siguen fallando. El replay de este corte procesó
+entradas en ambas pasadas; el branch NOOP se cubre en pruebas focales, no se
+atribuye a esa integración.
+
+La reserva agregada concurrente quedó cubierta por procesos separados: dos
+consumen un presupuesto único y el excedente se rechaza antes del sender; el
+mismo principio está probado para OpenAI. No hubo red. La evaluación mínima de
+FG2–FG3 conserva el grupo compartido y la revisión humana. El límite de 30 días
+de GitHub evita una espera técnicamente ilimitada, pero permite un bloqueo
+operativo largo. Separar grupos quitaría la exclusión entre los dos workflows;
+`queue: max` conserva hasta 100 pendientes y no reduce la demora. No se modifica
+la configuración, no se instala watchdog y no se presenta lease/fencing como
+corrección. Si el SLA exige menos de 30 días, la decisión pendiente es definir
+una alerta/operación de caducidad para gates `Waiting`; no hace falta DDL para
+mantener la exclusión actual de los workflows Actions.
+
+Este corte completa el preflight local y el E2E sintético, pero **no el ensayo
+real**: la única autorización de egress previa ya se consumió para otro
+candidato. Debe emitirse una autorización nueva después de congelar candidato,
+snapshot, selector, trial-state y los siete effect digests. Hasta completar las
+dos pasadas con web/proveedores reales y postflight hasta Admin, no hay GO
+integral/funcional ni publicación. FAIL348 permanece FAIL; Codex Security
+formal sigue NO EJECUTADO. La huella final del paquete se fija fuera de esta
+nota después de cerrarla para evitar hashes autorreferentes.
+
+## FG2 — retoma de alias y presupuesto del ensayo 25/15 — 2026-12-04
+
+El inventario programado de `staging_raw` consulta globalmente `url`,
+`effective_url` y `canonical_url`, y deduplica las filas por ID antes de
+clasificar identidad y propietario. Una tercera fila, drift de identidad o
+propietario ajeno bloquea antes de cualquier write. La regresión incluye el
+caso en que la tercera fila está `discovered`: no se fuerza al manifest a
+aceptar ese estado como blocker protegido; se registran solo las filas
+protegidas admisibles y se rechaza la identidad ambigua. Pruebas focales:
+**328 PASS**, una advertencia de deprecación de PyPDF2.
+
+El E2E se renovó en PG17/PostgREST desechable, con red Docker interna,
+respuestas loopback y sin HTTP público/proveedores reales/Pro. Evidencia:
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T210932Z-7cdad388`.
+La primera rotación completó Cibertec (5), New Horizons (5), Lima (10) y UTEC
+(5): 25 entradas; la segunda, Cibertec (5), New Horizons (5) y UTEC (5): 15.
+Las dos recorrieron Harvesting → Cleansing → Enrichment → Sync → Admin. Admin
+confirmó seis cursos nuevos `pending_review` en la primera pasada, cero cursos
+nuevos en la segunda, cero públicos y preservación editorial. El probe aislado
+usó un fallo loopback y una respuesta Cloudflare loopback, con cero escrituras.
+Ambas pasadas son sintéticas; `real_source_coverage=NOT_PROVEN`, y el run #291
+sigue FAIL.
+
+La política, el runner, el freeze y el ledger verifier comparten topes de la
+secuencia 25/15: hasta 20 inicios HTTP por institución por pasada (reintentos y
+redirects incluidos), HTTP 80 total/20 por host y proveedores 25 OpenAI + 25
+fallback Cloudflare en la primera; 60 total/20 por host y 15 + 15 en la
+segunda; más un probe Cloudflare aislado. El runner lee estos límites del
+freeze, también para la segunda Enrichment (15/15), no de literales locales.
+Las ocho insuficiencias (total/per-host HTTP y cada proveedor en ambas
+pasadas) se rechazan antes del primer sender simulado de su fase. El segundo
+preflight ocurre antes del primer request de la segunda pasada. Este resultado
+no afirma que una insuficiencia dinámica posterior pueda conocerse antes de
+ejecutar la primera pasada.
+
+Estimación máxima: 40 OpenAI + 41 Cloudflare (40 fallbacks y probe), input
+24.000 bytes/salida 2.048 tokens, aprox. USD 0,260551 a tarifas Standard. Es
+gasto variable y el runtime no impone un techo monetario duro. Requiere una
+nueva autorización de egress ligada al freeze final; la autorización 469f está
+consumida. Las claves solo se validan/cargan desde archivos privados y no se
+imprimen.
+
+La copia original del snapshot Pro permanece en
+`/tmp/fg2-291-pro-inputs-20261203/current-combined-snapshot.json`, SHA-256
+`3ac7b3f2cff1c58d5093d924eb10b7da4dd208efa326cc4cebbeee6895d5a159`. La
+transición status-only `processing→discovered` se aplicó únicamente a la base
+PG17 desechable con el artefacto local de hash
+`789f175fa330c193f7af137e86cf837da474e62aa75effb8bf2d706923ddc5c6`; las
+columnas restantes y descendientes quedaron iguales y el reintento cambió cero
+filas. La operación Pro pendiente sigue siendo exactamente el archivo
+`/tmp/fg2-291-processing-repair-proposal-20261204.md`, mismo SHA. No fue ejecutada; requiere revalidar IDs, estado, alias, payload, hashes, descendientes, pausa, respaldo y ausencia de writers y obtener autorización DML separada.
+
+FG2 y FG3 conservan el grupo de concurrencia compartido de Actions con
+`cancel-in-progress=false`; los workflows participantes no escriben a la vez,
+pero el grupo puede retener al otro flujo mientras espera aprobación. El gate
+de environment vence/falla a los 30 días; con la cola default un pending nuevo
+puede reemplazar al anterior. `queue: max` conservaría hasta 100 pendientes,
+pero no reduce la demora. No se cambió el workflow, no se instaló watchdog ni
+lease, y no se extiende el claim a writers fuera de Actions. Referencia:
+[documentación oficial de concurrencia](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+y [gates de environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments).
+
+La comparación integral, con el mismo límite ampliado solo en copias temporales
+del checker, terminó FAIL en base y WIP con 348 diagnósticos idénticos: SHA-256
+de ambas listas completas `738e442d6b13b3f604376a3f274747b8208f389fa3c2712e535d5fa015527a92`, cero nuevos y cero resueltos. `DOC_SELF_TEST_PASS` en ambos; el checker versionado no se modificó. El enlace al SQL, la asignación de la fuente del verificador y la proyección documental quedaron corregidos. La matriz schedule-variable debe regenerarse y la comparación documental debe repetirse después de cualquier cambio final del WIP. El gate permanece FAIL348, no PASS integral. Codex Security formal sigue NO EJECUTADO.
+
+## FG2 — cierre de hallazgos del dictamen B4FDD362 — 2026-12-04
+
+La revisión independiente encontró que el freeze de 17:11 Lima y la matriz
+previa estaban ligados a una versión anterior del selector/candidato. No se
+usaron esos digests para pedir autorización. Después de la revisión se añadió
+una regresión específica donde la tercera identidad aparece en `discovered`;
+el inventario la rechaza igual que las otras identidades, sin promoción ni
+escritura de datos. El registro de bloqueo en el manifest local es evidencia de
+rechazo, no un write en Pro/Postgres. Con un propietario ajeno también se
+rechaza antes de cualquier write de datos.
+
+Las ocho negativas de presupuesto —GET total, límite por host, OpenAI y
+Cloudflare en ambas pasadas— fallan antes de crear el marcador del primer
+emisor. El freeze, la política y el runner fijan 25/15 entradas: 80/20 GET y
+25 OpenAI + 25 Cloudflare potencial en la primera; 60/20 GET y 15 + 15 en la
+segunda; 20 inicios HTTP por fuente/pasada, redirects y retries incluidos; un
+probe Cloudflare aparte. El preflight de la segunda pasada vuelve a validar
+antes de su primer request. Los topes son límites, no garantía de completar la
+cohorte ni límite monetario.
+
+El cálculo de máximo variable asume 40 llamadas OpenAI y hasta 41 Cloudflare
+(40 fallback más el probe), cada una con 24.000 bytes de entrada y 2.048 tokens
+de salida. La aproximación conservadora de un token por byte y los precios
+Standard de 2026-12-04 arrojan USD 0,2605504 (redondeado USD 0,260551):
+[OpenAI GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
+USD 0,10/M input, USD 0,50/M output; [Cloudflare Gemma 4](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/)
+USD 0,10/M input, USD 0,30/M output. El coste real puede ser menor y el runtime
+no fuerza un techo total de gasto.
+
+El snapshot Pro original se conserva con SHA-256
+`3ac7b3f2cff1c58d5093d924eb10b7da4dd208efa326cc4cebbeee6895d5a159`. La copia
+de prueba con transición status-only de cinco filas `processing→discovered`
+solo existe en PG17 desechable; comparación de columnas/descendientes e
+idempotencia pasaron. La operación DML de Pro sigue en el archivo externo
+`/tmp/fg2-291-processing-repair-proposal-20261204.md` y no se ejecutó.
+
+FG2 y FG3 mantienen el grupo de concurrencia Actions compartido y la revisión
+humana. El grupo previene ejecución simultánea entre esos workflows; el gate
+puede retenerlo hasta 30 días y después GitHub falla el deployment. La opción
+mínima es conservar ese control y atender el gate: no separar grupos, no
+instalar lease/watchdog y no afirmar coordinación con writers externos. Si se
+requiere SLA menor, queda pendiente decidir una alerta/caducidad operativa;
+`queue: max` evitaría reemplazar un pending pero permitiría hasta 100 en cola y
+no acortaría la espera. Las reglas aplican al flujo Actions, no alteran controles
+remotos en este WIP.
+
+La matriz de variables describe ejecución local simulada de los jobs: sus
+lecturas no equivalen a Settings remotos. En el preflight simulado, los guards
+por estación y handoffs de manifests pasaron, pero harvesting fue bloqueado
+antes del socket; ambas pasadas quedaron con manifests vacíos y Cleansing,
+Enrichment, Sync y CA1 fueron NOOP sin llamadas ni writes. Resultado
+`PARTIAL_NOT_GO`, no GO funcional. El E2E separado PG17/PostgREST de 25/15
+entradas es sintético/loopback y conserva Admin editorial; `real_source_coverage`
+continúa `NOT_PROVEN`.
+
+La última comparación documental completa disponible al corte del WIP usó
+snapshots base/candidato limpios: ambos terminaron FAIL con 348 diagnósticos;
+listas idénticas, cero nuevos/resueltos, SHA-256 común
+`e739d874045f360b218d5590fcd0b60cb46c6c248c337cddcce308ff9e1edaa0`.
+Self-test PASS en ambos; el checker versionado no se modificó. Evidencia:
+`/tmp/fg2-doc-final-compare-20261204-r7/`. Esta comparación se repetirá tras
+corregir esta referencia y regenerar la matriz/freeze final.
+
+El alias focal terminó **17 PASS**, una advertencia PyPDF2, incluidos tercera
+identidad `discovered` en cada una de las tres columnas, deduplicación del mismo
+ID, owner ajeno y `requested==resolved`, sin writes en base. El conjunto de
+política/readiness de **111 PASS** se reutiliza porque runtime y política no
+cambiaron tras esa ejecución. La matriz variable se regenera con el candidato
+vigente excluyendo únicamente su propio JSON para evitar autorreferencia; el
+freeze de efectos incluye la matriz ya generada y fija el árbol completo. La
+comparación integral de documentación se ejecuta después de esos artefactos y
+no se editan archivos tras su revisión. FAIL348 sigue FAIL, scanner Codex
+Security formal NO EJECUTADO; no hay GO integral ni autorización de
+tráfico/proveedores reales.

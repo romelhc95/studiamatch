@@ -363,6 +363,7 @@ jobs:
     env:
       PYTHONIOENCODING: utf-8
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      FG2_OPENAI_MAX_CALLS: '50'
       FG2_REQUIRE_REAL_PROVIDER: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
       FG2_COHORT_SCOPED: ${{ (github.event_name == 'schedule' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bounded_first_run || inputs.resume_enrichment_from_272)) }}
       FG2_COHORT_MANIFEST_B64: ${{ needs.phase_1_harvesting.outputs.cohort_manifest_b64 }}
@@ -399,15 +400,15 @@ jobs:
               raise SystemExit("controlled cohort digest mismatch")
           pathlib.Path(sys.argv[1]).write_bytes(raw)
           PY
-      - name: Multicloud AI Enrichment
+      - name: Verify current OpenAI capacity before provider traffic
+        run: python -c 'from scripts.shared.openai_capacity import capacity_contract; capacity_contract()'
+      - name: OpenAI Enrichment
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           NEXT_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_SUPABASE_PUBLISHABLE_KEY }}
           NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
           NEXT_SUPABASE_SECRET_KEY: ${{ secrets.NEXT_SUPABASE_SECRET_KEY }}
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           if [[ "$FG2_COHORT_SCOPED" == "true" ]]; then
