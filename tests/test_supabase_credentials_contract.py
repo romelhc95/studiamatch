@@ -116,6 +116,13 @@ APPROVED_BEARERS = {
             },
         },
     },
+    "tests/fg2_local_auth_adapter/fg2_real_external_policy.py": {
+        "identities": {"self.cloudflare_api_token"},
+        "provider": "cloudflare-workers-ai",
+        "provider_marker": "api.cloudflare.com",
+        "provider_env": "CF_API_TOKEN",
+        "derivation_marker": "cloudflare_api_token=(os.environ.get(\"CF_API_TOKEN\") or None) if max_cloudflare_calls else None",
+    },
     "scripts/maintenance/diag_schema_diff.py": {
         "identities": {"MGMT_TOKEN"},
         "provider": "supabase-management-api",
@@ -173,8 +180,12 @@ APPROVED_BEARER_TEST_LITERALS = {
     # its single construction and local proxy path are pinned below.
     "tests/h3req1_pipeline_postgrest_pg17_integration.py": {"token"},
     "tests/fg2_full_pipeline_pg17/sitecustomize.py": {"SERVICE_JWT"},
+    "tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py": {"SERVICE_JWT", "ADMIN_JWT"},
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": {"token", "SERVICE_JWT"},
+    "tests/fg2_local_auth_adapter/sitecustomize.py": {"service_jwt"},
     "tests/fg1_discovery_pg17/sitecustomize.py": {"fixture_token"},
+    "tests/test_fg2_bounded_orchestration.py": {"sb_secret_outer", "sb_secret_inner"},
+    "tests/test_fg2_real_external_policy.py": {"token", "wrong"},
 }
 
 APPROVED_TEST_BEARER_TRANSPORTS = {
@@ -201,6 +212,20 @@ APPROVED_TEST_BEARER_TRANSPORTS = {
             'parsed.netloc == "postgrest:3000"',
         ),
     },
+    "tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py": {
+        "identities": {"SERVICE_JWT", "ADMIN_JWT"},
+        "expected_occurrences": 2,
+        "required_markers": (
+            'JWT_SECRET = os.environ["FG2_FIXTURE_JWT_SECRET"].encode("utf-8")',
+            'SERVICE_JWT = _jwt("service_role")',
+            'ADMIN_JWT = _jwt("authenticated", ADMIN_SUBJECT)',
+            '"Authorization": f"Bearer {SERVICE_JWT}"',
+            '"Authorization": f"Bearer {ADMIN_JWT}"',
+            'if not is_local_postgrest_target(SUPABASE_URL):',
+            'parsed.hostname == "postgrest"',
+            'port == 3000',
+        ),
+    },
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": {
         "identities": {"token", "SERVICE_JWT"},
         "expected_occurrences": 5,
@@ -224,6 +249,44 @@ APPROVED_TEST_BEARER_TRANSPORTS = {
             '"Authorization": f"Bearer {fixture_token}"',
             '"apikey": os.environ["NEXT_SUPABASE_SECRET_KEY"]',
             'parsed.netloc == "postgrest:3000"',
+        ),
+    },
+    "tests/fg2_local_auth_adapter/sitecustomize.py": {
+        "identity": "service_jwt",
+        "expected_occurrences": 1,
+        "required_markers": (
+            'service_jwt = _jwt("service_role")',
+            '"Authorization": f"Bearer {service_jwt}"',
+            '_db_client.DatabaseClient._get_headers = _headers',
+            '_db_parts.hostname != "postgrest"',
+            '_db_parts.port != 3000',
+            '"apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"]',
+        ),
+    },
+    "tests/test_fg2_bounded_orchestration.py": {
+        "identities": {"sb_secret_outer", "sb_secret_inner"},
+        "expected_occurrences": 2,
+        "required_markers": (
+            'HarvesterRunError(',
+            'Authorization: Bearer sb_secret_outer',
+            'Authorization: Bearer sb_secret_inner',
+            '"Authorization"',
+            '"sanitized-failure.trace"',
+        ),
+    },
+    "tests/test_fg2_real_external_policy.py": {
+        "identities": {"token", "wrong"},
+        "expected_occurrences": 3,
+        "required_markers": (
+            'from fg2_real_external_policy import (',
+            '    CF_HOST,',
+            'CF_URL = f"https://{CF_HOST}/client/v4/accounts/{CF_ACCOUNT_ID}/ai/run/{CF_MODEL}"',
+            '"headers": {"Authorization": f"Bearer {token}"}',
+            "token = os.environ['CF_API_TOKEN']",
+            "'headers': {{'Authorization': 'Bearer ' + token}}",
+            '"Authorization": "Bearer wrong"',
+            '"cloudflare_auth_binding_mismatch"',
+            "assert ticket.provider == 'Cloudflare'",
         ),
     },
 }
@@ -286,7 +349,15 @@ DIRECT_SUPABASE_CONSUMERS = {
     "tests/fg2_full_pipeline_pg17/prepare_approved_lot.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/prepare_post272_recovery.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/prepare_utec_identity_lot.py": "supabase-data-api-read-only-preflight",
+    "tests/fg2_full_pipeline_pg17/capture_current_rotation_state.py": "supabase-data-api-read-only-preflight",
+    "tests/fg2_full_pipeline_pg17/real_schedule_readiness.py": "supabase-config-audit-only",
+    "tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_identity.py": "supabase-data-api-test",
+    "tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_postflight.py": "supabase-data-api-test",
+    "tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py": "supabase-data-api-test",
+    "tests/test_fg2_291_admin_verifier.py": "supabase-data-api-test",
+    "tests/fg2_local_auth_adapter/sitecustomize.py": "supabase-data-api-test",
     "tests/test_fg2_bounded_orchestration.py": "supabase-data-api-test",
+    "tests/test_fg2_real_external_policy.py": "supabase-data-api-test",
     "tests/test_fg2_bounded_workflow.py": "supabase-data-api-test",
     "tests/test_fase10_production_canary.py": "supabase-data-api-test",
     "tests/test_harvester.py": "supabase-data-api-test",
@@ -405,6 +476,73 @@ SUPABASE_CONSUMER_MARKERS = (
     "'apikey'",
     "api.supabase.com",
 )
+
+
+def _bearer_source_findings(relative: str, source: str) -> tuple[list[str], bool]:
+    """Check one source against its exact provider or fixture-auth contract."""
+    findings = []
+    matches = list(BEARER_IDENTITY_PATTERN.finditer(source))
+    bearer_count = len(re.findall(r"\bBearer\b", source, flags=re.IGNORECASE))
+    if bearer_count != len(matches):
+        return [f"{relative}: unparsed Bearer construction"], bool(matches or bearer_count)
+    if not matches:
+        return findings, False
+
+    approval = APPROVED_BEARERS.get(relative)
+    identities = {next(group for group in match.groupdict().values() if group) for match in matches}
+    if approval is None:
+        approved_test_literals = APPROVED_BEARER_TEST_LITERALS.get(relative, set())
+        contexts = [
+            source[max(0, match.start() - 240):match.end() + 240]
+            for match in matches
+        ]
+        transport = APPROVED_TEST_BEARER_TRANSPORTS.get(relative)
+        if (
+            identities <= approved_test_literals
+            and all("Authorization" in context for context in contexts)
+            and transport is not None
+        ):
+            if len(matches) != transport["expected_occurrences"]:
+                findings.append(f"{relative}: test bearer use count changed")
+            expected_identities = transport.get("identities") or {transport["identity"]}
+            if identities != set(expected_identities):
+                findings.append(f"{relative}: test bearer identity changed")
+            findings.extend(
+                f"{relative}: test bearer transport marker missing"
+                for marker in transport["required_markers"]
+                if marker not in source
+            )
+            return findings, True
+        findings.append(f"{relative}: path is not approved for Bearer auth")
+        return findings, True
+
+    providers = approval.get("providers") or {
+        identity: approval for identity in approval["identities"]
+    }
+    if set(providers) != set(approval["identities"]):
+        findings.append(f"{relative}: provider inventory does not match approved identities")
+    for match in matches:
+        identity = next(group for group in match.groupdict().values() if group)
+        provider_contract = providers.get(identity)
+        if provider_contract is None:
+            findings.append(f"{relative}: unapproved Bearer identity {identity}")
+            continue
+        if (
+            not provider_contract.get("provider")
+            or provider_contract.get("provider_marker") not in source
+        ):
+            findings.append(f"{relative}: approved provider marker is absent for {identity}")
+        if (
+            not provider_contract.get("provider_env")
+            or provider_contract["provider_env"] not in source
+            or not provider_contract.get("derivation_marker")
+            or provider_contract["derivation_marker"] not in source
+        ):
+            findings.append(f"{relative}: approved identity has no provider derivation for {identity}")
+        context = source[max(0, match.start() - 240):match.end() + 240]
+        if "Authorization" not in context:
+            findings.append(f"{relative}: Bearer is not bound to Authorization")
+    return findings, True
 
 # This file declares credential-name patterns for scanning; it does not call
 # Supabase and must not be classified as a runtime/API consumer.
@@ -1032,76 +1170,52 @@ def test_every_bearer_is_approved_by_path_identity_provider_and_origin():
 
     for path in SOURCE_FILES:
         source = path.read_text(encoding="utf-8-sig")
-        matches = list(BEARER_IDENTITY_PATTERN.finditer(source))
-        bearer_count = len(re.findall(r"\bBearer\b", source, flags=re.IGNORECASE))
-        if bearer_count != len(matches):
-            findings.append(f"{_relative(path)}: unparsed Bearer construction")
-            continue
-        if not matches:
-            continue
-
         relative = _relative(path)
-        observed_paths.add(relative)
-        approval = APPROVED_BEARERS.get(relative)
-        if approval is None:
-            approved_test_literals = APPROVED_BEARER_TEST_LITERALS.get(relative, set())
-            identities = {next(group for group in match.groupdict().values() if group) for match in matches}
-            contexts = [
-                source[max(0, match.start() - 240):match.end() + 240]
-                for match in matches
-            ]
-            if identities <= approved_test_literals and all(
-                "Authorization" in context for context in contexts
-            ):
-                transport = APPROVED_TEST_BEARER_TRANSPORTS.get(relative)
-                if transport:
-                    if len(matches) != transport["expected_occurrences"]:
-                        findings.append(f"{relative}: test bearer use count changed")
-                    expected_identities = transport.get("identities") or {
-                        transport["identity"]
-                    }
-                    if identities != set(expected_identities):
-                        findings.append(f"{relative}: test bearer identity changed")
-                    findings.extend(
-                        f"{relative}: test bearer transport marker missing"
-                        for marker in transport["required_markers"]
-                        if marker not in source
-                    )
-                continue
-            findings.append(f"{relative}: path is not approved for Bearer auth")
-            continue
-        providers = approval.get("providers") or {
-            identity: approval for identity in approval["identities"]
-        }
-        if set(providers) != set(approval["identities"]):
-            findings.append(f"{relative}: provider inventory does not match approved identities")
-        for match in matches:
-            identity = next(group for group in match.groupdict().values() if group)
-            provider_contract = providers.get(identity)
-            if provider_contract is None:
-                findings.append(f"{relative}: unapproved Bearer identity {identity}")
-                continue
-            if (
-                not provider_contract.get("provider")
-                or provider_contract.get("provider_marker") not in source
-            ):
-                findings.append(f"{relative}: approved provider marker is absent for {identity}")
-            if (
-                not provider_contract.get("provider_env")
-                or provider_contract["provider_env"] not in source
-                or not provider_contract.get("derivation_marker")
-                or provider_contract["derivation_marker"] not in source
-            ):
-                findings.append(f"{relative}: approved identity has no provider derivation for {identity}")
-            context = source[max(0, match.start() - 240):match.end() + 240]
-            if "Authorization" not in context:
-                findings.append(f"{relative}: Bearer is not bound to Authorization")
+        path_findings, has_bearer = _bearer_source_findings(relative, source)
+        findings.extend(path_findings)
+        if has_bearer:
+            observed_paths.add(relative)
 
     stale_approvals = set(APPROVED_BEARERS) - observed_paths
     findings.extend(
         f"{path}: stale Bearer approval" for path in sorted(stale_approvals)
     )
     assert findings == []
+
+
+def test_bearer_contract_rejects_wrong_provider_host_and_unapproved_identity():
+    relative = "tests/fg2_local_auth_adapter/fg2_real_external_policy.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+    baseline_findings, has_bearer = _bearer_source_findings(relative, source)
+    assert has_bearer
+    assert baseline_findings == []
+
+    wrong_host = source.replace("api.cloudflare.com", "egress.invalid")
+    host_findings, _ = _bearer_source_findings(relative, wrong_host)
+    assert any("approved provider marker is absent for self.cloudflare_api_token" in item for item in host_findings)
+
+    wrong_provider = source.replace("api.cloudflare.com", "api.openai.com")
+    provider_findings, _ = _bearer_source_findings(relative, wrong_provider)
+    assert any("approved provider marker is absent for self.cloudflare_api_token" in item for item in provider_findings)
+
+    unauthorized = source + '\nheaders = {"Authorization": f"Bearer UNAPPROVED_TOKEN"}\n'
+    identity_findings, _ = _bearer_source_findings(relative, unauthorized)
+    assert any("unapproved Bearer identity UNAPPROVED_TOKEN" in item for item in identity_findings)
+
+
+def test_bearer_test_transport_rejects_wrong_host_and_new_identity():
+    relative = "tests/test_fg2_real_external_policy.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+    baseline_findings, _ = _bearer_source_findings(relative, source)
+    assert baseline_findings == []
+
+    wrong_host = source.replace('CF_URL = f"https://{CF_HOST}', 'CF_URL = f"https://egress.invalid')
+    host_findings, _ = _bearer_source_findings(relative, wrong_host)
+    assert any("test bearer transport marker missing" in item for item in host_findings)
+
+    unauthorized = source + '\nheaders = {"Authorization": "Bearer UNLISTED_TEST_TOKEN"}\n'
+    identity_findings, _ = _bearer_source_findings(relative, unauthorized)
+    assert any("path is not approved for Bearer auth" in item for item in identity_findings)
 
 
 def test_pipeline_postgrest_bearer_is_internal_and_synthetic():
@@ -1221,6 +1335,7 @@ def test_direct_supabase_consumer_inventory_is_complete():
         "supabase-pattern-test-only",
         "supabase-data-api-user-jwt-bff",
         "supabase-data-api-read-only-preflight",
+        "supabase-config-audit-only",
     }
 
 
@@ -1234,6 +1349,30 @@ def test_utec_identity_lot_builder_is_read_only_preflight():
     assert "client.select_pipeline_raise" in source
     assert "target.write_bytes(raw)" in source
     assert not re.search(r"\bclient\.(?:insert|update|upsert|delete|rpc)\s*\(", source)
+    assert "requests." not in source
+    assert "urllib.request" not in source
+
+
+def test_fg2_readiness_is_a_static_supabase_configuration_audit():
+    relative = "tests/fg2_full_pipeline_pg17/real_schedule_readiness.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+
+    assert DIRECT_SUPABASE_CONSUMERS[relative] == "supabase-config-audit-only"
+    assert "get_db_client" not in source
+    assert "DatabaseClient" not in source
+    assert "requests." not in source
+    assert "urllib.request" not in source
+    assert "api.supabase.com" not in source
+    assert '"SUPABASE_URL"' in source
+
+
+def test_current_rotation_capture_is_read_only_preflight():
+    relative = "tests/fg2_full_pipeline_pg17/capture_current_rotation_state.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+
+    assert DIRECT_SUPABASE_CONSUMERS[relative] == "supabase-data-api-read-only-preflight"
+    assert "get_db_client()" in source
+    assert not re.search(r"\b(?:insert|update|upsert|delete|rpc)\s*\(", source)
     assert "requests." not in source
     assert "urllib.request" not in source
 

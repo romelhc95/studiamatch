@@ -919,9 +919,10 @@ def test_sitecustomize_loads_private_cloudflare_bindings_and_authorizes_exact_re
 import os
 import sitecustomize
 from fg2_real_external_policy import CF_MODEL, CF_SYSTEM_PROMPT
+token = os.environ['CF_API_TOKEN']
 kwargs = {{
     'allow_redirects': False, 'stream': True, 'timeout': (5, 30),
-    'headers': {{'Authorization': 'Bearer ' + os.environ['CF_API_TOKEN']}},
+    'headers': {{'Authorization': 'Bearer ' + token}},
     'json': {{'messages': [
         {{'role': 'system', 'content': CF_SYSTEM_PROMPT}},
         {{'role': 'user', 'content': 'public course text'}},

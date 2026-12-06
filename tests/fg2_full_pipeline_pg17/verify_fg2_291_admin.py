@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 import time
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 import requests
 
@@ -25,7 +25,8 @@ from fg2_291_lineage import (
 )
 
 
-BASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
+SUPABASE_URL = os.environ["SUPABASE_URL"]
+BASE_URL = SUPABASE_URL.rstrip("/")
 JWT_SECRET = os.environ["FG2_FIXTURE_JWT_SECRET"].encode("utf-8")
 PUBLISHABLE_KEY = os.environ["FG2_FIXTURE_PUBLISHABLE_API_KEY"]
 SERVICE_KEY = os.environ["FG2_FIXTURE_SECRET_API_KEY"]
@@ -34,6 +35,24 @@ ADMIN_SUBJECT = "30000000-0000-0000-0000-000000000001"
 
 def fail(code: str) -> None:
     raise SystemExit(f"phase=fg2_291_admin|result=FAIL|code={code}")
+
+
+def is_local_postgrest_target(value: str) -> bool:
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except (TypeError, ValueError):
+        return False
+    return (
+        parsed.scheme == "http"
+        and parsed.hostname == "postgrest"
+        and port == 3000
+        and parsed.path in {"", "/"}
+        and parsed.username is None
+        and parsed.password is None
+        and not parsed.query
+        and not parsed.fragment
+    )
 
 
 def _b64(value: bytes) -> str:
@@ -52,13 +71,17 @@ def _jwt(role: str, subject: str | None = None) -> str:
     return f"{unsigned}.{signature}"
 
 
+SERVICE_JWT = _jwt("service_role")
+ADMIN_JWT = _jwt("authenticated", ADMIN_SUBJECT)
+
+
 SERVICE_HEADERS = {
     "apikey": SERVICE_KEY,
-    "Authorization": f"Bearer {_jwt('service_role')}",
+    "Authorization": f"Bearer {SERVICE_JWT}",
 }
 ADMIN_HEADERS = {
     "apikey": PUBLISHABLE_KEY,
-    "Authorization": f"Bearer {_jwt('authenticated', ADMIN_SUBJECT)}",
+    "Authorization": f"Bearer {ADMIN_JWT}",
     "Content-Type": "application/json",
 }
 
@@ -136,6 +159,8 @@ def manifest_matches_snapshot(snapshot_sha, manifest_sha, environment):
 
 
 def main() -> None:
+    if not is_local_postgrest_target(SUPABASE_URL):
+        fail("local_postgrest_target_required")
     provider_boundary = os.environ.get("FG2_291_PROVIDER_BOUNDARY", "unspecified")
     if provider_boundary not in {"unspecified", "synthetic_fixture", "synthetic_loopback", "real_external", "stored_response_replay"}:
         fail("provider_boundary_invalid")

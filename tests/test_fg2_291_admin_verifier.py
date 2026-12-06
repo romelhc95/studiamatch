@@ -722,7 +722,18 @@ def test_admin_snapshot_binding_accepts_only_exact_local_synthetic_identity(monk
     monkeypatch.setenv("FG2_FIXTURE_JWT_SECRET", "fixture")
     monkeypatch.setenv("FG2_FIXTURE_PUBLISHABLE_API_KEY", "fixture")
     monkeypatch.setenv("FG2_FIXTURE_SECRET_API_KEY", "fixture")
-    from verify_fg2_291_admin import manifest_matches_snapshot
+    from verify_fg2_291_admin import is_local_postgrest_target, manifest_matches_snapshot
+    assert is_local_postgrest_target("http://postgrest:3000")
+    assert is_local_postgrest_target("http://postgrest:3000/")
+    for target in (
+        "https://project.supabase.co",
+        "http://postgrest:3001",
+        "http://user:password@postgrest:3000",
+        "http://postgrest:3000/rest/v1",
+        "http://postgrest:3000/?redirect=https://project.supabase.co",
+        "http://postgrest:3000/#remote",
+    ):
+        assert not is_local_postgrest_target(target)
     base, tree, diff = "a" * 40, "b" * 40, "c" * 64
     synthetic = hashlib.sha256(("local-simulated-schedule\0" + "\0".join((base, tree, diff))).encode()).hexdigest()[:40]
     env = {"FG2_REAL_DB_TARGET": "snapshot_seeded_pg17_postgrest", "FG2_REAL_EGRESS_BASE_SHA": base, "FG2_REAL_CANDIDATE_TREE": tree, "FG2_REAL_DIFF_SHA256": diff, "GITHUB_SHA": synthetic}

@@ -369,9 +369,10 @@ def _jwt(role: str, subject: str | None = None) -> str:
 
 
 def _headers(self, use_service_role=None):
+    service_jwt = _jwt("service_role")
     return {
         "apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"],
-        "Authorization": f"Bearer {_jwt('service_role')}",
+        "Authorization": f"Bearer {service_jwt}",
         "Content-Type": "application/json",
     }
 

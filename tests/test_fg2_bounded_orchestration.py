@@ -941,13 +941,14 @@ def test_local_failure_trace_uses_safe_codes_and_never_emits_exception_text(tmp_
     trace_path = tmp_path / "sanitized-failure.trace"
     monkeypatch.setenv("FG2_FIXTURE_TRACE_FAILURE_FILE", str(trace_path))
     error = HarvesterRunError(
-        "pending promotion result is ambiguous password=outer-secret Bearer sb_secret_outer"
+        "pending promotion result is ambiguous password=outer-secret "
+        "Authorization: Bearer sb_secret_outer"
     )
     error.__cause__ = harvester_module.DatabaseAPIError(
         "DB patch expected exactly one row for staging_raw, got 0 "
         "url=https://private.example/programs/one "
         "id=40000000-0000-0000-0000-000000000091 "
-        f"hash={'a' * 64} password=inner-secret Bearer sb_secret_inner",
+        f"hash={'a' * 64} password=inner-secret Authorization: Bearer sb_secret_inner",
         table="staging_raw",
     )
 
@@ -967,7 +968,7 @@ def test_local_failure_trace_uses_safe_codes_and_never_emits_exception_text(tmp_
         "inner-secret",
         "sb_secret_outer",
         "sb_secret_inner",
-        "Bearer",
+        "Authorization",
     ):
         assert forbidden not in trace
 
