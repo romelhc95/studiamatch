@@ -193,6 +193,7 @@ APPROVED_BEARER_TEST_LITERALS = {
     # its single construction and local proxy path are pinned below.
     "tests/h3req1_pipeline_postgrest_pg17_integration.py": {"token"},
     "tests/fg2_full_pipeline_pg17/sitecustomize.py": {"SERVICE_JWT"},
+    "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py": {"SERVICE_JWT"},
     "tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py": {"SERVICE_JWT", "ADMIN_JWT"},
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": {"token", "SERVICE_JWT"},
     "tests/fg2_local_auth_adapter/sitecustomize.py": {"service_jwt"},
@@ -264,6 +265,26 @@ APPROVED_TEST_BEARER_TRANSPORTS = {
             '"apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"]',
             '"select": "id,duration,seniority_level,mode"',
             '"select": "id,course_type"',
+        ),
+    },
+    "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py": {
+        "identity": "SERVICE_JWT",
+        "expected_occurrences": 1,
+        "required_markers": (
+            "from sitecustomize import SERVICE_JWT",
+            "from verify_admin_queue import BASE_URL",
+            'parsed.scheme != "http"',
+            'parsed.hostname != "postgrest"',
+            "port != 3000",
+            "parsed.username is not None",
+            "parsed.password is not None",
+            'parsed.path not in ("", "/")',
+            "parsed.query",
+            "parsed.fragment",
+            'f"{BASE_URL}/rest/v1/{table}"',
+            '"apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"]',
+            '"Authorization": f"Bearer {SERVICE_JWT}"',
+            "timeout=10",
         ),
     },
     "tests/fg1_discovery_pg17/sitecustomize.py": {
@@ -371,6 +392,7 @@ DIRECT_SUPABASE_CONSUMERS = {
     "tests/test_fg1_discovery_integrity.py": "supabase-data-api-test",
     "tests/fg1_discovery_pg17/sitecustomize.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/sitecustomize.py": "supabase-data-api-test",
+    "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/prepare_approved_lot.py": "supabase-data-api-test",
     "tests/fg2_full_pipeline_pg17/prepare_post272_recovery.py": "supabase-data-api-test",
@@ -1232,6 +1254,45 @@ def test_bearer_contract_rejects_wrong_provider_host_and_unapproved_identity():
     unauthorized = source + '\nheaders = {"Authorization": f"Bearer UNAPPROVED_TOKEN"}\n'
     identity_findings, _ = _bearer_source_findings(relative, unauthorized)
     assert any("unapproved Bearer identity UNAPPROVED_TOKEN" in item for item in identity_findings)
+
+
+def test_sitemap_lineage_bearer_is_bound_to_local_postgrest_origin():
+    relative = "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+    baseline_findings, has_bearer = _bearer_source_findings(relative, source)
+    assert has_bearer
+    assert baseline_findings == []
+
+    wrong_host = source.replace('parsed.hostname != "postgrest"', 'parsed.hostname != "egress.invalid"')
+    host_findings, _ = _bearer_source_findings(relative, wrong_host)
+    assert any("test bearer transport marker missing" in item for item in host_findings)
+
+    wrong_scheme = source.replace('parsed.scheme != "http"', 'parsed.scheme != "https"')
+    scheme_findings, _ = _bearer_source_findings(relative, wrong_scheme)
+    assert any("test bearer transport marker missing" in item for item in scheme_findings)
+
+    wrong_port = source.replace("port != 3000", "port != 5432")
+    port_findings, _ = _bearer_source_findings(relative, wrong_port)
+    assert any("test bearer transport marker missing" in item for item in port_findings)
+
+    fixture_path = ROOT / relative
+    spec = importlib.util.spec_from_file_location("sitemap_windows_fixture_contract", fixture_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module._require_local_postgrest_origin("http://postgrest:3000") is None
+    for origin in (
+        "https://postgrest:3000",
+        "http://egress.invalid:3000",
+        "http://postgrest:5432",
+        "http://user:pass@postgrest:3000",
+        "http://postgrest:3000/rest/v1",
+        "http://postgrest:3000?target=elsewhere",
+        "http://postgrest:3000#fragment",
+        "http://postgrest:invalid",
+    ):
+        with pytest.raises(SystemExit, match="unsafe_postgrest_origin"):
+            module._require_local_postgrest_origin(origin)
 
 
 def test_h2_job_log_bearer_is_pinned_to_github_api_and_exact_log_path():

@@ -5,6 +5,7 @@ import hashlib
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -95,6 +96,8 @@ def _service_select(table, *, filters, columns):
     from sitecustomize import SERVICE_JWT
     from verify_admin_queue import BASE_URL
 
+    _require_local_postgrest_origin(BASE_URL)
+
     response = requests.get(
         f"{BASE_URL}/rest/v1/{table}",
         params={"select": columns, **{key: f"eq.{value}" for key, value in filters.items()}},
@@ -113,6 +116,25 @@ def _service_select(table, *, filters, columns):
     if not isinstance(rows, list):
         raise SystemExit(f"phase=sitemap_windows_lineage|result=FAIL|code={table}_response_shape")
     return rows
+
+
+def _require_local_postgrest_origin(base_url):
+    try:
+        parsed = urlsplit(base_url)
+        port = parsed.port
+    except ValueError:
+        raise SystemExit("phase=sitemap_windows_lineage|result=FAIL|code=unsafe_postgrest_origin") from None
+    if (
+        parsed.scheme != "http"
+        or parsed.hostname != "postgrest"
+        or port != 3000
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SystemExit("phase=sitemap_windows_lineage|result=FAIL|code=unsafe_postgrest_origin")
 
 
 def _json_object(value):
