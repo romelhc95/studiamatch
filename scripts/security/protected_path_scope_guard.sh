@@ -142,6 +142,13 @@ H1_LOCAL_PATHS
 )
    # Exact complete-FG2 local candidate paths; neighbors remain rejected.
    allowed_fg2_full_local=$(cat <<'FG2_FULL_LOCAL_PATHS'
+scripts/shared/openai_capacity.py
+tests/fg2_full_pipeline_pg17/fg2_stored_response_replay.py
+tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py
+tests/fg2_local_auth_adapter/fg2_openai_capacity.py
+tests/test_fg2_offline_replay_runner_contract.py
+tests/test_fg2_openai_capacity.py
+tests/test_fg2_stored_response_replay.py
 .context/arquitectura.md
 .context/backend.md
 .context/changelog.md
@@ -167,6 +174,8 @@ H1_LOCAL_PATHS
 .context/evidencias_cliente/sprint_1/paquete_hito_001.md
 .context/trazabilidad/registro_fuentes_componentes.json
 .context/trazabilidad/registro_fuentes_componentes.md
+evidence-preflight/schedule-variable-matrix.json
+config/fg2_scheduled_alias_decisions.json
 .github/workflows/db-sync-to-pro.yml
 .github/workflows/fg2-fill-only-recovery.yml
 .github/workflows/production_pipeline.yml
@@ -174,11 +183,14 @@ H1_LOCAL_PATHS
 db/migrations/20261120120000_fg2_profile_onboarding_state.sql
 db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql
 db/migrations/20261128000100_fg2_fill_only_recovery.sql
+db/migrations/20261208_fg2_sitemap_pending_receipt.sql
+db/migrations/20261208_fg2_sitemap_window.sql
 scripts/core/fg2_bounded_run.py
 scripts/core/master_orchestrator.py
 scripts/core/fg2_fill_only_recovery.py
 scripts/core/fg2_payload_contract.py
 scripts/core/profile_onboarding.py
+scripts/core/sync_vector_worker.py
 scripts/core/universal_harvester.py
 scripts/maintenance/seed_site_profiles.py
 scripts/maintenance/check_db_parity.py
@@ -195,6 +207,7 @@ tests/fg2_full_pipeline_pg17/assert_post272_recovery.sql
 tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql
 tests/fg2_full_pipeline_pg17/fixture_schema.sql
 tests/fg2_full_pipeline_pg17/inject_one_cleansing_failure.sql
+tests/sql/h3req1_pipeline_postgrest_pg17_setup_r1.sql
 tests/fg2_full_pipeline_pg17/prepare_approved_lot.py
 tests/fg2_full_pipeline_pg17/prepare_post272_recovery.py
 tests/fg2_full_pipeline_pg17/prepare_refresh.sql
@@ -208,8 +221,54 @@ tests/fg2_full_pipeline_pg17/seed_admin.sql
 tests/fg2_full_pipeline_pg17/seed_profiles.sql
 tests/fg2_full_pipeline_pg17/seed_utec_snapshot.py
 tests/fg2_full_pipeline_pg17/sitecustomize.py
+tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py
+tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql
+tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py
+tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json
+tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql
+tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py
+tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py
 tests/fg2_full_pipeline_pg17/utec_real_identity_recovery.inc.sh
 tests/fg2_full_pipeline_pg17/verify_admin_queue.py
+tests/fg2_full_pipeline_pg17/build_fg2_291_responses.py
+tests/fg2_full_pipeline_pg17/fg2_291_lineage.py
+tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh
+tests/fg2_full_pipeline_pg17/real_schedule_readiness.py
+tests/fg2_full_pipeline_pg17/run_current_snapshot_readiness.sh
+tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh
+tests/fg2_full_pipeline_pg17/seed_current_snapshot.py
+tests/fg2_full_pipeline_pg17/seed_fg2_291_snapshot.py
+tests/fg2_full_pipeline_pg17/verify_current_snapshot_schema.py
+tests/fg2_full_pipeline_pg17/verify_current_snapshot_selector.py
+tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_identity.py
+tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_postflight.py
+tests/fg2_full_pipeline_pg17/capture_current_rotation_state.py
+tests/fg2_full_pipeline_pg17/freeze_real_service_effects.py
+tests/fg2_full_pipeline_pg17/build_current_snapshot_responses.py
+tests/fg2_full_pipeline_pg17/offline_current_snapshot_rehearsal.inc.sh
+tests/fg2_full_pipeline_pg17/prepare_local_processing_repair.py
+tests/fg2_full_pipeline_pg17/real_service_rehearsal.inc.sh
+tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe.py
+tests/fg2_full_pipeline_pg17/schedule_variable_rehearsal.inc.sh
+tests/fg2_full_pipeline_pg17/summarize_offline_cohort_completion.py
+tests/fg2_full_pipeline_pg17/summarize_real_manifest.py
+tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py
+tests/fg2_full_pipeline_pg17/verify_fg2_291_manifest.py
+tests/fg2_full_pipeline_pg17/verify_real_effect_ledger.py
+tests/fg2_full_pipeline_pg17/verify_real_schedule_readiness.py
+tests/fg2_full_pipeline_pg17/verify_schedule_effect_gate_offline.py
+tests/fg2_full_pipeline_pg17/verify_schedule_process_evidence.py
+tests/fg2_local_auth_adapter/fg2_real_external_policy.py
+tests/fg2_local_auth_adapter/sitecustomize.py
+tests/fg2_local_auth_adapter/verify_private_bindings.py
+tests/test_fg2_291_admin_verifier.py
+tests/test_fg2_current_snapshot_schema.py
+tests/test_fg2_current_snapshot_seed.py
+tests/test_fg2_real_external_policy.py
+tests/test_fg2_real_schedule_readiness.py
+tests/test_fg2_current_snapshot_responses.py
+tests/test_fg2_real_manifest_summary.py
+tests/test_fg2_second_pass_effect_cap.py
 tests/test_protected_path_scope_guard.sh
 tests/test_fg2_bounded_orchestration.py
 tests/test_fg2_fill_only_recovery.py
@@ -1520,8 +1579,8 @@ H3_LOCAL_PATHS
      echo "protected H3 candidate paths are allowlisted"
      exit 0
    fi
-  legacy_allowlist='^(db/migrations/(2026082[56]_h2_(editorial_layer.*|security_advisor_remediation|public_effective_view_public_fields_fix|seed_editorial_field_definitions|development_legacy_public_compat)|20260827_h2_pro_(expand_schema_compat|seed_editorial_field_definitions|backfill_editorial_state|capture_legacy_cohort|enable_legacy_cohort_rls|contract_public_reader|contract_legacy_cohort|rollback_public_reader_contract))\.sql|db/migrations/(20260828_h3_admin_(auth|editorial_rpc|editorial_reader_rpc|course_queue_view|queue_rpc)|20260829_h3_rbac_users|20260830_h3_expanded_contract|20260902_h3_pr_contract|20260903_h3_rbac_contract_fix|20260927_h3_(admin_queue_facets_filter|publication_visibility_contract))\.sql|db/seeds/h3_admin_seed_local\.sql|supabase/functions/admin-invite/index\.ts|web/functions/_middleware\.ts|scripts/(shared/editorial_contract\.py|core/(cleansing_worker|enrichment_worker|sync_vector_worker)\.py|maintenance/(h2_(backfill_editorial_state|scan_unauthorized_writers)|h2_pro_preflight_report|db_migrate|check_db_parity)\.py)|tests/(sql/(h2_pro_pg17_harness|h3_pg17_harness)\.sql|test_h2_(development_legacy_compat|pro_migration_controls)\.py|test_h3_admin_queue_ux_contract\.py|h3_local_uat\.mjs)|web/(next\.config\.js|package\.json|package-lock\.json|tsconfig\.json|public/_redirects|src/(lib/(supabase|admin-auth)\.ts|app/(page\.tsx|HomeContent\.tsx|admin/(layout|page)\.tsx|admin/(login|edit|users)/page\.tsx|compare/CompareContent\.tsx|courses/\[institution\]/\[slug\]/(page\.tsx|CourseDetailClient\.tsx))|components/(AdminCourseQueue|admin/(AdminSessionGuard|editorial-ui|CourseLivePreview)|courses/CoursePublicRenderer|ui/(label|select))\.tsx))|requirements\.txt|\.github/workflows/(security-audit|db-sync-to-pro)\.yml)$'
-  filter_remaining "$changed" "$legacy_allowlist" || exit 1
+  legacy_allowlist='^((\.context/decisiones/(README\.md|ADR-0029_h2_production_evidence_v2\.md)|docs/operations/h2-production-evidence-v2-proposal\.md|scripts/security/(build_h2_verify_v2_payload|fetch_h2_v1_job_log_markers|h2_pro_evidence_v2|h2_v1_adapter|package_h2_verify_v2_evidence|validate_h2_main_evidence_v2)\.py|tests/(test_h2_evidence_v2|test_h2_v1_job_log_fetcher|test_h2_v1_legacy_bootstrap|test_h2_v1_workflow_wiring)\.py)|db/migrations/(2026082[56]_h2_(editorial_layer.*|security_advisor_remediation|public_effective_view_public_fields_fix|seed_editorial_field_definitions|development_legacy_public_compat)|20260827_h2_pro_(expand_schema_compat|seed_editorial_field_definitions|backfill_editorial_state|capture_legacy_cohort|enable_legacy_cohort_rls|contract_public_reader|contract_legacy_cohort|rollback_public_reader_contract)|20261206_h2_pro_verify_current_observation)\.sql|db/migrations/(20260828_h3_admin_(auth|editorial_rpc|editorial_reader_rpc|course_queue_view|queue_rpc)|20260829_h3_rbac_users|20260830_h3_expanded_contract|20260902_h3_pr_contract|20260903_h3_rbac_contract_fix|20260927_h3_(admin_queue_facets_filter|publication_visibility_contract))\.sql|db/seeds/h3_admin_seed_local\.sql|supabase/functions/admin-invite/index\.ts|web/functions/_middleware\.ts|scripts/(shared/editorial_contract\.py|core/(cleansing_worker|enrichment_worker|sync_vector_worker)\.py|maintenance/(h2_(backfill_editorial_state|scan_unauthorized_writers)|h2_pro_preflight_report|pro_h3_migration_manifest|db_migrate|check_db_parity)\.py)|tests/(sql/(h2_pro_pg17_harness|h3_pg17_harness)\.sql|test_h2_(development_legacy_compat|pro_migration_controls)\.py|test_h3_admin_queue_ux_contract\.py|h3_local_uat\.mjs)|web/(next\.config\.js|package\.json|package-lock\.json|tsconfig\.json|public/_redirects|src/(lib/(supabase|admin-auth)\.ts|app/(page\.tsx|HomeContent\.tsx|admin/(layout|page)\.tsx|admin/(login|edit|users)/page\.tsx|compare/CompareContent\.tsx|courses/\[institution\]/\[slug\]/(page\.tsx|CourseDetailClient\.tsx))|components/(AdminCourseQueue|admin/(AdminSessionGuard|editorial-ui|CourseLivePreview)|courses/CoursePublicRenderer|ui/(label|select))\.tsx))|requirements\.txt|\.github/workflows/(security-audit|db-sync-to-pro)\.yml)$'
+  filter_remaining "$scoped_disallowed" "$legacy_allowlist" || exit 1
   disallowed="$FILTERED"
   if [ -z "$disallowed" ]; then
     echo "protected H2/H3 paths changed with editorial safeguards present"

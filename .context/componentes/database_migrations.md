@@ -2,6 +2,12 @@
 
 > Generado el 2026-10-12 desde nombres presentes en el checkout candidato. El orden lexicográfico coincide con el prefijo de fecha, no certifica orden de aplicación en ningún ambiente. Los cuerpos y comentarios de cada migration definen el cambio. No se ejecutó SQL.
 
+## Estado local H2 Verify — 2026-12-06
+
+TL reportó desde lectura de solo lectura que la identidad histórica congelada sigue en 224 IDs con digest `sha256:c217dbffc9d50cca0e1f111fcddf1268db9a34e8671a409f3663dcfff1d735e9`, mientras la selección elegible actual tiene 224 IDs con digest `sha256:b93a60bd4f08eee828e44c93335d010d8e884dfcecd2a322f61113b5f4e1c92f` y la vista pública efectiva 222. Dos filas históricas inactivas están excluidas de la vista y dos filas nuevas, fuera del snapshot, siguen `pending_review`; no se modificaron filas ni cohorte.
+
+El scratch agrega `20261206_h2_pro_verify_current_observation.sql` (SHA-256 `f75e96570633fa2da69bbbf7c97ea0085019b2844277009a12531c94bbd2da70`) para que la verificación distinga esos tres conjuntos y falle ante drift de identidad o permisos. Harness desechable PG17: `historical=224 current=224 current_digest_differs=true effective=222 pending_new=2 inactive_legacy=2`; la guarda de rollback del reader público rechazó la contracción. Es evidencia local del candidato; la migration no está instalada/verificada en Pro y requiere autorización JIT separada.
+
 ## Estado de H2/H3 Pro después de #537 y run #96 — corte 2026-11-03
 
 ### H3: último ledger y fallo anterior
@@ -177,6 +183,57 @@ ledger, RLS, grants/RPC y dependencias; `public.supabase_migrations` confirma
 no un piloto DML ni ejecución del pipeline. El próximo piloto requiere un
 manifest exacto y JIT DML pendiente/vinculado; su Apply, provider, aceptación
 funcional y schedule conservan gates independientes.
+
+### migration-20261208-fg2-sitemap-window
+
+**Path:** [`20261208_fg2_sitemap_window.sql`](../../db/migrations/20261208_fg2_sitemap_window.sql)
+
+**Propósito/por qué:** checkpoint CAS de continuación de sitemap por institución,
+usado por la ruta programada para retomar detalles pendientes en un run posterior
+con la misma identidad de fuente y perfil.
+
+**Contrato y datos:** crea `public.fg2_sitemap_windows` con `id` como PK/FK de
+`institutions` y estado JSON nullable. Activa RLS, revoca acceso a `PUBLIC`,
+`anon` y `authenticated`, y concede `SELECT/INSERT/UPDATE` únicamente a
+`service_role`. El estado contiene binding, token de claim, vencimiento y proofs
+por URL hash/staging/course; no guarda HTML de origen. Solo el fixture local
+PostgreSQL 17 ha aplicado esta migration.
+
+**Consumidores y pruebas relacionadas:** `UniversalHarvester` carga y reclama
+el checkpoint con CAS, valida que cada detalle completado conserva su lineage y
+guarda solo los resultados confirmados. `tests/fg2_full_pipeline_pg17/run.sh`
+recorre dos run IDs con la misma base sintética, agotamiento 10/20 y continuación
+de los dos detalles pendientes hasta Admin. Es replay local, no instalación Pro.
+
+**Operación y recuperación:** no aparece en el manifest cerrado actual de DB
+Sync y no está instalada en Pro. No hay rollback probado con datos persistentes;
+no aplicar ni retirar la tabla sin manifest protegido, JIT DDL y procedimiento
+de reversión que preserve o archive checkpoints válidos.
+
+### migration-20261208-fg2-sitemap-pending-receipt
+
+**Path:** [`20261208_fg2_sitemap_pending_receipt.sql`](../../db/migrations/20261208_fg2_sitemap_pending_receipt.sql)
+
+**Propósito/por qué:** añade un recibo durable a `staging_raw` para reconstruir
+el manifest del mismo run si el harvester cae después de confirmar el PATCH y
+antes de cerrar la entrada del manifest.
+
+**Contrato y datos:** agrega `fg2_sitemap_pending_receipt` como JSON nullable,
+validado como objeto. El contenido liga run, fuente, perfil, seeds, institución,
+IDs, hashes de URLs/curso y snapshot de identidad. El caller lo escribe junto
+con la transición a `pending`; el recibo se acepta solo si las filas/aliases y
+la lineage actual siguen iguales. No se reutiliza entre run IDs. Solo el fixture
+local PostgreSQL 17 ha aplicado esta migration.
+
+**Consumidores y pruebas relacionadas:** `UniversalHarvester` valida el recibo
+antes de reconstruir discovery y la entrada exacta del manifest. El modo
+`FG2_SITEMAP_RECEIPT_CRASH_ONLY` del runner PG17 acredita una caída entre PATCH y
+manifest, seguida por reconstrucción de una entrada y consumo downstream local.
+
+**Operación y recuperación:** no aparece en el manifest cerrado actual de DB
+Sync y no está instalada en Pro. No hay rollback probado con recibos persistentes;
+no aplicar ni quitar la columna sin manifest protegido, JIT DDL y procedimiento
+que preserve o resuelva recibos válidos.
 
 ## h3-pro-promotion-manifest
 

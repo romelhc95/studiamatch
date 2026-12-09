@@ -34,6 +34,11 @@ manifest="$run_dir/fg2-cohort-manifest.json"
 events="$run_dir/fg2-http-events.jsonl"
 touch "$manifest" "$events"
 chmod 666 "$manifest" "$events"
+alias_config_dir="$run_dir/config"
+mkdir -m 755 "$alias_config_dir"
+cp -- "$ROOT/config/fg2_scheduled_alias_decisions.json" \
+  "$alias_config_dir/fg2_scheduled_alias_decisions.json"
+chmod 644 "$alias_config_dir/fg2_scheduled_alias_decisions.json"
 
 net_id=''
 pg_id=''
@@ -42,6 +47,145 @@ pgrst_id=''
 fail() {
   printf 'phase=%s|result=FAIL|code=%s\n' "$1" "$2"
   exit 2
+}
+
+cleanup_fixture_output() {
+  local out="$1" run_dir="$2" original_status="$3" app_image="$4" expected_image_id="$5"
+  local real_out budget_dir actual_image_id app_user
+
+  if (( original_status != 0 )); then
+    printf 'phase=fixture_diagnostics|result=RETAINED|path=%s\n' "$out"
+    return 0
+  fi
+
+  if [[ "$out" != /tmp/fg2-full-pg17.* || "$run_dir" != "$out/run" || -L "$out" || ! -d "$out" || -L "$run_dir" || ! -d "$run_dir" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=unsafe_output_path\n' >&2
+    return 1
+  fi
+  if ! real_out="$(realpath -e -- "$out")" || [[ "$real_out" != "$out" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=output_path_not_canonical\n' >&2
+    return 1
+  fi
+
+  budget_dir="$run_dir/fg2-provider-budget"
+  if [[ -L "$budget_dir" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_symlink_rejected\n' >&2
+    return 1
+  fi
+  if [[ -e "$budget_dir" ]]; then
+    if [[ ! -d "$budget_dir" ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_not_directory\n' >&2
+      return 1
+    fi
+    if ! actual_image_id="$(docker image inspect --format '{{.Id}}' "$app_image" 2>/dev/null)" \
+      || [[ "$actual_image_id" != "$expected_image_id" ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=app_image_pin_mismatch\n' >&2
+      return 1
+    fi
+    if ! app_user="$(docker image inspect --format '{{.Config.User}}' "$app_image" 2>/dev/null)" \
+      || [[ "$app_user" != '1000:1000' ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=app_cleanup_uid_mismatch\n' >&2
+      return 1
+    fi
+    if ! docker run --pull=never --rm --network none --read-only --user "$app_user" \
+      --mount "type=bind,src=$run_dir,dst=/cleanup" "$app_image" /bin/sh -ceu \
+      'test "$(id -u):$(id -g)" = "1000:1000"; test -d /cleanup/fg2-provider-budget; test ! -L /cleanup/fg2-provider-budget; rm -rf -- /cleanup/fg2-provider-budget; test ! -e /cleanup/fg2-provider-budget; test ! -L /cleanup/fg2-provider-budget'; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_cleanup_failed\n' >&2
+      return 1
+    fi
+    if [[ -e "$budget_dir" || -L "$budget_dir" ]]; then
+      printf 'phase=fixture_cleanup|result=FAIL|code=provider_budget_remains\n' >&2
+      return 1
+    fi
+  fi
+
+  if ! rm -rf -- "$out" || [[ -e "$out" || -L "$out" ]]; then
+    printf 'phase=fixture_cleanup|result=FAIL|code=output_cleanup_failed\n' >&2
+    return 1
+  fi
+  printf 'phase=fixture_cleanup|result=PASS|budget=removed_as_uid_1000|output=removed|scope=/tmp/fg2-full-pg17\n'
+}
+
+cleanup_and_exit() {
+  local status="$1" out="$2" run_dir="$3" app_image="$4" app_image_id="$5" cleanup_status=0
+  cleanup_fixture_output "$out" "$run_dir" "$status" "$app_image" "$app_image_id" || cleanup_status=$?
+  if (( status == 0 && cleanup_status != 0 )); then
+    status="$cleanup_status"
+  fi
+  if (( status != 0 )) && [[ -e "$out" || -L "$out" ]]; then
+    printf 'phase=fixture_diagnostics|result=RETAINED|path=%s\n' "$out"
+  fi
+  exit "$status"
+}
+
+run_cleanup_trap_case() {
+  local out="$1" run_dir="$2" requested_status="$3" app_image="$4" app_image_id="$5" result=0
+  (
+    local test_out="$out" test_run_dir="$run_dir" test_app_image="$app_image" test_app_image_id="$app_image_id"
+    trap 'status=$?; trap - EXIT; cleanup_and_exit "$status" "$test_out" "$test_run_dir" "$test_app_image" "$test_app_image_id"' EXIT
+    exit "$requested_status"
+  ) || result=$?
+  return "$result"
+}
+
+test_cleanup_ownership_and_traps() {
+  local control_dir success_out success_run failure_out failure_run symlink_out symlink_run target
+  local suffix app_image_id actual_image_id app_user result nonowner_log
+  control_dir="$(mktemp -d /tmp/fg2-cleanup-control.XXXXXX)"
+  suffix="${control_dir##*.}"
+  success_out="$(mktemp -d /tmp/fg2-full-pg17.cleanup-success.XXXXXX)"
+  success_run="$success_out/run"
+  failure_out="$(mktemp -d /tmp/fg2-full-pg17.cleanup-failure.XXXXXX)"
+  failure_run="$failure_out/run"
+  symlink_out="$(mktemp -d /tmp/fg2-full-pg17.cleanup-symlink.XXXXXX)"
+  symlink_run="$symlink_out/run"
+  target="$control_dir/external-target"
+  nonowner_log="$control_dir/nonowner.log"
+  printf 'keep-%s\n' "$suffix" >"$control_dir/sentinel"
+  mkdir "$success_run" "$failure_run" "$symlink_run" "$target"
+  chmod 711 "$success_out" "$failure_out" "$symlink_out"
+  chmod 1777 "$success_run" "$failure_run" "$symlink_run"
+  printf 'diagnostic evidence\n' >"$failure_out/evidence.txt"
+  printf 'outside sentinel\n' >"$target/preserve.txt"
+
+  actual_image_id="$(docker image inspect --format '{{.Id}}' "$APP_IMAGE")"
+  app_image_id="$APP_IMAGE_ID"
+  app_user="$(docker image inspect --format '{{.Config.User}}' "$APP_IMAGE")"
+  [[ "$actual_image_id" == "$app_image_id" && "$app_user" == '1000:1000' ]] || return 1
+
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 \
+    --mount "type=bind,src=$success_run,dst=/runner" "$APP_IMAGE" /bin/sh -ceu \
+    'mkdir -m700 /runner/fg2-provider-budget; printf state >/runner/fg2-provider-budget/state'
+  if docker run --pull=never --rm --network none --read-only --user 1001:1001 \
+    --mount "type=bind,src=$success_run,dst=/runner" "$APP_IMAGE" /bin/sh -ceu \
+    'rm -rf -- /runner/fg2-provider-budget' >"$nonowner_log" 2>&1; then
+    printf 'phase=fixture_cleanup_regression|result=FAIL|code=nonowner_unexpectedly_removed_budget\n' >&2
+    return 1
+  fi
+  [[ -d "$success_run/fg2-provider-budget" ]] || return 1
+  run_cleanup_trap_case "$success_out" "$success_run" 0 "$APP_IMAGE" "$APP_IMAGE_ID" || return 1
+  [[ ! -e "$success_out" && ! -L "$success_out" ]] || return 1
+
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 \
+    --mount "type=bind,src=$failure_run,dst=/runner" "$APP_IMAGE" /bin/sh -ceu \
+    'mkdir -m700 /runner/fg2-provider-budget; printf state >/runner/fg2-provider-budget/state'
+  result=0
+  run_cleanup_trap_case "$failure_out" "$failure_run" 23 "$APP_IMAGE" "$APP_IMAGE_ID" || result=$?
+  [[ "$result" == 23 && -f "$failure_out/evidence.txt" ]] || return 1
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 \
+    --mount "type=bind,src=$failure_run,dst=/runner,readonly" "$APP_IMAGE" /bin/sh -ceu \
+    'test "$(cat /runner/fg2-provider-budget/state)" = state'
+  cleanup_fixture_output "$failure_out" "$failure_run" 0 "$APP_IMAGE" "$APP_IMAGE_ID" >/dev/null || return 1
+
+  ln -s "$target" "$symlink_run/fg2-provider-budget"
+  result=0
+  run_cleanup_trap_case "$symlink_out" "$symlink_run" 0 "$APP_IMAGE" "$APP_IMAGE_ID" || result=$?
+  [[ "$result" == 1 && -f "$target/preserve.txt" && -L "$symlink_run/fg2-provider-budget" ]] || return 1
+  rm -f -- "$symlink_run/fg2-provider-budget"
+  rm -rf -- "$symlink_out"
+  [[ -f "$control_dir/sentinel" && "$(cat "$control_dir/sentinel")" == "keep-$suffix" ]] || return 1
+  rm -rf -- "$control_dir"
+  printf 'phase=fixture_cleanup_regression|result=PASS|success_trap=removed|failure_trap=preserved_exit_23|nonowner=denied|symlink_target=preserved|external_sentinel=preserved\n'
 }
 
 artifact_sha256() {
@@ -130,12 +274,7 @@ cleanup() {
   [[ -n "$pg_id" ]] && containers+=("$pg_id")
   if ((${#containers[@]})); then docker rm -f "${containers[@]}" >/dev/null 2>&1 || true; fi
   [[ -n "$net_id" ]] && docker network rm "$net_id" >/dev/null 2>&1 || true
-  if (( status == 0 )); then
-    rm -rf "$out"
-  else
-    printf 'phase=fixture_diagnostics|result=RETAINED|path=%s\n' "$out"
-  fi
-  exit "$status"
+  cleanup_and_exit "$status" "$out" "$run_dir" "$APP_IMAGE" "$APP_IMAGE_ID"
 }
 trap cleanup EXIT
 
@@ -157,6 +296,7 @@ for index in 0 1 2; do
   actual="$inspect_output"
   [[ "$actual" == "$expected" ]] || fail preflight IMAGE_PIN_MISMATCH
 done
+test_cleanup_ownership_and_traps || fail fixture_cleanup_regression CLEANUP_CONTRACT_FAILED
 for name in "$net" "$pg" "$pgrst"; do
   if docker network inspect "$name" >/dev/null 2>&1 || docker container inspect "$name" >/dev/null 2>&1; then
     fail preflight RANDOM_RESOURCE_COLLISION
@@ -188,11 +328,15 @@ pg_id="$(docker run --pull=never --detach --name "$pg" --network "$net" --networ
   --mount "type=bind,src=$FIXTURE/assert_state.sql,dst=/fixture/assert_state.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/prepare_refresh.sql,dst=/fixture/prepare_refresh.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/prepare_post272_recovery.sql,dst=/fixture/prepare_post272_recovery.sql,readonly" \
+  --mount "type=bind,src=$FIXTURE/seed_scheduled_alias_decision.sql,dst=/fixture/seed_scheduled_alias_decision.sql,readonly" \
+  --mount "type=bind,src=$FIXTURE/assert_scheduled_alias_postflight.sql,dst=/fixture/assert_scheduled_alias_postflight.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/assert_post272_recovery.sql,dst=/fixture/assert_post272_recovery.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/assert_fill_only_recovery.sql,dst=/fixture/assert_fill_only_recovery.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/inject_one_cleansing_failure.sql,dst=/fixture/inject_one_cleansing_failure.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260531_fase121_auto_generated.sql,dst=/fixture/20260531_fase121_auto_generated.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20261120120000_fg2_profile_onboarding_state.sql,dst=/fixture/20261120120000_fg2_profile_onboarding_state.sql,readonly" \
+  --mount "type=bind,src=$ROOT/db/migrations/20261208_fg2_sitemap_pending_receipt.sql,dst=/fixture/20261208_fg2_sitemap_pending_receipt.sql,readonly" \
+  --mount "type=bind,src=$ROOT/db/migrations/20261208_fg2_sitemap_window.sql,dst=/fixture/20261208_fg2_sitemap_window.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20261128000100_fg2_fill_only_recovery.sql,dst=/fixture/20261128000100_fg2_fill_only_recovery.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260828_h3_admin_auth.sql,dst=/fixture/20260828_h3_admin_auth.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260830_h3_expanded_contract.sql,dst=/fixture/20260830_h3_expanded_contract.sql,readonly" \
@@ -214,8 +358,15 @@ docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixt
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/fixture_schema.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260531_fase121_auto_generated.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261120120000_fg2_profile_onboarding_state.sql >/dev/null
+docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261208_fg2_sitemap_pending_receipt.sql >/dev/null
+docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261208_fg2_sitemap_window.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261128000100_fg2_fill_only_recovery.sql >/dev/null
-docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/seed_profiles.sql >/dev/null
+if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" != "1" ]]; then
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/seed_profiles.sql >/dev/null
+else
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -c \
+    "INSERT INTO auth.users (id, email) VALUES ('30000000-0000-0000-0000-000000000001', 'fixture-admin@fg2.invalid')" >/dev/null
+fi
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260828_h3_admin_auth.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260830_h3_expanded_contract.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260828_h3_admin_course_queue_view.sql >/dev/null
@@ -245,6 +396,7 @@ common_docker_args=(
   --env FG2_FIXTURE_PROVIDER_ADAPTER=1
   --env FG2_FIXTURE_RESPONSE_FILE=/workspace/tests/fg2_full_pipeline_pg17/responses_initial.json
   --env FG2_FIXTURE_EVENT_LOG=/run/fg2-http-events.jsonl
+  --env RUNNER_TEMP=/run
   --env GITHUB_EVENT_NAME=schedule --env GITHUB_REF=refs/heads/main
   --env GITHUB_SHA="$source_sha" --env GITHUB_RUN_ATTEMPT=1
   --env AUTOMATION_ENABLED=true --env PRODUCTION_WRITERS_PAUSED=false
@@ -254,8 +406,14 @@ common_docker_args=(
   --mount "type=bind,src=$ROOT/db,dst=/workspace/db,readonly"
   --mount "type=bind,src=$ROOT/tests,dst=/workspace/tests,readonly"
   --mount "type=bind,src=$ROOT/.github,dst=/workspace/.github,readonly"
+  --mount "type=bind,src=$alias_config_dir,dst=/workspace/config,readonly"
   --mount "type=bind,src=$run_dir,dst=/run"
 )
+if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
+  : "${FG2_291_REPLAY_EVIDENCE_DIR:?set the read-only run #291 evidence directory}"
+  [[ -d "$FG2_291_REPLAY_EVIDENCE_DIR" ]] || fail fg2_291_replay EVIDENCE_DIRECTORY_MISSING
+  common_docker_args+=(--mount "type=bind,src=$FG2_291_REPLAY_EVIDENCE_DIR,dst=/replay,readonly")
+fi
 approved_docker_args=("${common_docker_args[@]}")
 for index in "${!approved_docker_args[@]}"; do
   case "${approved_docker_args[$index]}" in
@@ -427,6 +585,20 @@ run_cli() {
 run_master() {
   local phase="$1" response_file="$2" run_id="$3"
   local manifest_sha log="$out/${phase}.log"
+  local crash_after_patch="${4:-0}" window_clock="${5:-current}"
+  local institution_slug="${6:-}"
+  local diagnostics_enabled=true
+  local institution_args=()
+  local fixture_trace_args=()
+  local response_path="/workspace/tests/fg2_full_pipeline_pg17/$response_file"
+  if [[ -n "$institution_slug" ]]; then
+    institution_args+=(--institution-slug "$institution_slug")
+    fixture_trace_args+=(--env FG2_FIXTURE_TRACE_FAILURE_FILE=/run/scheduled_alias_failure_diagnostics.jsonl)
+    diagnostics_enabled=false
+  fi
+  if [[ "$response_file" == 'sitemap-windows-responses.json' ]]; then
+    response_path="/run/$response_file"
+  fi
   # A prior container exports this file as UID 1000 and mode 0644. The host
   # runner may have a different UID, so replace the directory entry instead
   # of trying to truncate a file it does not own. The sticky bit lets the
@@ -434,19 +606,30 @@ run_master() {
   rm -f -- "$manifest"
   if ! docker run "${common_docker_args[@]}" \
       --env GITHUB_RUN_ID="$run_id" \
-      --env FG2_FIXTURE_RESPONSE_FILE="/workspace/tests/fg2_full_pipeline_pg17/$response_file" \
-      --env FG2_PROFILE_DIAGNOSTICS_ENABLED=true \
+      --env FG2_FIXTURE_CRASH_AFTER_SITEMAP_PATCH="$crash_after_patch" \
+      --env FG2_FIXTURE_SITEMAP_WINDOW_CLOCK="$window_clock" \
+      --env FG2_FIXTURE_RESPONSE_FILE="$response_path" \
+      --env FG2_PROFILE_DIAGNOSTICS_ENABLED="$diagnostics_enabled" \
       --env FG2_PROFILE_DIAGNOSTIC_SLUGS=fg2-ssr-onboard,fg2-ambiguous \
       --env FG2_PROFILE_DIAGNOSTIC_PERSIST_ENABLED=true \
       --env FG2_PROFILE_AUTO_ACTIVATE_VERIFIED=true \
-      --env FG2_FIXTURE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
+      --env FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
+      "${fixture_trace_args[@]}" \
       "$APP_IMAGE" /opt/venv/bin/python /workspace/tests/fg2_full_pipeline_pg17/run_entrypoint.py \
       /workspace/scripts/core/master_orchestrator.py --limit 10 --max-urls 10 --skip-cleansing \
-      --scheduled-cohort --cohort-manifest /run/fg2-cohort-manifest.json >"$log" 2>&1; then
+      --scheduled-cohort "${institution_args[@]}" \
+      --cohort-manifest /run/fg2-cohort-manifest.json >"$log" 2>&1; then
+    if [[ "$crash_after_patch" == "1" ]] && grep -q 'stage=harvester .*exit_code=79 ' "$log"; then
+      printf 'phase=%s|result=PASS|expected=process_exit_after_patch\n' "$phase"
+      return 0
+    fi
     printf 'phase=%s|result=FAIL|diagnostic_log=%s\n' "$phase" "$log"
     tail -n 100 "$log"
     grep -E '"boundary":"postgrest_api"' "$events" | tail -n 20 || true
     exit 2
+  fi
+  if [[ "$crash_after_patch" == "1" ]]; then
+    fail "$phase" CRASH_DID_NOT_PROPAGATE
   fi
   if ! manifest_sha="$(artifact_sha256 "$manifest")"; then
     fail "$phase" MANIFEST_EXPORT_NOT_READABLE
@@ -584,10 +767,23 @@ run_approved_master() {
 run_worker() {
   local phase="$1" script="$2" run_id="$3" expected_result="${4:-success}" recovery_source="${5:-false}"
   local selection_mode="${6:-rotation_prefix}"
+  local fixture_safe_public_origin="${7:-}"
   local manifest_sha manifest_b64 log
   local recovery_args=()
+  local fixture_dns_args=()
+  local worker_docker_args=("${common_docker_args[@]}")
+  if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
+    for index in "${!worker_docker_args[@]}"; do
+      if [[ "${worker_docker_args[$index]}" == "FG2_FIXTURE_RESPONSE_FILE="* ]]; then
+        worker_docker_args[$index]='FG2_FIXTURE_RESPONSE_FILE=/run/fg2-291-responses-baseline.json'
+      fi
+    done
+  fi
   if [[ "$recovery_source" == "true" ]]; then
     recovery_args+=(--env FG2_FIXTURE_RECOVERY_SOURCE=1)
+  fi
+  if [[ -n "$fixture_safe_public_origin" ]]; then
+    fixture_dns_args+=(--env FG2_FIXTURE_SAFE_PUBLIC_ORIGIN="$fixture_safe_public_origin")
   fi
   if ! manifest_sha="$(artifact_sha256 "$manifest")"; then
     fail "$phase" MANIFEST_INPUT_NOT_READABLE
@@ -596,8 +792,9 @@ run_worker() {
     fail "$phase" MANIFEST_INPUT_NOT_ENCODABLE
   fi
   log="$out/${phase}.log"
-  if docker run "${common_docker_args[@]}" \
+  if docker run "${worker_docker_args[@]}" \
       "${recovery_args[@]}" \
+      "${fixture_dns_args[@]}" \
       --env GITHUB_RUN_ID="$run_id" \
       --env FG2_APPROVED_LOT_SELECTION="$selection_mode" \
       --env FG2_FIXTURE_MANIFEST_B64="$manifest_b64" \
@@ -696,6 +893,15 @@ assert_counts() {
     -f /fixture/assert_state.sql >/dev/null
 }
 
+if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
+  # Reproduce the pinned schedule selection with a read-only product snapshot,
+  # PG17/PostgREST, synthetic HTML, and the local-only sanitized exception trace.
+  # shellcheck source=tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh
+  source "$FIXTURE/fg2_291_scheduled_replay.inc.sh"
+  printf 'phase=fg2_291_scheduled_replay|result=%s|network=internal_no_egress|pro_writes=0\n' "$FG2_291_REPLAY_RESULT"
+  exit 0
+fi
+
 if [[ "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" ]]; then
   # This opt-in replay binds the exact read-only snapshot and previously
   # captured public HTML/provider response supplied by the local operator.
@@ -713,6 +919,72 @@ docker run --pull=never --rm --network "$net" --read-only --tmpfs /tmp:rw,noexec
   "$APP_IMAGE" /opt/venv/bin/python -c 'import requests,sys; r=requests.get("http://postgrest:3000/",timeout=3); sys.exit(0 if r.status_code == 200 else 1)' \
   >/dev/null 2>&1 || fail postgrest POSTGREST_NOT_READY
 printf 'phase=postgrest_readiness|result=PASS|network=internal_no_egress\n'
+
+if [[ "${FG2_SCHEDULED_ALIAS_DECISION_E2E:-0}" == "1" ]]; then
+  if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" || "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" ]]; then
+    fail scheduled_alias_decision mode_conflict
+  fi
+  # Config-only synthetic owner decision exercises the ordinary schedule CLI,
+  # durable database lineage and Admin read path; the network is internal-only.
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+    -f /fixture/seed_scheduled_alias_decision.sql >/dev/null
+  if ! docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000100 \
+      "$APP_IMAGE" /opt/venv/bin/python \
+      /workspace/tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py \
+      >"$out/scheduled_alias_decision_build.log" 2>&1; then
+    tail -n 80 "$out/scheduled_alias_decision_build.log"
+    fail scheduled_alias_decision decision_build_failed
+  fi
+  grep -F 'phase=scheduled_alias_decision|result=PASS' "$out/scheduled_alias_decision_build.log"
+  cp -- "$run_dir/fg2_scheduled_alias_decisions.json" \
+    "$alias_config_dir/fg2_scheduled_alias_decisions.json"
+  chmod 644 "$alias_config_dir/fg2_scheduled_alias_decisions.json"
+
+  run_master scheduled_alias_window_1 responses_scheduled_alias.json 9000101 0 current fg2-scheduled-alias
+  cp -- "$manifest" "$run_dir/scheduled_alias_manifest_window_1.json"
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000101 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py \
+    /run/scheduled_alias_manifest_window_1.json 9000101 initial \
+    >"$out/scheduled_alias_manifest_window_1.log" 2>&1 \
+    || { cat "$out/scheduled_alias_manifest_window_1.log"; fail scheduled_alias_window_1 manifest_invalid; }
+  cat "$out/scheduled_alias_manifest_window_1.log"
+  run_worker scheduled_alias_window_1_cleansing cleansing_worker.py 9000101
+  assert_counts 3 1 1 3
+  run_worker scheduled_alias_window_1_enrichment enrichment_worker.py 9000101
+  assert_counts 3 1 1 3
+  run_worker scheduled_alias_window_1_sync sync_vector_worker.py 9000101 success false rotation_prefix https://synthetic-alias.example
+  assert_counts 3 1 1 3
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+    -f /fixture/assert_scheduled_alias_postflight.sql >/dev/null
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000101 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py \
+    >"$out/scheduled_alias_window_1_admin.log" 2>&1 \
+    || { cat "$out/scheduled_alias_window_1_admin.log"; fail scheduled_alias_window_1 admin_postflight_failed; }
+  cat "$out/scheduled_alias_window_1_admin.log"
+
+  run_master scheduled_alias_window_2 responses_scheduled_alias.json 9000102 0 current fg2-scheduled-alias
+  cp -- "$manifest" "$run_dir/scheduled_alias_manifest_window_2.json"
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py \
+    /run/scheduled_alias_manifest_window_2.json 9000102 refreshed \
+    >"$out/scheduled_alias_manifest_window_2.log" 2>&1 \
+    || { cat "$out/scheduled_alias_manifest_window_2.log"; fail scheduled_alias_window_2 manifest_invalid; }
+  cat "$out/scheduled_alias_manifest_window_2.log"
+  printf 'phase=scheduled_alias_window_2_downstream|result=PASS|reason=unchanged_refresh_noop|writes=0\n'
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+    -f /fixture/assert_scheduled_alias_postflight.sql >/dev/null
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py \
+    >"$out/scheduled_alias_window_2_admin.log" 2>&1 \
+    || { cat "$out/scheduled_alias_window_2_admin.log"; fail scheduled_alias_window_2 admin_postflight_failed; }
+  cat "$out/scheduled_alias_window_2_admin.log"
+  printf 'phase=scheduled_alias_decision_two_windows|result=PASS|runs=2|institutions=1|staging=3|courses=3|provider=fixture|external_network=none|public=0\n'
+  exit 0
+fi
 
 # Exercise actual onboarding classifier for all supported source types with
 # synthetic HTTP fixtures before the database-backed workflow stages.
@@ -751,13 +1023,67 @@ assert_counts 4 4 4 4
 
 # New profile now enters an ordinary schedule. No hardcoded course URL is
 # inserted; sitemap discovery must produce two fresh detail identities.
+if [[ "${FG2_SITEMAP_TWO_WINDOWS_ONLY:-0}" == "1" ]]; then
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py generate
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -c \
+    "INSERT INTO public.staging_raw (institution_id,url,status)
+     SELECT '20000000-0000-0000-0000-000000000001', 'https://ssr.fg2.example/archivo/' || i, 'discarded'
+       FROM generate_series(1,51) AS g(i)" >/dev/null
+  run_master sitemap_window_1 sitemap-windows-responses.json 9000011
+  cp -- "$manifest" "$run_dir/sitemap-window-1.json"
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py first
+  run_worker sitemap_window_1_cleansing cleansing_worker.py 9000011
+  run_worker sitemap_window_1_enrichment enrichment_worker.py 9000011
+  run_worker sitemap_window_1_sync sync_vector_worker.py 9000011
+  run_master sitemap_window_2 sitemap-windows-responses.json 9000012 0 later
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py second
+  run_worker sitemap_window_2_cleansing cleansing_worker.py 9000012
+  run_worker sitemap_window_2_enrichment enrichment_worker.py 9000012
+  run_worker sitemap_window_2_sync sync_vector_worker.py 9000012
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py admin
+  windows_postflight="$(docker exec "$pg" psql -X -U postgres -d "$DATABASE" -Atqc \
+    "SELECT NOT EXISTS (SELECT 1 FROM public.courses_public_effective)
+      AND NOT EXISTS (SELECT 1 FROM public.fg2_sitemap_windows WHERE state IS NOT NULL)
+      AND NOT has_table_privilege('anon','public.fg2_sitemap_windows','SELECT')
+      AND NOT has_table_privilege('authenticated','public.fg2_sitemap_windows','SELECT')")"
+  [[ "$windows_postflight" == "t" ]] || fail sitemap_windows_postflight PUBLICATION_OR_CHECKPOINT_DRIFT
+  printf 'phase=sitemap_windows_postflight|result=PASS|public=0|checkpoint=closed|acl=private\n'
+  exit 0
+fi
+
+if [[ "${FG2_SITEMAP_RECEIPT_CRASH_ONLY:-0}" == "1" ]]; then
+  run_master run_2_ssr_crash responses_initial.json 9000002 1
+  crash_staging_id="$(docker exec "$pg" psql -X -U postgres -d "$DATABASE" -Atqc \
+    "SELECT id FROM public.staging_raw WHERE status='pending' AND fg2_sitemap_pending_receipt->'context'->>'run_id'='9000002'")"
+  [[ "$crash_staging_id" =~ ^[0-9a-f-]{36}$ ]] || fail sitemap_receipt_crash PENDING_RECEIPT_NOT_UNIQUE
+  docker run "${common_docker_args[@]}" --env FG2_CRASH_STAGING_ID="$crash_staging_id" \
+    "$APP_IMAGE" /opt/venv/bin/python -c 'import json,os; p=json.load(open("/run/fg2-cohort-manifest.json")); assert not any(e["staging_id"] == os.environ["FG2_CRASH_STAGING_ID"] for e in p["entries"])'
+fi
 run_master run_2_ssr_harvest responses_initial.json 9000002
+if [[ "${FG2_SITEMAP_RECEIPT_CRASH_ONLY:-0}" == "1" ]]; then
+  docker run "${common_docker_args[@]}" --env FG2_CRASH_STAGING_ID="$crash_staging_id" \
+    "$APP_IMAGE" /opt/venv/bin/python -c 'import json,os; p=json.load(open("/run/fg2-cohort-manifest.json")); assert sum(e["staging_id"] == os.environ["FG2_CRASH_STAGING_ID"] for e in p["entries"]) == 1'
+fi
 run_worker run_2_cleansing cleansing_worker.py 9000002
 assert_counts 6 6 4 4
 run_worker run_2_enrichment enrichment_worker.py 9000002
 assert_counts 6 6 6 4
 run_worker run_2_sync sync_vector_worker.py 9000002
 assert_counts 6 6 6 6
+
+if [[ "${FG2_SITEMAP_RECEIPT_CRASH_ONLY:-0}" == "1" ]]; then
+  crash_assertion="$(docker exec "$pg" psql -X -U postgres -d "$DATABASE" -Atqc \
+    "SELECT (SELECT count(*) FROM public.staging_raw WHERE id='$crash_staging_id' AND status='processed')=1
+         AND (SELECT count(*) FROM public.cleansed_programs WHERE staging_id='$crash_staging_id' AND status='enriched')=1
+         AND (SELECT count(*) FROM public.courses_public_effective)=0")"
+  [[ "$crash_assertion" == "t" ]] || fail sitemap_receipt_crash DOWNSTREAM_ASSERTION_FAILED
+  printf 'phase=scheduled_sitemap_receipt_crash|result=PASS|restored_entry=1|downstream=sync|public=0\n'
+  exit 0
+fi
 
 # Create one local synthetic editorial publication with a manual override to
 # prove the refresh writer preserves existing editorial ownership.
@@ -880,11 +1206,11 @@ events = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().spl
 run_id = os.environ["FG2_PROVIDER_RUN_ID"]
 requests = [event for event in events if event.get("boundary") == "provider_loopback" and event.get("run_id") == run_id]
 providers = {event.get("provider") for event in requests}
-if providers != {"OpenAI", "Cloudflare"} or not requests:
-    raise SystemExit("phase=post272_provider_failure|result=FAIL|code=fallback_path_not_exercised")
-if any(event.get("status") != 503 or event.get("valid_schema_request") is not True for event in requests):
+if providers != {"OpenAI"} or len(requests) != 1:
+    raise SystemExit("phase=post272_provider_failure|result=FAIL|code=openai_only_failure_path_mismatch")
+if requests[0].get("status") != 503 or requests[0].get("valid_schema_request") is not True:
     raise SystemExit("phase=post272_provider_failure|result=FAIL|code=provider_failure_fixture_mismatch")
-print(f"phase=post272_provider_failure|result=PASS|providers=OpenAI,Cloudflare|requests={len(requests)}|mock_rejected=true")
+print(f"phase=post272_provider_failure|result=PASS|providers=OpenAI|requests={len(requests)}|cloudflare_requests=0|mock_rejected=true")
 PY
   then
     cat "$log"

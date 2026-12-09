@@ -18,6 +18,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 env:
   # Compare protected paths against the trusted target branch for each event;
@@ -602,7 +603,16 @@ jobs:
             printf '%s\n' "$disallowed_after_candidate" | sed 's/^/::error::change after verified H2 candidate is not allowed for main gate: /'
             exit 1
           fi
-          run_id="$(python3 -c "import json; print(json.load(open('$evidence'))['run_id'])")"
+          run_id="$(python3 - <<'PY'
+          import json
+
+          evidence = json.load(open('.context/operaciones/h2_main_production_expand_evidence.json', encoding='utf-8'))
+          run_id = evidence.get('run_id')
+          if type(run_id) is not int or run_id != 42170267471:
+              raise SystemExit('historical H2 run id differs from the immutable v1 record')
+          print(run_id)
+          PY
+          )"
           api="https://api.github.com/repos/${REPOSITORY}/actions/runs/${run_id}"
           curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$api" > run.json
           python3 - <<'PY'
@@ -621,46 +631,167 @@ jobs:
               raise SystemExit('workflow run must be workflow_dispatch')
           PY
           jobs_api="https://api.github.com/repos/${REPOSITORY}/actions/runs/${run_id}/jobs"
-          artifacts_api="https://api.github.com/repos/${REPOSITORY}/actions/runs/${run_id}/artifacts"
           curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$jobs_api" > jobs.json
-          curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$artifacts_api" > artifacts.json
           python3 - <<'PY'
           import json
           evidence = json.load(open('.context/operaciones/h2_main_production_expand_evidence.json'))
           jobs = json.load(open('jobs.json')).get('jobs', [])
-          artifacts = json.load(open('artifacts.json')).get('artifacts', [])
           required_jobs = {'Apply pending migrations', 'Verify target schema'}
           successful_jobs = {job.get('name') for job in jobs if job.get('conclusion') == 'success'}
           missing_jobs = sorted(required_jobs - successful_jobs)
           if missing_jobs:
               raise SystemExit(f'missing successful DB Sync jobs: {missing_jobs}')
-          expected_artifact = f"h2-production-expand-verify-{evidence['candidate_sha']}"
-          matching = [artifact for artifact in artifacts if artifact.get('name') == expected_artifact]
-          if not matching:
-              raise SystemExit(f'missing H2 production expand verify artifact: {expected_artifact}')
-          with open('artifact_url.txt', 'w', encoding='utf-8') as handle:
-              handle.write(matching[0]['archive_download_url'])
           PY
-          artifact_url="$(cat artifact_url.txt)"
-          curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" "$artifact_url" > artifact.zip
-          python3 - <<'PY'
+          v2_evidence=".context/operaciones/h2_main_production_evidence_v2.json"
+          test -f "$v2_evidence"
+          if git diff --quiet "$PR_BASE_SHA" "$PR_HEAD_SHA" -- "$v2_evidence"; then
+            python3 scripts/security/validate_h2_main_evidence_v2.py \
+              --base-sha "$PR_BASE_SHA" --head-sha "$PR_HEAD_SHA"
+          else
+            python3 - "$v2_evidence" > h2-v2-source-ids.txt <<'PY'
           import json
-          import zipfile
+          import pathlib
+          import sys
 
-          committed = json.load(open('.context/operaciones/h2_main_production_expand_evidence.json'))
-          with zipfile.ZipFile('artifact.zip') as archive:
-              names = archive.namelist()
-              required_names = {
-                  'h2-production-expand-verify-evidence.json',
-                  'supabase-security-advisors.json',
-                  'supabase-performance-advisors.json',
-              }
-              if set(names) != required_names:
-                  raise SystemExit(f'unexpected artifact contents: {names}')
-              artifact = json.loads(archive.read('h2-production-expand-verify-evidence.json').decode('utf-8'))
-          if artifact != committed:
-              raise SystemExit('committed H2 expand evidence differs from DB Sync artifact')
+          from scripts.security.h2_pro_evidence_v2 import github_live_lookup_ids
+
+          envelope = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+          for value in github_live_lookup_ids(envelope):
+              print(value)
           PY
+            mapfile -t current_ids < h2-v2-source-ids.txt
+            test "${#current_ids[@]}" -eq 2
+            current_run_id="${current_ids[0]}"
+            current_artifact_id="${current_ids[1]}"
+            source_format="$(python3 - <<'PY'
+          import json
+
+          source = json.load(open('.context/operaciones/h2_main_production_evidence_v2.json', encoding='utf-8')).get('source_artifact', {})
+          print(source.get('format', 'sanitized-v2-live-artifact'))
+          PY
+          )"
+            current_run_api="https://api.github.com/repos/${REPOSITORY}/actions/runs/${current_run_id}"
+            curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "$current_run_api" > h2-v2-run.json
+            curl -fsSL -D h2-v2-jobs.headers -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "${current_run_api}/jobs?per_page=100" > h2-v2-jobs.json
+            if grep -Eiq 'rel="next"' h2-v2-jobs.headers; then
+              echo "GitHub workflow jobs API pagination is required; fail closed instead of accepting a partial job list" >&2
+              exit 1
+            fi
+            curl -fsSL -D h2-v2-artifacts.headers -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "${current_run_api}/artifacts?per_page=100" > h2-v2-artifacts.json
+            if grep -Eiq 'rel="next"' h2-v2-artifacts.headers; then
+              echo "GitHub workflow artifacts API pagination is required; fail closed instead of accepting a partial artifact list" >&2
+              exit 1
+            fi
+            curl -fsSL -D h2-v2-reviews.headers -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${REPOSITORY}/pulls/${PR_NUMBER}/reviews?per_page=100" > h2-v2-reviews.json
+            if grep -Eiq 'rel="next"' h2-v2-reviews.headers; then
+              echo "GitHub PR reviews API pagination is required; fail closed instead of accepting a partial review list" >&2
+              exit 1
+            fi
+            artifact_url="$(python3 - "$current_artifact_id" "$current_run_id" "$REPOSITORY" <<'PY'
+          import json
+          import re
+          import sys
+
+          wanted = int(sys.argv[1])
+          run_id = int(sys.argv[2])
+          repository = sys.argv[3]
+          if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
+              raise SystemExit('GitHub repository identity is invalid')
+          payload = json.load(open('h2-v2-artifacts.json', encoding='utf-8'))
+          artifacts = payload.get('artifacts')
+          if not isinstance(artifacts, list) or payload.get('total_count') != len(artifacts):
+              raise SystemExit('GitHub artifacts API response is incomplete or pagination is required')
+          matches = [item for item in artifacts if item.get('id') == wanted]
+          envelope = json.load(open('.context/operaciones/h2_main_production_evidence_v2.json', encoding='utf-8'))
+          expected_name = envelope['source_artifact'].get('name')
+          if len(matches) != 1 or matches[0].get('name') != expected_name:
+              raise SystemExit('expected exactly one current H2 Verify artifact bound to the attestation source')
+          if matches[0].get('expired') is not False:
+              raise SystemExit('current H2 Verify artifact is expired or unavailable')
+          if not re.fullmatch(r'sha256:[0-9a-f]{64}', str(matches[0].get('digest', ''))):
+              raise SystemExit('current H2 Verify artifact digest is missing or invalid')
+          print(f'https://api.github.com/repos/{repository}/actions/artifacts/{wanted}/zip')
+          PY
+          )"
+            curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
+              "$artifact_url" > h2-v2-live-artifact.zip
+            extra_h2_args=()
+            if [ "$source_format" = "legacy-v1-verify-only-derived" ]; then
+              source_candidate="$(python3 -c "import json; print(json.load(open('.context/operaciones/h2_main_production_evidence_v2.json', encoding='utf-8'))['current_verification']['candidate_sha'])")"
+              workflow_path="$(python3 -c "import json; print(json.load(open('.context/operaciones/h2_main_production_evidence_v2.json', encoding='utf-8'))['source_artifact']['workflow_path'])")"
+              workflow_blob_expected="$(python3 -c "import json; print(json.load(open('.context/operaciones/h2_main_production_evidence_v2.json', encoding='utf-8'))['source_artifact']['workflow_blob_sha'])")"
+              test "$workflow_path" = ".github/workflows/db-sync-to-pro.yml"
+              printf '%s' "$source_candidate" | grep -Eq '^[0-9a-f]{40}$'
+              printf '%s' "$workflow_blob_expected" | grep -Eq '^[0-9a-f]{40}$'
+              git cat-file -e "${source_candidate}^{commit}"
+              workflow_blob_actual="$(git rev-parse "${source_candidate}:${workflow_path}")"
+              test "$workflow_blob_actual" = "$workflow_blob_expected"
+              curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${REPOSITORY}/pulls/${PR_NUMBER}" > h2-v2-pr-raw.json
+              python3 - "$REPOSITORY" <<'PY'
+          import json
+          import sys
+
+          repository = sys.argv[1]
+          raw = json.load(open('h2-v2-pr-raw.json', encoding='utf-8'))
+          head = raw.get('head') or {}
+          base = raw.get('base') or {}
+          head_repo = (head.get('repo') or {}).get('full_name')
+          base_repo = (base.get('repo') or {}).get('full_name')
+          normalized = {
+              'number': raw.get('number'),
+              'state': raw.get('state'),
+              'base_ref': base.get('ref'),
+              'same_repo': head_repo == repository and base_repo == repository,
+              'head_sha': head.get('sha'),
+          }
+          with open('h2-v2-pr.json', 'w', encoding='utf-8') as output:
+              json.dump(normalized, output, ensure_ascii=True, sort_keys=True)
+              output.write('\n')
+          PY
+              job_ids="$(python3 - <<'PY'
+          import json
+
+          jobs = json.load(open('h2-v2-jobs.json', encoding='utf-8')).get('jobs', [])
+          required = {'Report pending migrations', 'Apply pending migrations', 'Verify target schema'}
+          found = {}
+          for job in jobs:
+              name = job.get('name')
+              if name in required:
+                  if name in found or type(job.get('id')) is not int or job['id'] <= 0:
+                      raise SystemExit('legacy H2 Verify job identity is missing or duplicated')
+                  found[name] = job['id']
+          if set(found) != required:
+              raise SystemExit('legacy H2 Verify job logs are unavailable')
+          print(found['Report pending migrations'])
+          print(found['Apply pending migrations'])
+          print(found['Verify target schema'])
+          PY
+          )"
+              mapfile -t h2_job_ids <<< "$job_ids"
+              test "${#h2_job_ids[@]}" -eq 3
+              python3 scripts/security/fetch_h2_v1_job_log_markers.py \
+                --repository "$REPOSITORY" --report-job-id "${h2_job_ids[0]}" \
+                --apply-job-id "${h2_job_ids[1]}" --verify-job-id "${h2_job_ids[2]}" \
+                --output h2-v1-job-log-markers.json
+              extra_h2_args+=(--job-logs-json h2-v1-job-log-markers.json \
+                --pr-json h2-v2-pr.json --workflow-path "$workflow_path" \
+                --workflow-blob-sha "$workflow_blob_actual")
+            elif [ "$source_format" != "sanitized-v2-live-artifact" ]; then
+              echo "H2 evidence source format is not supported" >&2
+              exit 1
+            fi
+            python3 scripts/security/validate_h2_main_evidence_v2.py \
+              --base-sha "$PR_BASE_SHA" --head-sha "$PR_HEAD_SHA" \
+              --run-json h2-v2-run.json --jobs-json h2-v2-jobs.json \
+              --artifacts-json h2-v2-artifacts.json --reviews-json h2-v2-reviews.json \
+              --live-artifact-zip h2-v2-live-artifact.zip --pr-number "$PR_NUMBER" \
+              "${extra_h2_args[@]}"
+          fi
 
   security-audit:
     name: security-audit

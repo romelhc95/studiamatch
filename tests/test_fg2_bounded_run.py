@@ -25,13 +25,16 @@ from scripts.core.fg2_bounded_run import (
     SourceBlocked,
     UnsafePublicTarget,
     append_manifest_entry,
+    append_manifest_alias_resolution,
     append_manifest_blocker,
+    append_manifest_discovery_row,
     cleansed_url_sha256,
     cleansed_url_sha256_for_record,
     initialize_manifest,
     manifest_file_sha256,
     load_manifest_b64,
     require_manifest_sha256,
+    scheduled_alias_identity_binding,
     stable_json_sha256,
     uuid_in_filter,
     update_manifest_institution,
@@ -955,12 +958,21 @@ def test_manifest_rejects_hash_drift_unknown_ids_and_non_candidate_limits(tmp_pa
         FG2CohortManifest.load(path, expected_sha256=digest)
 
 
-@pytest.mark.parametrize("result", ["preflight_passed", "no_op", "failed"])
-def test_manifest_rejects_downstream_entries_without_a_harvest_result(result: str) -> None:
+@pytest.mark.parametrize(
+    ("result", "expected_error"),
+    [
+        ("preflight_passed", "not eligible for downstream work"),
+        ("no_op", "NOOP must include a justified successful-fetch reason"),
+        ("failed", "not eligible for downstream work"),
+    ],
+)
+def test_manifest_rejects_downstream_entries_without_a_harvest_result(
+    result: str, expected_error: str
+) -> None:
     payload = _manifest_payload()
     payload["institutions"][0]["result"] = result
 
-    with pytest.raises(InvalidControlledRun, match="not eligible for downstream work"):
+    with pytest.raises(InvalidControlledRun, match=expected_error):
         FG2CohortManifest.from_payload(payload)
 
 
@@ -1017,6 +1029,110 @@ def test_manifest_rejects_duplicate_and_out_of_cohort_records(tmp_path: Path) ->
         )
 
 
+def test_manifest_binds_lineage_resolved_staging_aliases_and_rejects_unsafe_repeats(tmp_path: Path) -> None:
+    path = tmp_path / "fg2_alias_resolution.json"
+    initialize_manifest(
+        path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_ID,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    resolution = {
+        "institution_id": INSTITUTION_ID,
+        "url_sha256": "d" * 64,
+        "selected_staging_id": STAGING_ID,
+        "ignored_staging_ids": ["40000000-0000-0000-0000-000000000002"],
+        "basis": "unique_complete_downstream_lineage",
+        "cleansed_id": "50000000-0000-0000-0000-000000000001",
+        "enriched_id": "60000000-0000-0000-0000-000000000001",
+        "course_id": "70000000-0000-0000-0000-000000000001",
+    }
+
+    append_manifest_alias_resolution(path, resolution)
+    accepted = FG2CohortManifest.load(path, allow_empty=True)
+    assert accepted.payload["resolved_staging_aliases"] == [resolution]
+    assert append_manifest_alias_resolution(path, resolution) == manifest_file_sha256(path)
+    append_manifest_discovery_row(path, {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": STAGING_ID,
+        "url_sha256": "e" * 64,
+        "initial_status": "processed",
+        "content_sha256": "a" * 64,
+        "kind": "refresh_existing",
+        "course_id": resolution["course_id"],
+    })
+    append_manifest_entry(path, {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": STAGING_ID,
+        "course_id": resolution["course_id"],
+        "url_sha256": "e" * 64,
+        "cleansed_url_sha256": "f" * 64,
+        "content_sha256": "b" * 64,
+        "kind": "refresh_existing",
+    })
+    accepted_refresh = FG2CohortManifest.load(path, allow_empty=True)
+    assert accepted_refresh.staging_ids == (STAGING_ID,)
+
+    payload = json.loads(json.dumps(accepted_refresh.payload))
+    payload["entries"][0]["course_id"] = "70000000-0000-0000-0000-000000000099"
+    with pytest.raises(InvalidControlledRun, match="selected entry changed course lineage"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = json.loads(json.dumps(accepted_refresh.payload))
+    ignored_id = resolution["ignored_staging_ids"][0]
+    payload["discovery_rows"].append({
+        "institution_id": INSTITUTION_ID,
+        "staging_id": ignored_id,
+        "url_sha256": "1" * 64,
+        "initial_status": "processed",
+        "content_sha256": "2" * 64,
+        "kind": "refresh_existing",
+        "course_id": resolution["course_id"],
+    })
+    payload["entries"].append({
+        "institution_id": INSTITUTION_ID,
+        "staging_id": ignored_id,
+        "course_id": resolution["course_id"],
+        "url_sha256": "1" * 64,
+        "cleansed_url_sha256": "2" * 64,
+        "content_sha256": "3" * 64,
+        "kind": "refresh_existing",
+    })
+    with pytest.raises(InvalidControlledRun, match="repeats a protected identity"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = dict(accepted_refresh.payload)
+    payload["resolved_staging_aliases"] = [
+        {**resolution, "basis": "first_row_wins"}
+    ]
+    with pytest.raises(InvalidControlledRun, match="evidence is malformed"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = dict(accepted_refresh.payload)
+    payload["resolved_staging_aliases"] = [resolution, dict(resolution)]
+    with pytest.raises(InvalidControlledRun, match="repeats a protected identity"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+
+def test_manifest_rejects_noop_without_successful_request_evidence() -> None:
+    payload = _manifest_payload()
+    payload["institutions"][0].update({
+        "result": "no_op",
+        "result_reason": "successful_fetch_no_new_course_rows",
+        "http_requests": 0,
+    })
+    with pytest.raises(InvalidControlledRun, match="successful source outcome requires HTTP and URL progress"):
+        FG2CohortManifest.from_payload(payload)
+
+
 def _eligible_institution_and_profile() -> tuple[dict, dict]:
     return (
         {
@@ -1057,6 +1173,50 @@ def test_profile_preflight_checks_all_gates_and_normalizes_seeds_without_network
     profile_as_json["seed_urls"] = json.dumps(profile["seed_urls"])
     json_result = validate_controlled_profile(institution, profile_as_json)
     assert json_result["profile_sha256"] == result["profile_sha256"]
+
+
+def test_scheduled_alias_decision_digest_is_bound_to_profile_only_for_scheduled_runs() -> None:
+    institution, profile = _eligible_institution_and_profile()
+    baseline = validate_controlled_profile(institution, profile, scheduled_cohort=True)
+    decision_a = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="a" * 64
+    )
+    decision_b = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="b" * 64
+    )
+
+    assert baseline["profile_sha256"] != decision_a["profile_sha256"]
+    assert decision_a["profile_sha256"] != decision_b["profile_sha256"]
+    assert decision_a["seed_sha256"] == decision_b["seed_sha256"] == baseline["seed_sha256"]
+    with pytest.raises(InvalidControlledRun, match="scheduled alias decision binding is invalid"):
+        validate_controlled_profile(
+            institution, profile, scheduled_alias_decisions_sha256="a" * 64
+        )
+
+
+def test_scheduled_alias_identity_binding_survives_refresh_state_but_not_identity_drift() -> None:
+    row = {
+        "id": "40000000-0000-0000-0000-000000000021",
+        "institution_id": INSTITUTION_ID,
+        "url": "https://institution.example/programs/offer",
+        "status": "processed",
+        "content_hash": "a" * 64,
+        "effective_url": "https://institution.example/programs/offer",
+        "canonical_url": "https://institution.example/programs/offer",
+    }
+    initial = scheduled_alias_identity_binding(row)
+    refreshed = scheduled_alias_identity_binding({
+        **row,
+        "status": "processed",
+        "content_hash": "b" * 64,
+    })
+    drifted = scheduled_alias_identity_binding({
+        **row,
+        "canonical_url": "https://institution.example/programs/another-offer",
+    })
+
+    assert initial == refreshed
+    assert initial != drifted
 
 
 def test_controlled_preflight_does_not_infer_discovery_from_pipeline_ready() -> None:

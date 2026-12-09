@@ -236,6 +236,123 @@ BEGIN
 END;
 $$;
 
+\ir ../../db/migrations/20260827_h2_pro_enable_legacy_cohort_rls.sql
+\ir ../../db/migrations/20261206_h2_pro_verify_current_observation.sql
+
+-- h2_current_observation_identity_case
+-- A live current observation may differ from the immutable historical cohort.
+-- New pending-review rows and inactive legacy rows remain excluded from the view.
+UPDATE public.courses
+   SET is_active = false
+ WHERE id IN (
+       '20000000-0000-0000-0000-000000000001',
+       '20000000-0000-0000-0000-000000000002'
+   );
+
+INSERT INTO public.courses (
+    id, institution_id, category_id, name, slug, url, mode, duration, category,
+    is_active, is_verified, provider_used, is_mock_data
+)
+VALUES
+    ('40000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'New pending 1', 'new-pending-1', 'https://inst-a.example/new-pending-1', 'Remoto', '1 mes', 'Data', true, true, 'real', false),
+    ('40000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'New pending 2', 'new-pending-2', 'https://inst-a.example/new-pending-2', 'Remoto', '1 mes', 'Data', true, true, 'real', false);
+
+INSERT INTO public.course_editorial_state (course_id, editorial_status, quality_status, availability_status)
+VALUES
+    ('40000000-0000-0000-0000-000000000001', 'pending_review', 'complete', 'unknown'),
+    ('40000000-0000-0000-0000-000000000002', 'pending_review', 'complete', 'unknown');
+
+DO $$
+DECLARE
+    result JSONB;
+    frozen_digest TEXT;
+BEGIN
+    SELECT max(snapshot_ids_sha256)
+      INTO frozen_digest
+      FROM private.h2_legacy_public_course_cohort;
+    SELECT public.h2_verify_expand_compat(224, frozen_digest) INTO result;
+
+    IF (result ->> 'historical_cohort_count')::INTEGER <> 224
+       OR (result ->> 'cohort_count')::INTEGER <> 224
+       OR result ->> 'cohort_digest' IS DISTINCT FROM frozen_digest THEN
+        RAISE EXCEPTION 'H2 historical cohort identity was rewritten';
+    END IF;
+    IF (result ->> 'current_eligible_count')::INTEGER <> 224
+       OR result ->> 'current_eligible_digest' IS NOT DISTINCT FROM frozen_digest THEN
+        RAISE EXCEPTION 'H2 current eligibility was collapsed into frozen history';
+    END IF;
+    IF (result ->> 'expected_effective_count')::INTEGER <> 222
+       OR (result ->> 'effective_count')::INTEGER <> 222
+       OR (result ->> 'missing_count')::INTEGER <> 0
+       OR (result ->> 'unexpected_count')::INTEGER <> 0 THEN
+        RAISE EXCEPTION 'H2 effective visibility did not match current editorial eligibility';
+    END IF;
+    IF (result ->> 'new_eligible_not_strict_public_count')::INTEGER <> 2
+       OR EXISTS (
+           SELECT 1
+             FROM public.courses_public_effective
+            WHERE id IN (
+                '40000000-0000-0000-0000-000000000001',
+                '40000000-0000-0000-0000-000000000002'
+            )
+       ) THEN
+        RAISE EXCEPTION 'new eligible pending-review courses remain excluded';
+    END IF;
+    IF (result ->> 'inactive_frozen_legacy_count')::INTEGER <> 2
+       OR EXISTS (
+           SELECT 1
+             FROM public.courses_public_effective
+            WHERE id IN (
+                '20000000-0000-0000-0000-000000000001',
+                '20000000-0000-0000-0000-000000000002'
+            )
+       ) THEN
+        RAISE EXCEPTION 'inactive frozen legacy courses remain excluded';
+    END IF;
+    RAISE NOTICE 'H2_CURRENT_OBSERVATION_RESULT historical=% current=% current_digest_differs=% effective=% pending_new=% inactive_legacy=%',
+        result ->> 'historical_cohort_count',
+        result ->> 'current_eligible_count',
+        (result ->> 'current_eligible_digest') IS DISTINCT FROM (result ->> 'cohort_digest'),
+        result ->> 'effective_count',
+        result ->> 'new_eligible_not_strict_public_count',
+        result ->> 'inactive_frozen_legacy_count';
+END;
+$$;
+
+DELETE FROM public.course_editorial_state
+ WHERE course_id IN (
+       '40000000-0000-0000-0000-000000000001',
+       '40000000-0000-0000-0000-000000000002'
+   );
+DELETE FROM public.courses
+ WHERE id IN (
+       '40000000-0000-0000-0000-000000000001',
+       '40000000-0000-0000-0000-000000000002'
+   );
+UPDATE public.courses
+   SET is_active = true
+ WHERE id IN (
+       '20000000-0000-0000-0000-000000000001',
+       '20000000-0000-0000-0000-000000000002'
+   );
+
+DO $$
+DECLARE
+    result JSONB;
+    frozen_digest TEXT;
+BEGIN
+    SELECT max(snapshot_ids_sha256)
+      INTO frozen_digest
+      FROM private.h2_legacy_public_course_cohort;
+    SELECT public.h2_verify_expand_compat(224, frozen_digest) INTO result;
+    IF (result ->> 'current_eligible_count')::INTEGER <> 224
+       OR result ->> 'current_eligible_digest' IS DISTINCT FROM frozen_digest
+       OR (result ->> 'effective_count')::INTEGER <> 224 THEN
+        RAISE EXCEPTION 'H2 verifier did not recover the unchanged current observation';
+    END IF;
+END;
+$$;
+
 SELECT count(*) AS effective_public_count FROM public.courses_public_effective;
 SELECT 1 / CASE WHEN count(*) = 224 THEN 1 ELSE 0 END AS assert_effective_public_count FROM public.courses_public_effective;
 SELECT 1 / CASE WHEN count(*) = 0 THEN 1 ELSE 0 END AS assert_effective_canary_hidden FROM public.courses_public_effective WHERE slug = 'release-canary';

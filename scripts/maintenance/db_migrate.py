@@ -41,11 +41,15 @@ from maintenance.pro_h3_migration_manifest import (
     FG2_MODALITY_PROVENANCE_MANIFEST_NAME,
     FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME,
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME,
+    H2_EXPAND_BASELINE_MIGRATIONS,
+    H2_CURRENT_OBSERVATION_MIGRATION,
     validate_fg2_modality_provenance_manifest_tree,
     validate_fg2_fill_only_recovery_manifest_tree,
     validate_fg2_profile_onboarding_manifest_tree,
     validate_h3_manifest_tree,
     validate_h2_cohort_inputs,
+    validate_h2_current_observation_manifest_tree,
+    validate_h2_verification_result,
 )
 
 
@@ -144,6 +148,11 @@ def resolve_requested_migrations(args, parser):
     if args.manifest == H3_PRO_MANIFEST_NAME:
         try:
             validate_h3_manifest_tree(MIGRATIONS_DIR)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    if args.manifest == "h2-expand-compat":
+        try:
+            validate_h2_current_observation_manifest_tree(MIGRATIONS_DIR)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
     if args.manifest == FG2_PROFILE_ONBOARDING_MANIFEST_NAME:
@@ -414,26 +423,29 @@ def assert_h3_expand_preapply_guard(db):
         )
 
     result = response.json() if response.content else None
-    expected_contract = {
-        "eligible_count": expected_count,
-        "cohort_count": expected_count,
-        "effective_count": expected_count,
-        "missing_count": 0,
-        "unexpected_count": 0,
-        "cohort_digest": expected_digest,
-        "public_column_count": 28,
-        "private_column_count": 0,
-        "security_invoker": True,
-        "rls_tables_count": 3,
-        "direct_courses_public": True,
-    }
-    if not isinstance(result, dict) or any(
-        result.get(key) != value for key, value in expected_contract.items()
-    ):
+    contract_errors = validate_h2_verification_result(
+        result,
+        expected_count,
+        expected_digest,
+        expected_direct_courses_public=True,
+    )
+    if contract_errors:
         raise RuntimeError(
-            "H3 expand precondition failed: H2 aggregate/schema contract differs; "
+            "H3 expand precondition failed: H2 frozen-history/current-visibility contract differs; "
+            f"{contract_errors}; "
             "no H3 migration was applied"
         )
+
+
+def requires_h2_expand_baseline_guard(applied_migrations, pending_migrations) -> bool:
+    """Keep the initial capture guard for any original H2 migration; skip it only for the additive verifier refresh."""
+    applied = set(applied_migrations)
+    pending = set(pending_migrations)
+    if not pending:
+        return False
+    if not set(H2_EXPAND_BASELINE_MIGRATIONS).issubset(applied):
+        return True
+    return pending != {H2_CURRENT_OBSERVATION_MIGRATION}
 
 
 def main():
@@ -492,7 +504,13 @@ def main():
         print("  ✅ No hay migrations pendientes. Todo al día.")
         sys.exit(0)
 
-    if args.env == "pro" and args.manifest == "h2-expand-compat" and not args.dry_run:
+    pending_names = {extract_name(path) for path in pending}
+    if (
+        args.env == "pro"
+        and args.manifest == "h2-expand-compat"
+        and not args.dry_run
+        and requires_h2_expand_baseline_guard(applied, pending_names)
+    ):
         assert_h2_expand_preapply_guard(db)
     if args.env == "pro" and args.manifest == H3_PRO_MANIFEST_NAME and not args.dry_run:
         assert_h3_expand_preapply_guard(db)

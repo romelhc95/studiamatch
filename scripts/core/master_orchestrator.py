@@ -19,6 +19,7 @@ from scripts.core.fg2_bounded_run import (
     FG2_APPROVED_LOT_SELECTION_MODES,
     FG2_LIMITS,
     FG2CohortManifest,
+    FG2ScheduledAliasDecisionManifest,
     FG2_POST272_RECOVERY_INSTITUTION_ID,
     FG2_STOP_PHASES,
     FG2_STOP_REASON_CODES,
@@ -77,6 +78,39 @@ FG2_DIAGNOSTIC_TABLES = frozenset({
     "courses",
     "cleansed_programs",
     "enriched_programs",
+})
+FG2_DIAGNOSTIC_CODES = frozenset({
+    "cas_exact_one_zero_rows",
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "os_error",
+    "pending_promotion_payload_mismatch",
+    "scheduled_staging_identity_ambiguous",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
+})
+FG2_CAUSE_CODES = frozenset({
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "none",
+    "os_error",
+    "scheduled_staging_identity_ambiguous",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
 })
 
 
@@ -177,9 +211,18 @@ def _safe_stage_label(script_path):
 
 
 def _parse_child_diagnostic(stdout, stderr):
-    """Prefer a bounded stop event, retaining a legacy failure event as fallback."""
-    fallback = None
+    """Validate both complete streams before applying deterministic precedence.
+
+    Invalid controlled diagnostics fail closed; otherwise confirmed failures win
+    over conflicting/valid stops, and legacy v1 diagnostics remain a fallback.
+    When a class contains multiple events, a stable key makes the result
+    independent of stdout/stderr ordering.
+    """
+    fallbacks = []
+    confirmed_failures = []
+    stop_events = []
     invalid_stop_event = False
+    invalid_failure_phases = set()
     for stream in (stderr, stdout):
         if not isinstance(stream, str):
             continue
@@ -203,6 +246,17 @@ def _parse_child_diagnostic(stdout, stderr):
             ):
                 continue
             diagnostic = {"phase": phase, "category": category}
+            for field, allowed_values in (
+                ("diagnostic_code", FG2_DIAGNOSTIC_CODES),
+                ("cause_code", FG2_CAUSE_CODES),
+            ):
+                if field not in payload:
+                    continue
+                value = payload.get(field)
+                if not isinstance(value, str) or value not in allowed_values:
+                    invalid_failure_phases.add(phase)
+                    continue
+                diagnostic[field] = value
             table = payload.get("table")
             if isinstance(table, str) and table in FG2_DIAGNOSTIC_TABLES:
                 diagnostic["table"] = table
@@ -254,16 +308,57 @@ def _parse_child_diagnostic(stdout, stderr):
                     "run_id": run_id,
                     "source_sha": source_sha,
                 })
-                return diagnostic
-            if fallback is None:
-                fallback = diagnostic
+                stop_events.append(diagnostic)
+                continue
+            fallbacks.append(diagnostic)
+            if "diagnostic_code" in diagnostic or "cause_code" in diagnostic:
+                confirmed_failures.append({**diagnostic, "confirmed_failure": True})
     if invalid_stop_event:
         return {
             "phase": "source_discovery",
             "category": "invalid_controlled_stop_diagnostic",
             "invalid": True,
         }
-    return fallback
+    if invalid_failure_phases:
+        return {
+            "phase": min(invalid_failure_phases),
+            "category": "invalid_controlled_child_diagnostic",
+            "invalid": True,
+        }
+    if confirmed_failures:
+        return min(
+            confirmed_failures,
+            key=lambda event: (
+                event.get("phase", ""),
+                event.get("category", ""),
+                event.get("diagnostic_code", ""),
+                event.get("cause_code", ""),
+                event.get("table", ""),
+                event.get("http_status", 0),
+            ),
+        )
+    if stop_events:
+        first_stop = stop_events[0]
+        if any(event != first_stop for event in stop_events[1:]):
+            return {
+                "phase": "source_discovery",
+                "category": "conflicting_controlled_stop_diagnostics",
+                "invalid": True,
+            }
+        return first_stop
+    if fallbacks:
+        return min(
+            fallbacks,
+            key=lambda event: (
+                event.get("phase", ""),
+                event.get("category", ""),
+                event.get("diagnostic_code", ""),
+                event.get("cause_code", ""),
+                event.get("table", ""),
+                event.get("http_status", 0),
+            ),
+        )
+    return None
 
 
 def _get_db():
@@ -543,6 +638,19 @@ def run_script(script_path, args=None, timeout=None):
                 diagnostic["category"],
             )
             return False
+        if diagnostic and diagnostic.get("confirmed_failure") is True:
+            logger.error(
+                "[STAGE FAILURE] stage=%s phase=%s failure_class=%s "
+                "diagnostic_code=%s cause_code=%s table=%s http_status=%s exit_code=0",
+                safe_stage,
+                diagnostic["phase"],
+                diagnostic["category"],
+                diagnostic.get("diagnostic_code", "unknown"),
+                diagnostic.get("cause_code", "unknown"),
+                diagnostic.get("table", "unknown"),
+                diagnostic.get("http_status", "unknown"),
+            )
+            return False
         if diagnostic and "outcome" in diagnostic:
             expected_run_id = os.getenv("GITHUB_RUN_ID", "")
             expected_source_sha = os.getenv("GITHUB_SHA", "").lower()
@@ -588,6 +696,8 @@ def run_script(script_path, args=None, timeout=None):
             failure_class = diagnostic["category"] if diagnostic else "child_process_exit"
             table = diagnostic.get("table", "unknown") if diagnostic else "unknown"
             http_status = diagnostic.get("http_status", "unknown") if diagnostic else "unknown"
+            diagnostic_code = diagnostic.get("diagnostic_code", "unknown") if diagnostic else "unknown"
+            cause_code = diagnostic.get("cause_code", "unknown") if diagnostic else "unknown"
             outcome = diagnostic.get("outcome", "unknown") if diagnostic else "unknown"
             reason_code = diagnostic.get("reason_code", "unknown") if diagnostic else "unknown"
             http_requests = diagnostic.get("http_requests", "unknown") if diagnostic else "unknown"
@@ -596,6 +706,7 @@ def run_script(script_path, args=None, timeout=None):
             source_sha = diagnostic.get("source_sha", "unknown") if diagnostic else "unknown"
             logger.error(
                 "[STAGE FAILURE] stage=%s phase=%s failure_class=%s table=%s http_status=%s "
+                "diagnostic_code=%s cause_code=%s "
                 "outcome=%s reason_code=%s http_requests=%s unique_urls=%s run_id=%s source_sha=%s "
                 "exit_code=%s stdout_lines=%s stderr_lines=%s",
                 safe_stage,
@@ -603,6 +714,8 @@ def run_script(script_path, args=None, timeout=None):
                 failure_class,
                 table,
                 http_status,
+                diagnostic_code,
+                cause_code,
                 outcome,
                 reason_code,
                 http_requests,
@@ -626,6 +739,7 @@ def get_institutions(
     approved_lot=None,
     scheduled_cohort=False,
     approved_lot_selection="rotation_prefix",
+    scheduled_alias_decisions=None,
 ):
     """Return eligible institutions after all gates, then apply the limit."""
     if limit <= 0:
@@ -729,6 +843,11 @@ def get_institutions(
                         profile,
                         now=current_time,
                         scheduled_cohort=scheduled_cohort,
+                        scheduled_alias_decisions_sha256=(
+                            scheduled_alias_decisions.sha256
+                            if scheduled_cohort and scheduled_alias_decisions is not None
+                            else None
+                        ),
                     )
                 except InvalidControlledRun:
                     continue
@@ -769,6 +888,11 @@ def get_institutions(
                 now=current_time,
                 selected_seed_urls=expected["seed_urls"],
                 scheduled_cohort=scheduled_cohort,
+                scheduled_alias_decisions_sha256=(
+                    scheduled_alias_decisions.sha256
+                    if scheduled_cohort and scheduled_alias_decisions is not None
+                    else None
+                ),
             )
             approved_lot.assert_institution_origin(
                 institution_id,
@@ -792,6 +916,8 @@ def get_institutions(
             selected_institution["_controlled_profile_sha256"] = preflight["profile_sha256"]
             selected_institution["_controlled_seed_sha256"] = preflight["seed_sha256"]
             selected_institution["_controlled_seed_urls"] = preflight["seed_urls"]
+            if scheduled_cohort and scheduled_alias_decisions is not None:
+                selected_institution["_fg2_scheduled_alias_decisions_sha256"] = scheduled_alias_decisions.sha256
             selected.append(selected_institution)
         return selected
 
@@ -838,6 +964,11 @@ def get_institutions(
                     profile,
                     now=current_time,
                     scheduled_cohort=scheduled_cohort,
+                    scheduled_alias_decisions_sha256=(
+                        scheduled_alias_decisions.sha256
+                        if scheduled_cohort and scheduled_alias_decisions is not None
+                        else None
+                    ),
                 )
             except InvalidControlledRun as exc:
                 logger.info(
@@ -850,6 +981,8 @@ def get_institutions(
             institution["_controlled_profile_sha256"] = preflight["profile_sha256"]
             institution["_controlled_seed_sha256"] = preflight["seed_sha256"]
             institution["_controlled_seed_urls"] = preflight["seed_urls"]
+            if scheduled_cohort and scheduled_alias_decisions is not None:
+                institution["_fg2_scheduled_alias_decisions_sha256"] = scheduled_alias_decisions.sha256
 
         eligible.append(institution)
         if len(eligible) >= limit:
@@ -1003,7 +1136,20 @@ def main(argv=None):
     elif any((args.approved_lot_manifest, args.approved_lot_reference, args.approved_lot_sha256)):
         logger.error("Approved FG2 lot inputs are only accepted for a controlled first run")
         return 1
-    elif args.approved_lot_selection != "rotation_prefix":
+
+    scheduled_alias_decisions = None
+    if args.scheduled_cohort:
+        decision_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "config",
+            "fg2_scheduled_alias_decisions.json",
+        )
+        try:
+            scheduled_alias_decisions = FG2ScheduledAliasDecisionManifest.load(decision_path)
+        except InvalidControlledRun as exc:
+            logger.error("Scheduled alias decision manifest rejected before selection: %s", _safe_error_label(exc))
+            return 1
+    elif not args.controlled_first_run and args.approved_lot_selection != "rotation_prefix":
         logger.error("Reviewed-exact FG2 lot selection requires a controlled manual first run")
         return 1
 
@@ -1036,6 +1182,7 @@ def main(argv=None):
                     approved_lot=approved_lot,
                     scheduled_cohort=args.scheduled_cohort,
                     approved_lot_selection=args.approved_lot_selection,
+                    scheduled_alias_decisions=scheduled_alias_decisions,
                 )
         else:
             institutions = get_institutions(
@@ -1046,6 +1193,7 @@ def main(argv=None):
                 approved_lot=approved_lot,
                 scheduled_cohort=args.scheduled_cohort,
                 approved_lot_selection=args.approved_lot_selection,
+                scheduled_alias_decisions=scheduled_alias_decisions,
             )
     except Exception as exc:
         if cohort_scoped:
@@ -1113,6 +1261,9 @@ def main(argv=None):
             approved_lot_reference=approved_lot.reference if approved_lot else None,
             approved_lot_sha256=approved_lot.sha256 if approved_lot else None,
             approved_lot_selection=(approved_lot.selection_mode if approved_lot else "rotation_prefix"),
+            scheduled_alias_decisions_sha256=(
+                scheduled_alias_decisions.sha256 if scheduled_alias_decisions is not None else None
+            ),
         )
 
     for inst in institutions:
@@ -1129,6 +1280,10 @@ def main(argv=None):
         if cohort_scoped:
             child_institution["_controlled_profile_sha256"] = inst["_controlled_profile_sha256"]
             child_institution["_controlled_seed_sha256"] = inst["_controlled_seed_sha256"]
+            if args.scheduled_cohort:
+                child_institution["_fg2_scheduled_alias_decisions_sha256"] = (
+                    scheduled_alias_decisions.sha256 if scheduled_alias_decisions is not None else None
+                )
         inst_json = json.dumps(child_institution)
         harvester_args = [inst_json, "--global-start", str(global_start)]
         if cohort_scoped:

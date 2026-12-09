@@ -40,7 +40,9 @@ from maintenance.pro_h3_migration_manifest import (
     FG2_PROFILE_ONBOARDING_MIGRATIONS,
     H3_PRO_MANIFEST_NAME,
     H3_PRO_MIGRATIONS,
+    H2_EXPAND_MIGRATIONS,
     validate_h2_cohort_inputs,
+    validate_h2_verification_result,
 )
 
 
@@ -77,13 +79,7 @@ REQUIRED_MIGRATIONS = {
 
 H2_MANIFEST_MIGRATIONS = {
     "f10-8-atomic-cleansing-provenance": set(),
-    "h2-expand-compat": {
-        "20260827_h2_pro_expand_schema_compat",
-        "20260827_h2_pro_seed_editorial_field_definitions",
-        "20260827_h2_pro_backfill_editorial_state",
-        "20260827_h2_pro_capture_legacy_cohort",
-        "20260827_h2_pro_enable_legacy_cohort_rls",
-    },
+    "h2-expand-compat": set(H2_EXPAND_MIGRATIONS),
     "h2-contract-public-reader": {
         "20260827_h2_pro_contract_public_reader",
     },
@@ -487,12 +483,14 @@ def check_h2_manifest_contract(db_target: DatabaseClient, manifest: str | None):
     elif not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
         errors.append("H2_EXPECTED_COHORT_DIGEST debe tener formato sha256:<64 hex chars>")
     else:
+        view_ids: list[str] | None = None
+        view_digest: str | None = None
         try:
             view_ids = [row["id"] for row in rest_select_all(db_target, "courses_public_effective", "id", use_service_role=False) if row.get("id")]
             view_digest = ordered_ids_digest(view_ids)
-            if len(view_ids) < expected_count:
+            if manifest != "h2-expand-compat" and len(view_ids) < expected_count:
                 errors.append(f"courses_public_effective contiene menos filas que el baseline: {len(view_ids)} < {expected_count}")
-            if manifest in ("h2-expand-compat", "h2-contract-public-reader", "h2-contract-legacy-cohort", "h2-rollback-public-reader-contract") and view_digest != expected_digest:
+            if manifest in ("h2-contract-public-reader", "h2-contract-legacy-cohort", "h2-rollback-public-reader-contract") and view_digest != expected_digest:
                 errors.append(f"courses_public_effective digest mismatch: expected {expected_digest}, got {view_digest}")
         except Exception as e:
             errors.append(f"No se pudo verificar identidad publica H2: {e}")
@@ -511,6 +509,27 @@ def check_h2_manifest_contract(db_target: DatabaseClient, manifest: str | None):
                     "h2_verify_expand_compat fallo: "
                     f"{verify_res.status_code} {(verify_res.text or '')[:240]}"
                 )
+            else:
+                try:
+                    verify_result = verify_res.json() if verify_res.content else None
+                except ValueError:
+                    verify_result = None
+                contract_errors = validate_h2_verification_result(
+                    verify_result,
+                    expected_count,
+                    expected_digest,
+                    expected_direct_courses_public=True,
+                )
+                errors.extend(f"h2_verify_expand_compat: {error}" for error in contract_errors)
+                if not contract_errors and (
+                    view_ids is None
+                    or view_digest is None
+                    or len(view_ids) != verify_result.get("effective_count")
+                    or view_digest != verify_result.get("effective_digest")
+                ):
+                    errors.append(
+                        "courses_public_effective public ID set differs from the verified current effective set"
+                    )
 
     for field in ("editorial_status", "quality_status", "manual_overrides", "missing_fields"):
         private_field = public_get(
@@ -624,23 +643,35 @@ def check_h3_manifest_contract(db_target: DatabaseClient, manifest: str | None):
         )
     else:
         result = verify_res.json() if verify_res.content else None
-        expected_contract = {
-            "eligible_count": expected_count,
-            "cohort_count": expected_count,
-            "effective_count": expected_count,
-            "missing_count": 0,
-            "unexpected_count": 0,
-            "cohort_digest": expected_digest,
-            "public_column_count": 28,
-            "private_column_count": 0,
-            "security_invoker": True,
-            "rls_tables_count": 3,
-            "direct_courses_public": True,
-        }
-        if not isinstance(result, dict) or any(
-            result.get(key) != value for key, value in expected_contract.items()
-        ):
-            errors.append("h2_verify_expand_compat devolvió un contrato agregado distinto")
+        contract_errors = validate_h2_verification_result(
+            result,
+            expected_count,
+            expected_digest,
+            expected_direct_courses_public=True,
+        )
+        if contract_errors:
+            errors.extend(f"h2_verify_expand_compat: {error}" for error in contract_errors)
+        else:
+            try:
+                public_ids = [
+                    row["id"]
+                    for row in rest_select_all(
+                        db_target,
+                        "courses_public_effective",
+                        "id",
+                        use_service_role=False,
+                    )
+                    if row.get("id")
+                ]
+                if (
+                    len(public_ids) != result.get("effective_count")
+                    or ordered_ids_digest(public_ids) != result.get("effective_digest")
+                ):
+                    errors.append(
+                        "H2 public effective ID set differs from current verification RPC output"
+                    )
+            except Exception as exc:
+                errors.append(f"No se pudo verificar identidad publica H2 actual: {exc}")
 
     state_res = service_get(
         db_target,

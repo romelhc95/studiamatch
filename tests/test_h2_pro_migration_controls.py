@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts.maintenance import check_db_parity, db_migrate
+from scripts.maintenance import check_db_parity, db_migrate, h2_pro_preflight_report
 from scripts.maintenance.pro_h3_migration_manifest import (
     FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME,
     FG2_FILL_ONLY_RECOVERY_MIGRATION,
@@ -22,10 +23,16 @@ from scripts.maintenance.pro_h3_migration_manifest import (
     FG2_PROFILE_ONBOARDING_MIGRATION,
     FG2_PROFILE_ONBOARDING_MIGRATION_SHA256,
     FG2_PROFILE_ONBOARDING_MIGRATIONS,
+    H2_EXPAND_BASELINE_MIGRATIONS,
+    H2_EXPAND_MIGRATIONS,
+    H2_CURRENT_OBSERVATION_MIGRATION,
+    H2_CURRENT_OBSERVATION_MIGRATION_SHA256,
     H3_PRO_MIGRATIONS,
     validate_fg2_modality_provenance_manifest_tree,
     validate_fg2_fill_only_recovery_manifest_tree,
     validate_fg2_profile_onboarding_manifest_tree,
+    validate_h2_current_observation_manifest_tree,
+    validate_h2_verification_result,
 )
 
 
@@ -36,17 +43,48 @@ def read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
+def test_h2_followup_verifier_preserves_frozen_history_and_checks_live_visibility() -> None:
+    migration_name = "20261206_h2_pro_verify_current_observation"
+    migration_path = ROOT / "db/migrations" / f"{migration_name}.sql"
+    assert migration_path.is_file(), "an additive follow-up must preserve the installed H2 migration bytes"
+    assert migration_name in db_migrate.PRO_MIGRATION_MANIFESTS["h2-expand-compat"]
+
+    sql = migration_path.read_text(encoding="utf-8")
+    assert "snapshot_expected_count" in sql
+    assert "snapshot_ids_sha256" in sql
+    assert "current_eligible_digest" in sql
+    assert "expected_effective_digest" in sql
+    assert "missing_count" in sql and "unexpected_count" in sql
+    assert "c.is_active IS TRUE" in sql
+    assert "editorial_status = 'published'" in sql
+    assert "is_legacy_public" in sql
+    assert "security_invoker=true" in sql
+    assert "course_editorial_state" in sql
+    assert "course_editorial_audit" in sql
+    assert not re.search(
+        r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE|DROP\s+(?:TABLE|VIEW|FUNCTION))\s+"
+        r"(?:public\.)?(?:courses|course_editorial_state|course_editorial_audit|private\.h2_legacy_public_course_cohort)",
+        sql,
+        flags=re.IGNORECASE,
+    )
+
+    harness = read("tests/sql/h2_pro_pg17_harness.sql")
+    assert f"\\ir ../../db/migrations/{migration_name}.sql" in harness
+    assert "h2_current_observation_identity_case" in harness
+    assert "new eligible pending-review courses remain excluded" in harness
+    assert "inactive frozen legacy courses remain excluded" in harness
+
+
 def test_db_migrate_requires_closed_manifest_for_pro() -> None:
     text = read("scripts/maintenance/db_migrate.py")
 
     assert "PRO_MIGRATION_MANIFESTS" in text
     assert db_migrate.PRO_MIGRATION_MANIFESTS["h2-expand-compat"] == (
-        "20260827_h2_pro_expand_schema_compat",
-        "20260827_h2_pro_seed_editorial_field_definitions",
-        "20260827_h2_pro_backfill_editorial_state",
-        "20260827_h2_pro_capture_legacy_cohort",
-        "20260827_h2_pro_enable_legacy_cohort_rls",
+        *H2_EXPAND_BASELINE_MIGRATIONS,
+        H2_CURRENT_OBSERVATION_MIGRATION,
     )
+    assert check_db_parity.H2_MANIFEST_MIGRATIONS["h2-expand-compat"] == set(H2_EXPAND_MIGRATIONS)
+    assert validate_h2_current_observation_manifest_tree(ROOT / "db/migrations") == H2_CURRENT_OBSERVATION_MIGRATION_SHA256
     for name in ("h2-contract-public-reader", "h2-contract-legacy-cohort", "h2-rollback-public-reader-contract"):
         assert name in db_migrate.PRO_MIGRATION_MANIFESTS
     assert db_migrate.PRO_MIGRATION_MANIFESTS[FG2_PROFILE_ONBOARDING_MANIFEST_NAME] == (
@@ -83,9 +121,86 @@ def test_db_migrate_requires_closed_manifest_for_pro() -> None:
     assert "F10_8_ALLOWED_PRO_ONLY_MIGRATIONS" not in text
 
 
+def test_h2_current_observation_keeps_history_separate_from_live_identity() -> None:
+    historical_digest = "sha256:" + "a" * 64
+    current_digest = "sha256:" + "b" * 64
+    effective_digest = "sha256:" + "c" * 64
+    result = {
+        "historical_cohort_count": 224,
+        "cohort_count": 224,
+        "cohort_digest": historical_digest,
+        "cohort_metadata_mismatch_count": 0,
+        "current_eligible_count": 224,
+        "eligible_count": 224,
+        "current_eligible_digest": current_digest,
+        "expected_effective_count": 222,
+        "expected_effective_digest": effective_digest,
+        "effective_count": 222,
+        "effective_digest": effective_digest,
+        "missing_count": 0,
+        "unexpected_count": 0,
+        "new_eligible_not_strict_public_count": 2,
+        "inactive_frozen_legacy_count": 2,
+        "public_column_count": 28,
+        "private_column_count": 0,
+        "security_invoker": True,
+        "rls_tables_count": 3,
+        "direct_courses_public": True,
+    }
+
+    assert validate_h2_verification_result(
+        result, 224, historical_digest, expected_direct_courses_public=True
+    ) == []
+
+    result["missing_count"] = 1
+    assert any(
+        "missing or unexpected" in error
+        for error in validate_h2_verification_result(
+            result, 224, historical_digest, expected_direct_courses_public=True
+        )
+    )
+
+
+def test_h2_expand_preapply_guard_is_retained_except_for_verifier_refresh() -> None:
+    baseline = set(H2_EXPAND_BASELINE_MIGRATIONS)
+
+    assert db_migrate.requires_h2_expand_baseline_guard(set(), baseline)
+    assert not db_migrate.requires_h2_expand_baseline_guard(
+        baseline, {H2_CURRENT_OBSERVATION_MIGRATION}
+    )
+    assert db_migrate.requires_h2_expand_baseline_guard(
+        baseline, {"unexpected-migration"}
+    )
+
+
+def test_h2_preflight_recognizes_only_the_additive_verifier_refresh_as_pending() -> None:
+    objects = {
+        "editorial_field_definitions": True,
+        "course_editorial_state": True,
+        "course_editorial_audit": True,
+        "courses_public_effective": True,
+    }
+    state, blockers = h2_pro_preflight_report.classify_h2_state(
+        list(H2_EXPAND_BASELINE_MIGRATIONS),
+        objects,
+        crawler_exclusions_present=False,
+    )
+    assert state == "H2_VERIFIER_REFRESH_PENDING"
+    assert blockers == []
+
+    state, blockers = h2_pro_preflight_report.classify_h2_state(
+        list(H2_EXPAND_BASELINE_MIGRATIONS[1:]),
+        objects,
+        crawler_exclusions_present=False,
+    )
+    assert state == "INCONSISTENT"
+    assert any("migration" in blocker for blocker in blockers)
+
+
 def test_fg2_onboarding_migration_is_atomic_runner_compatible_and_report_dry_run() -> None:
     migration_path = ROOT / "db/migrations/20261120120000_fg2_profile_onboarding_state.sql"
     migration = migration_path.read_text(encoding="utf-8")
+    fixture_schema = (ROOT / "tests/fg2_full_pipeline_pg17/fixture_schema.sql").read_text(encoding="utf-8")
     top_level_commands = [line.strip().upper() for line in migration.splitlines()]
 
     assert "BEGIN;" not in top_level_commands
@@ -95,6 +210,8 @@ def test_fg2_onboarding_migration_is_atomic_runner_compatible_and_report_dry_run
     assert migration.count("conrelid = 'public.institution_site_profiles'::regclass") == 2
     assert "REVOKE ALL ON FUNCTION public.fg2_profile_onboarding_schema_contract() FROM PUBLIC" in migration
     assert "GRANT EXECUTE ON FUNCTION public.fg2_profile_onboarding_schema_contract() TO service_role" in migration
+    assert "ADD COLUMN IF NOT EXISTS profile_status" not in fixture_schema
+    assert "ADD COLUMN IF NOT EXISTS diagnostic_status" not in fixture_schema
     assert db_migrate.apply_migration(object(), str(migration_path), dry_run=True) is True
 
 
@@ -481,10 +598,12 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     assert 'test "${GITHUB_REF_NAME}" = "main"' in text
     assert 'case "$MIGRATION_MANIFEST" in' in text
     assert "validate_h3_manifest_tree" in text
+    assert "validate_h2_current_observation_manifest_tree" in text
     assert "validate_fg2_profile_onboarding_manifest_tree" in text
     assert "validate_fg2_fill_only_recovery_manifest_tree" in text
     assert "--h3-manifest \"$MIGRATION_MANIFEST\"" in text
     assert "h2_expected_eligible_count:" in text
+    assert "Frozen historical H2 cohort count" in text
     assert "h2_expected_cohort_digest:" in text
     assert "h2_advisors_reviewed:" in text
     immutable_preflight = text.split("Validate closed Pro manifest offline", 1)[1].split("  report:", 1)[0]
@@ -509,16 +628,19 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     assert 'test "$changed_after_payload" = "$auth_file"' in text
     assert "Authorized non-auth digest SHA256" in text
     assert "non-auth-digest" in text
-    assert "h2-production-expand-verify-${{ needs.detect-db-changes.outputs.candidate_sha }}" in text
-    assert "h2-main-production-expand-evidence-v1" in text
-    assert "h2_advisors_result" in text
-    assert "SUPABASE_ACCESS_TOKEN" in text
-    assert '"critical", "high", "error"' in text
-    assert "supabase-security-advisors.json" in text
-    assert "supabase-performance-advisors.json" in text
-    assert "/advisors/security" in text
-    assert "/advisors/performance" in text
-    assert "/advisors?type=" not in text
+    evidence = text.split("      - name: Write H2 production expand verify evidence", 1)[1].split("  defer-fg2:", 1)[0]
+    assert evidence.count("inputs.operation == 'verify'") == 2
+    assert "build_h2_verify_v2_payload.py" in evidence
+    assert "h2-production-expand-verify-v2-${{ needs.detect-db-changes.outputs.candidate_sha }}-${{ github.run_id }}" in evidence
+    assert "path: h2-current-verification-evidence-v2.json" in evidence
+    assert "retention-days: 90" in evidence
+    assert "SUPABASE_ACCESS_TOKEN" in evidence
+    assert 'for advisor in security performance;' in evidence
+    assert '/advisors/${advisor}' in evidence
+    assert 'private_dir="$(mktemp -d "$RUNNER_TEMP/h2-advisors.' in evidence
+    assert '"$private_dir/$advisor.json"' in evidence
+    assert "supabase-security-advisors.json" not in evidence
+    assert "supabase-performance-advisors.json" not in evidence
     assert "BACKUP_PITR_RUNTIME_GATE_REQUIRED" in text
     assert "production_control_preflight.sh DB-SYNC --enforce" in text
     assert 'test "${GITHUB_REF_NAME}" = "main"' in text.split(
@@ -924,13 +1046,24 @@ def test_h3_parity_private_field_probes_fail_closed(
         def json(self):
             return self._payload
 
+    public_ids = [f"course-{index}" for index in range(5)]
+    effective_digest = check_db_parity.ordered_ids_digest(public_ids)
     expected_contract = {
+        "historical_cohort_count": 5,
         "eligible_count": 5,
         "cohort_count": 5,
+        "cohort_metadata_mismatch_count": 0,
+        "current_eligible_count": 5,
+        "current_eligible_digest": "sha256:" + "b" * 64,
+        "expected_effective_count": 5,
+        "expected_effective_digest": effective_digest,
         "effective_count": 5,
+        "effective_digest": effective_digest,
         "missing_count": 0,
         "unexpected_count": 0,
         "cohort_digest": digest,
+        "new_eligible_not_strict_public_count": 0,
+        "inactive_frozen_legacy_count": 0,
         "public_column_count": 28,
         "private_column_count": 0,
         "security_invoker": True,
@@ -941,6 +1074,11 @@ def test_h3_parity_private_field_probes_fail_closed(
         check_db_parity,
         "service_post_rpc",
         lambda *_args, **_kwargs: Response(200, expected_contract),
+    )
+    monkeypatch.setattr(
+        check_db_parity,
+        "rest_select_all",
+        lambda *_args, **_kwargs: [{"id": course_id} for course_id in public_ids],
     )
     monkeypatch.setattr(
         check_db_parity,
@@ -960,9 +1098,40 @@ def test_h3_parity_private_field_probes_fail_closed(
 def test_security_audit_runs_h2_pro_harness_and_allows_only_pro_remediation_paths() -> None:
     text = read(".github/workflows/security-audit.yml")
     guard = read("scripts/security/protected_path_scope_guard.sh")
+    legacy_allowlist_match = re.search(r"(?m)^\s*legacy_allowlist='([^']*)'$", guard)
+    assert legacy_allowlist_match, "the H2 protected-path allowlist must remain explicit"
+    legacy_allowlist = legacy_allowlist_match.group(1)
+    h2_v2_paths = {
+        ".context/decisiones/README.md",
+        ".context/decisiones/ADR-0029_h2_production_evidence_v2.md",
+        "docs/operations/h2-production-evidence-v2-proposal.md",
+        "scripts/security/build_h2_verify_v2_payload.py",
+        "scripts/security/fetch_h2_v1_job_log_markers.py",
+        "scripts/security/h2_pro_evidence_v2.py",
+        "scripts/security/h2_v1_adapter.py",
+        "scripts/security/package_h2_verify_v2_evidence.py",
+        "scripts/security/validate_h2_main_evidence_v2.py",
+        "tests/test_h2_evidence_v2.py",
+        "tests/test_h2_v1_job_log_fetcher.py",
+        "tests/test_h2_v1_legacy_bootstrap.py",
+        "tests/test_h2_v1_workflow_wiring.py",
+    }
+    assert all(re.fullmatch(legacy_allowlist, path) for path in h2_v2_paths)
+    assert not any(
+        re.fullmatch(legacy_allowlist, path)
+        for path in (
+            ".context/decisiones/ADR-0030_h2_unrelated.md",
+            "docs/operations/h2-production-evidence-v3-proposal.md",
+            "scripts/security/fetch_h2_v2_secrets.py",
+            "tests/test_h2_v1_unrelated.py",
+        )
+    )
 
     assert "20260827_h2_pro_(expand_schema_compat|seed_editorial_field_definitions|backfill_editorial_state|capture_legacy_cohort|enable_legacy_cohort_rls|contract_public_reader|contract_legacy_cohort|rollback_public_reader_contract)" in guard
-    assert "maintenance/(h2_(backfill_editorial_state|scan_unauthorized_writers)|h2_pro_preflight_report|db_migrate|check_db_parity)" in guard
+    assert 'filter_remaining "$scoped_disallowed" "$legacy_allowlist"' in guard
+    assert 'filter_remaining "$changed" "$legacy_allowlist"' not in guard
+    assert "20261206_h2_pro_verify_current_observation" in guard
+    assert "maintenance/(h2_(backfill_editorial_state|scan_unauthorized_writers)|h2_pro_preflight_report|pro_h3_migration_manifest|db_migrate|check_db_parity)" in guard
     assert "tests/sql/h2_pro_pg17_harness.sql" in text
     assert "tests/test_h2_pro_migration_controls.py" in text
     assert "psql -h localhost -U postgres -v ON_ERROR_STOP=1 -f tests/sql/h2_pro_pg17_harness.sql" in text
@@ -970,7 +1139,8 @@ def test_security_audit_runs_h2_pro_harness_and_allows_only_pro_remediation_path
     assert "h2_main_production_expand_evidence.json" in text
     assert "actions: read" in text
     assert "missing successful DB Sync jobs" in text
-    assert "missing H2 production expand verify artifact" in text
+    assert "current H2 Verify artifact is expired or unavailable" in text
+    assert "current H2 Verify artifact digest is missing or invalid" in text
     assert "PR_HEAD_SHA" in text
     assert "git merge-base --is-ancestor \"$evidence_candidate\" \"$PR_HEAD_SHA\"" in text
     assert "change after verified H2 candidate is not allowed" in text
@@ -978,7 +1148,7 @@ def test_security_audit_runs_h2_pro_harness_and_allows_only_pro_remediation_path
     assert "tests/test_(obsidian_context_state|requirement_client_source_validation|security_flow|h2_pro_migration_controls)" in text
     assert ".github/workflows/security-audit\\.yml" in text
     assert "h2 advisors must be reviewed before main" in text
-    assert "committed H2 expand evidence differs from DB Sync artifact" in text
+    assert "current H2 Verify artifact bound to the attestation source" in text
 
 
 def test_h2_pro_preflight_report_outputs_jit_digest_contract() -> None:

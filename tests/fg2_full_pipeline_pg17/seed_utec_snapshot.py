@@ -40,7 +40,8 @@ def _jsonb(value: dict) -> str:
 
 
 def _insert(table: str, row: dict) -> str:
-    if not re.fullmatch(r"[a-z_]+", table) or any(not re.fullmatch(r"[a-z_]+", key) for key in row):
+    identifier = r"[a-z][a-z0-9_]{0,62}"
+    if not re.fullmatch(identifier, table) or any(not re.fullmatch(identifier, key) for key in row):
         raise SystemExit("phase=utec_snapshot_seed|result=FAIL|code=unsafe_schema_identifier")
     columns = sorted(row)
     selected = ",".join(f"(typed_row).{column}" for column in columns)
@@ -78,7 +79,7 @@ def _profile_column_type(name: str, value: object) -> str:
 
 
 def _schema_sql(table: str, row: dict, *, prepare: bool) -> list[str]:
-    if not re.fullmatch(r"[a-z_]+", table):
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,62}", table):
         raise SystemExit("phase=utec_snapshot_seed|result=FAIL|code=unsafe_schema_identifier")
     typed = [(name, _profile_column_type(name, value)) for name, value in sorted(row.items())]
     values = ",".join(
