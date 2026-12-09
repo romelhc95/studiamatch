@@ -1,19 +1,63 @@
 """Repository-level guards for the manual FG2 cohort handoff."""
 
+import ast
 import base64
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
+import textwrap
+import time
 import uuid
+from types import SimpleNamespace
 from urllib.parse import unquote
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/production_pipeline.yml"
+
+
+def _valid_provider_pillars() -> dict:
+    return {
+        "official_name": "Synthetic course",
+        "duration_text": "6 meses",
+        "duration_months": 6,
+        "total_cost_est": 1250.0,
+        "requirements": ["Synthetic requirement"],
+        "graduate_profile": "Synthetic graduate profile",
+        "target_audience": "Synthetic audience",
+        "objectives": "Synthetic objectives",
+        "benefits": "Synthetic benefits",
+        "certification": "Synthetic certification",
+        "curriculum_summary": {"pilares": ["Synthetic curriculum"]},
+        "modality": "Remoto",
+        "primary_campus": "Virtual",
+        "degree_type": "Curso",
+        "start_date": None,
+        "categories": ["Data"],
+        "difficulty_level": "Básico",
+        "ai_summary": "Synthetic summary",
+    }
+
+
+def _openai_wire_payload(pillars: dict | None = None) -> bytes:
+    return json.dumps({
+        "status": "completed",
+        "output": [{
+            "type": "message",
+            "content": [{
+                "type": "output_text",
+                "text": json.dumps(pillars or _valid_provider_pillars(), ensure_ascii=False),
+            }],
+        }],
+    }, ensure_ascii=False).encode("utf-8")
 
 
 class FileBackedFG2E2EDatabase:
@@ -249,11 +293,24 @@ class FixtureAsyncSession:
     async def get(self, url, **_kwargs):
         path = Path(os.environ["FG2_E2E_STATE"])
         state = json.loads(path.read_text(encoding="utf-8"))
+        if url in state.get("unsafe_public_target_urls", []):
+            state.setdefault("http_requests", []).append({
+                "url": url,
+                "status": "pinning_rejected",
+            })
+            path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+            from scripts.core.fg2_bounded_run import UnsafePublicTarget
+
+            raise UnsafePublicTarget("synthetic private target detail sentinel")
         status = state.get("http_status_by_path", {}).get(url, 200)
         state.setdefault("http_requests", []).append({"url": url, "status": status})
         path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+        retry_after = state.get("retry_after_by_path", {}).get(url)
         if status != 200:
-            return FixtureResponse(url, status, b"")
+            response = FixtureResponse(url, status, b"")
+            if retry_after is not None:
+                response.headers["retry-after"] = retry_after
+            return response
         label = "Programa nuevo" if url.endswith("/programs/new/") else "Programa actualizado"
         body = (
             "<!doctype html><html><head><title>" + label + "</title>"
@@ -349,12 +406,31 @@ def test_bounded_first_run_is_opt_in_and_does_not_change_the_schedule() -> None:
         "approved_lot_reference:",
         "approved_lot_sha256:",
         "approved_lot_manifest_b64:",
+        "approved_lot_selection:",
     ):
         assert field in header
+    selection_input = header.split("approved_lot_selection:", 1)[1].split("concurrency:", 1)[0]
+    assert "type: choice" in selection_input
+    assert "default: rotation_prefix" in selection_input
+    assert "- rotation_prefix" in selection_input
+    assert "- reviewed_exact" in selection_input
     assert "--approved-lot-manifest \"$RUNNER_TEMP/fg2-approved-lot.json\"" in workflow
     assert "--approved-lot-reference \"$FG2_APPROVED_LOT_REFERENCE\"" in workflow
     assert "--approved-lot-sha256 \"$FG2_APPROVED_LOT_SHA256\"" in workflow
     assert "FG2_APPROVED_LOT_MANIFEST_B64: ${{ inputs.approved_lot_manifest_b64 }}" in workflow
+    assert "FG2_APPROVED_LOT_SELECTION: ${{ github.event_name == 'workflow_dispatch' && inputs.approved_lot_selection || 'rotation_prefix' }}" in workflow
+    assert "--approved-lot-selection \"$FG2_APPROVED_LOT_SELECTION\"" in workflow
+    assert "Reviewed-exact selection requires a bounded manual first run" in workflow
+    assert "FG2_APPROVED_LOT_SELECTION" in workflow.split("jobs:", 1)[1].split("  phase_1_5_cleansing:", 1)[0]
+    assert "cron: '0 5 * * *'" in header
+
+
+def test_production_pipeline_serializes_runs_for_the_same_ref_without_cancelling() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    concurrency = workflow.split("concurrency:", 1)[1].split("permissions:", 1)[0]
+
+    assert "group: studiamatch-fg2-${{ github.ref }}" in concurrency
+    assert "cancel-in-progress: false" in concurrency
 
 
 def test_controlled_manifest_is_bound_through_each_downstream_job() -> None:
@@ -371,6 +447,7 @@ def test_controlled_manifest_is_bound_through_each_downstream_job() -> None:
         section = workflow.split(f"  {job}:", 1)[1].split("\n  phase_", 1)[0]
         assert "needs: [production_control_preflight, phase_1_harvesting" in section
         assert "FG2_COHORT_MANIFEST_SHA256" in section
+        assert "FG2_APPROVED_LOT_SELECTION" in section
 
 
 def test_ordinary_harvest_and_downstream_paths_remain_available() -> None:
@@ -400,7 +477,7 @@ def test_production_manual_and_schedule_workers_require_real_enrichment() -> Non
 
 def test_openai_secret_is_bound_only_to_backend_enrichment_step_for_manual_and_schedule() -> None:
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    enrichment = workflow.split("      - name: Multicloud AI Enrichment", 1)[1].split("\n  # 🚉 STATION 3", 1)[0]
+    enrichment = workflow.split("      - name: OpenAI Enrichment", 1)[1].split("\n  # 🚉 STATION 3", 1)[0]
     assert "OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}" in enrichment
     assert workflow.count("OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}") == 1
     assert "OPENAI_API_KEY" not in workflow.split("jobs:", 1)[1].split("  phase_2_enrichment:", 1)[0]
@@ -415,7 +492,7 @@ def test_main_schedule_propagates_a_run_scoped_manifest_to_all_workers() -> None
     assert "FG2_SCHEDULED_COHORT: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}" in workflow
     assert "--scheduled-cohort --cohort-manifest \"$RUNNER_TEMP/fg2-cohort-manifest.json\"" in workflow
     assert "FG2_COHORT_SCOPED: ${{ (github.event_name == 'schedule' && github.ref == 'refs/heads/main')" in workflow
-    assert "if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.bounded_first_run))" in workflow
+    assert "if: always() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.bounded_first_run || inputs.resume_enrichment_from_272)))" in workflow
     assert workflow.count("if: env.FG2_COHORT_SCOPED == 'true'") == 3
 
     for job, script in (
@@ -428,6 +505,278 @@ def test_main_schedule_propagates_a_run_scoped_manifest_to_all_workers() -> None
         assert f"python scripts/core/{script} --cohort-manifest" in section
         assert f"python scripts/core/{script}\n" in section
         assert "Restore exact controlled cohort manifest" in section
+
+
+
+def _workflow_job_condition(workflow: str, job: str) -> str:
+    section = workflow.split(f"  {job}:", 1)[1]
+    if job != "phase_4_audit":
+        section = section.split("\n  phase_", 1)[0]
+    multiline = re.search(r"(?m)^    if: >-\n((?:      .*\n?)+)", section)
+    if multiline:
+        return " ".join(line.strip() for line in multiline.group(1).splitlines())
+    single_line = re.search(r"(?m)^    if: (.+)$", section)
+    assert single_line, f"{job} must define a job-level condition"
+    return single_line.group(1).strip()
+
+
+def _evaluate_workflow_job_condition(
+    expression: str,
+    *,
+    resume: bool,
+    statuses: dict[str, str],
+    allow_writer: bool = True,
+    event_name: str = "workflow_dispatch",
+    workflow_cancelled: bool = False,
+) -> bool:
+    bindings = {
+        "needs.production_control_preflight.outputs.allow_writer": "true" if allow_writer else "false",
+        "needs.main_ref_guard.result": statuses.get("main_ref_guard", ""),
+        "needs.production_control_preflight.result": statuses.get("production_control_preflight", ""),
+        "needs.phase_1_harvesting.result": statuses.get("phase_1_harvesting", ""),
+        "needs.phase_1_5_cleansing.result": statuses.get("phase_1_5_cleansing", ""),
+        "needs.phase_2_enrichment.result": statuses.get("phase_2_enrichment", ""),
+        "needs.phase_3_sync.result": statuses.get("phase_3_sync", ""),
+        "inputs.resume_enrichment_from_272": resume,
+        "github.event_name": event_name,
+    }
+    has_status_function = bool(re.search(r"\b(?:always|success|failure|cancelled)\(\)", expression))
+    for token, value in sorted(bindings.items(), key=lambda item: len(item[0]), reverse=True):
+        expression = expression.replace(token, repr(value))
+    expression = expression.replace("always()", "True")
+    expression = expression.replace("!cancelled()", "False" if workflow_cancelled else "True")
+    expression = expression.replace("&&", " and ").replace("||", " or ")
+    expression = re.sub(r"(?<!['\"])\btrue\b(?!['\"])", "True", expression, flags=re.IGNORECASE)
+    expression = re.sub(r"(?<!['\"])\bfalse\b(?!['\"])", "False", expression, flags=re.IGNORECASE)
+
+    tree = ast.parse(expression, mode="eval")
+
+    def visit(node: ast.AST):
+        if isinstance(node, ast.Expression):
+            return visit(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (bool, str)):
+            return node.value
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            return all(visit(value) for value in node.values)
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
+            return any(visit(value) for value in node.values)
+        if isinstance(node, ast.Compare) and len(node.ops) == len(node.comparators) == 1:
+            left, right = visit(node.left), visit(node.comparators[0])
+            if isinstance(node.ops[0], ast.Eq):
+                return left == right
+            if isinstance(node.ops[0], ast.NotEq):
+                return left != right
+        raise AssertionError(f"unsupported workflow condition expression: {ast.dump(node)}")
+
+    condition_result = bool(visit(tree))
+    if not has_status_function:
+        upstream = {
+            "main_ref_guard",
+            "production_control_preflight",
+            "phase_1_harvesting",
+            "phase_1_5_cleansing",
+            "phase_2_enrichment",
+        }
+        if "needs.phase_3_sync.result" in expression:
+            upstream.add("phase_3_sync")
+        condition_result = condition_result and all(statuses.get(job) == "success" for job in upstream)
+    return condition_result
+
+
+@pytest.mark.parametrize(
+    ("resume", "overrides", "allow_writer", "workflow_cancelled", "expected"),
+    [
+        pytest.param(True, {"phase_1_5_cleansing": "skipped"}, True, False, True, id="recovery-cleansing-skipped-enrichment-success"),
+        pytest.param(True, {"phase_2_enrichment": "failure", "phase_3_sync": "skipped"}, True, False, False, id="recovery-enrichment-failed-blocks-writes"),
+        pytest.param(True, {"phase_2_enrichment": "cancelled", "phase_3_sync": "skipped"}, True, False, False, id="recovery-enrichment-cancelled-blocks-writes"),
+        pytest.param(True, {"phase_1_5_cleansing": "failure"}, True, False, False, id="recovery-cleansing-failure-not-accepted-as-skip"),
+        pytest.param(True, {"phase_1_5_cleansing": "success"}, True, False, False, id="recovery-only-allows-planned-cleansing-skip"),
+        pytest.param(False, {"phase_1_5_cleansing": "success"}, True, False, True, id="normal-mode-keeps-cleansing-success-path"),
+        pytest.param(False, {"phase_1_5_cleansing": "skipped"}, True, False, False, id="normal-mode-does-not-allow-skipped-cleansing"),
+        pytest.param(False, {"phase_1_5_cleansing": "failure"}, True, False, False, id="normal-mode-cleansing-failure-blocks-writes"),
+        pytest.param(True, {"production_control_preflight": "failure"}, True, False, False, id="failed-production-preflight-blocks-writes"),
+        pytest.param(True, {"phase_1_harvesting": "cancelled"}, True, False, False, id="cancelled-harvesting-blocks-writes"),
+        pytest.param(True, {}, True, True, False, id="workflow-cancellation-blocks-downstream"),
+        pytest.param(True, {}, False, False, False, id="writer-pause-blocks-downstream"),
+    ],
+)
+def test_sync_and_ca1_allow_only_the_planned_recovery_skip_and_require_successful_predecessors(
+    resume: bool,
+    overrides: dict[str, str],
+    allow_writer: bool,
+    workflow_cancelled: bool,
+    expected: bool,
+) -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    statuses = {
+        "main_ref_guard": "success",
+        "production_control_preflight": "success",
+        "phase_1_harvesting": "success",
+        "phase_1_5_cleansing": "success",
+        "phase_2_enrichment": "success",
+        "phase_3_sync": "success",
+    }
+    statuses.update(overrides)
+
+    for job in ("phase_3_sync", "phase_4_audit"):
+        actual = _evaluate_workflow_job_condition(
+            _workflow_job_condition(workflow, job),
+            resume=resume,
+            statuses=statuses,
+            allow_writer=allow_writer,
+            workflow_cancelled=workflow_cancelled,
+        )
+        assert actual is expected, job
+
+
+@pytest.mark.parametrize(
+    ("resume", "cleansing", "preflight", "harvest", "workflow_cancelled", "expected"),
+    [
+        pytest.param(True, "skipped", "success", "success", False, True, id="recovery-enrichment-runs-after-planned-skip"),
+        pytest.param(True, "failure", "success", "success", False, False, id="recovery-enrichment-blocked-by-cleansing-failure"),
+        pytest.param(True, "cancelled", "success", "success", False, False, id="recovery-enrichment-blocked-by-cleansing-cancellation"),
+        pytest.param(True, "success", "success", "success", False, False, id="recovery-enrichment-requires-exact-planned-skip"),
+        pytest.param(False, "success", "success", "success", False, True, id="normal-enrichment-requires-cleansing-success"),
+        pytest.param(False, "skipped", "success", "success", False, False, id="normal-enrichment-rejects-skipped-cleansing"),
+        pytest.param(False, "failure", "success", "success", False, False, id="normal-enrichment-rejects-cleansing-failure"),
+        pytest.param(True, "skipped", "failure", "success", False, False, id="enrichment-rejects-failed-production-preflight"),
+        pytest.param(True, "skipped", "success", "cancelled", False, False, id="enrichment-rejects-cancelled-harvesting"),
+        pytest.param(True, "skipped", "success", "success", True, False, id="enrichment-rejects-workflow-cancellation"),
+    ],
+)
+def test_enrichment_allows_only_successful_cleansing_or_the_planned_recovery_skip(
+    resume: bool,
+    cleansing: str,
+    preflight: str,
+    harvest: str,
+    workflow_cancelled: bool,
+    expected: bool,
+) -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    statuses = {
+        "main_ref_guard": "success",
+        "production_control_preflight": preflight,
+        "phase_1_harvesting": harvest,
+        "phase_1_5_cleansing": cleansing,
+        "phase_2_enrichment": "success",
+        "phase_3_sync": "success",
+    }
+    actual = _evaluate_workflow_job_condition(
+        _workflow_job_condition(workflow, "phase_2_enrichment"),
+        resume=resume,
+        statuses=statuses,
+        workflow_cancelled=workflow_cancelled,
+    )
+    assert actual is expected
+
+def test_post272_recovery_uses_pinned_artifact_and_runs_only_downstream_stations() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    header = workflow.split("concurrency:", 1)[0]
+    recovery_input = header.split("resume_enrichment_from_272:", 1)[1].split("approved_lot_reference:", 1)[0]
+    assert "type: boolean" in recovery_input
+    assert "default: false" in recovery_input
+    assert "FG2_RECOVERY_SOURCE_VERIFIED run=45342980592 attempt=1" in workflow
+    assert "artifact-ids: 14896234555" in workflow
+    assert "run-id: 45342980592" in workflow
+    download_step = workflow.split('      - name: "Download exact #272 cohort artifact"', 1)[1].split(
+        '      - name: "Verify downloaded #272 manifest bytes"', 1
+    )[0]
+    assert "merge-multiple: true" in download_step
+    assert "sha256:a313fbcbcece66f61e66a91d174126051a26e4d8461327514912243b16ee4864" in workflow
+    assert "5bb5f594b3e49c1369cd50d233db72b852e1ca3d48d8451a4a523ca7c50c0450" in workflow
+    manifest_path = "$RUNNER_TEMP/fg2-recovery-source/fg2-cohort-manifest.json"
+    verify_step = workflow.split('      - name: "Verify downloaded #272 manifest bytes"', 1)[1].split(
+        "      - name: Setup Python", 1
+    )[0]
+    assert f'python3 - "{manifest_path}" <<\'PY\'' in verify_step
+    assert f'--source-cohort-manifest "{manifest_path}"' in workflow
+    assert "reason=manifest_file_missing" in verify_step
+    assert "reason=manifest_digest_mismatch" in verify_step
+    assert "--prepare-post272-enrichment-recovery" in workflow
+    assert "--source-cohort-manifest" in workflow
+    assert "if: env.FG2_RECOVERY_ENRICHMENT != 'true'\n        run: playwright install chromium" in workflow
+    preflight = workflow.split("  production_control_preflight:", 1)[1].split("  # 🚉 STATION 1:", 1)[0]
+    assert "FG2_RECOVERY_ENRICHMENT" in preflight
+    assert "production_control_preflight.sh FG2-ENRICHMENT" in preflight
+    assert "production_control_preflight.sh FG2-HARVEST" in preflight
+    cleansing = workflow.split("  phase_1_5_cleansing:", 1)[1].split("  phase_2_enrichment:", 1)[0]
+    assert "inputs.resume_enrichment_from_272 != true" in cleansing
+    enrichment = workflow.split("  phase_2_enrichment:", 1)[1].split("  phase_3_sync:", 1)[0]
+    assert "inputs.resume_enrichment_from_272 == true" in enrichment
+    sync = workflow.split("  phase_3_sync:", 1)[1].split("  phase_4_audit:", 1)[0]
+    assert "needs.phase_2_enrichment.result == 'success'" in sync
+    audit = workflow.split("  phase_4_audit:", 1)[1]
+    assert "needs.phase_3_sync.result == 'success'" in audit
+    assert "CA1 Audit Boundary" in audit
+    assert "FG2_BOUNDED_FIRST_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.bounded_first_run }}" in workflow
+    assert "FG2_RESUME_ENRICHMENT: ${{ github.event_name == 'workflow_dispatch' && inputs.resume_enrichment_from_272 }}" in workflow
+    assert '"$FG2_BOUNDED_FIRST_RUN" == "true" && "$FG2_RESUME_ENRICHMENT" == "true"' in workflow
+
+
+def test_post272_artifact_layout_is_flattened_verified_and_passed_to_orchestrator(tmp_path: Path) -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    download_step = workflow.split('      - name: "Download exact #272 cohort artifact"', 1)[1].split(
+        '      - name: "Verify downloaded #272 manifest bytes"', 1
+    )[0]
+    assert "artifact-ids: 14896234555" in download_step
+    assert "merge-multiple: true" in download_step
+    assert "path: ${{ runner.temp }}/fg2-recovery-source" in download_step
+
+    verify_step = workflow.split('      - name: "Verify downloaded #272 manifest bytes"', 1)[1].split(
+        "      - name: Setup Python", 1
+    )[0]
+    script_match = re.search(r"        run: \|\n(?P<run>.*)", verify_step, re.DOTALL)
+    assert script_match is not None
+    heredoc_match = re.search(r"<<'PY'\n(?P<script>.*?)\n          PY", script_match.group("run"), re.DOTALL)
+    assert heredoc_match is not None
+    verifier_script = textwrap.dedent(heredoc_match.group("script"))
+
+    pinned_digest = "5bb5f594b3e49c1369cd50d233db72b852e1ca3d48d8451a4a523ca7c50c0450"
+    synthetic_manifest = b'{"fixture":"deferred","entries":[]}'
+    expected_digest = hashlib.sha256(synthetic_manifest).hexdigest()
+    assert verifier_script.count(pinned_digest) == 2
+    verifier_script = verifier_script.replace(pinned_digest, expected_digest)
+
+    runner_temp = tmp_path / "runner-temp"
+    artifact_name = "fg2-bounded-cohort-45342980592-1"
+    nested_manifest = runner_temp / "fg2-recovery-source" / artifact_name / "fg2-cohort-manifest.json"
+    nested_manifest.parent.mkdir(parents=True)
+    nested_manifest.write_bytes(synthetic_manifest)
+
+    # Model the pinned action's merge-multiple output: one selected artifact's
+    # contents are placed directly under the configured destination directory.
+    flattened_manifest = runner_temp / "fg2-recovery-source" / "fg2-cohort-manifest.json"
+    flattened_manifest.write_bytes(nested_manifest.read_bytes())
+    assert flattened_manifest.read_bytes() == synthetic_manifest
+
+    def verify(path: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, "-", str(path)],
+            input=verifier_script,
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+
+    valid = verify(flattened_manifest)
+    assert valid.returncode == 0, valid.stderr
+    assert f"sha256={expected_digest}" in valid.stdout
+
+    missing = verify(runner_temp / "fg2-recovery-source" / "missing.json")
+    assert missing.returncode != 0
+    assert "reason=manifest_file_missing" in missing.stderr
+    assert "reason=manifest_digest_mismatch" not in missing.stderr
+
+    flattened_manifest.write_bytes(synthetic_manifest + b" ")
+    altered = verify(flattened_manifest)
+    assert altered.returncode != 0
+    assert "reason=manifest_digest_mismatch" in altered.stderr
+    assert "reason=manifest_file_missing" not in altered.stderr
+
+    orchestrator_call = (
+        '--source-cohort-manifest "$RUNNER_TEMP/fg2-recovery-source/fg2-cohort-manifest.json"'
+    )
+    assert orchestrator_call in workflow
 
 
 def test_every_downstream_cli_rejects_an_unhashed_manifest_before_startup() -> None:
@@ -451,7 +800,20 @@ def test_every_downstream_cli_rejects_an_unhashed_manifest_before_startup() -> N
         assert "controlled cohort requires an expected SHA-256" in result.stderr, script
 
 
-def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("discovery_mode", "seed_layout", "approved_discovery_is_source"),
+    [
+        ("hardcoded_urls", "course_details", False),
+        ("sitemap_bfs", "catalog_sources", False),
+        ("sitemap_bfs", "catalog_sources", True),
+    ],
+)
+def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(
+    tmp_path: Path,
+    discovery_mode: str,
+    seed_layout: str,
+    approved_discovery_is_source: bool,
+) -> None:
     """Run the YAML's actual Python entrypoints with isolated fixture boundaries."""
     from scripts.core.fg2_bounded_run import (
         FG2_LIMITS,
@@ -470,6 +832,7 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
     new_url = f"{origin}/programs/new"
     refresh_url = f"{origin}/programs/refresh"
     blocked_seed = f"{origin}/pregrado/excluded"
+    catalog_seed = f"{origin}/curso"
     source_sha = "b306c990087fd9d3a6eeb55c600d0d9595fddf16"
     run_id = "991258001"
     run_attempt = "1"
@@ -485,18 +848,24 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
     profile = {
         "institution_id": institution_id,
         "site_type": "traditional_ssr",
-        "discovery_mode": "hardcoded_urls",
+        "discovery_mode": discovery_mode,
         "discovery_enabled": True,
         "pipeline_enabled": True,
         "pipeline_ready": True,
         "production_enabled": True,
         "circuit_open": False,
-        "seed_urls": [f"{blocked_seed}/", f"{new_url}/", f"{refresh_url}/"],
+        "seed_urls": (
+            [f"{blocked_seed}/", f"{new_url}/", f"{refresh_url}/"]
+            if seed_layout == "course_details"
+            else [catalog_seed]
+        ),
         "exclusion_patterns": ["/pregrado/"],
         "allowed_url_patterns": ["/programs/"],
     }
     preflight = validate_controlled_profile(institution, profile)
-    assert preflight["seed_urls"] == [new_url, refresh_url]
+    assert preflight["seed_urls"] == (
+        [new_url, refresh_url] if seed_layout == "course_details" else [catalog_seed]
+    )
 
     refresh_course = {
         "id": refresh_course_id,
@@ -558,6 +927,7 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
         "slug": institution["slug"],
         "website_url": origin,
     })
+    approved_discovery_url = catalog_seed if approved_discovery_is_source else new_url
     lot = {
         "schema_version": 1,
         "reference": reference,
@@ -579,7 +949,7 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
                 "snapshot": empty_snapshot(course_rows),
             }
             for url, kind, course_rows in (
-                (new_url, "new_discovery", []),
+                (approved_discovery_url, "new_discovery", []),
                 (refresh_url, "refresh_existing", [{
                     "id": refresh_course_id,
                     "institution_id": institution_id,
@@ -694,7 +1064,13 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
         "--approved-lot-manifest", str(harvest_runner / "fg2-approved-lot.json"),
         "--approved-lot-reference", reference,
         "--approved-lot-sha256", lot_digest,
-    ], harvest_env)
+    ], harvest_env, expected=1 if approved_discovery_is_source else 0)
+    if approved_discovery_is_source:
+        failed_state = json.loads(state_path.read_text(encoding="utf-8"))
+        assert failed_state["http_requests"] == []
+        assert failed_state["rpc_events"] == []
+        assert failed_state["tables"] == original_state["tables"]
+        return
     harvest_raw = harvest_manifest.read_bytes()
     cohort_digest = hashlib.sha256(harvest_raw).hexdigest()
     workflow_outputs = (
@@ -709,6 +1085,7 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
     assert len(cohort["entries"]) == 2
     assert {entry["kind"] for entry in cohort["entries"]} == {"new_discovery", "refresh_existing"}
     assert [request["status"] for request in json.loads(state_path.read_text())["http_requests"]] == [200, 200]
+    assert {request["url"] for request in json.loads(state_path.read_text())["http_requests"]} == {new_url, refresh_url}
     assert all("/pregrado/" not in request["url"] for request in json.loads(state_path.read_text())["http_requests"])
 
     def restore_runner_manifest(stage: str) -> tuple[Path, dict[str, str]]:
@@ -718,7 +1095,12 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
         restored_bytes = base64.b64decode(outputs["cohort_manifest_b64"], validate=True)
         assert hashlib.sha256(restored_bytes).hexdigest() == outputs["cohort_manifest_sha256"]
         restored.write_bytes(restored_bytes)
-        stage_env = {**base_env, "RUNNER_TEMP": str(runner), "FG2_COHORT_MANIFEST_SHA256": outputs["cohort_manifest_sha256"]}
+        stage_env = {
+            **base_env,
+            "RUNNER_TEMP": str(runner),
+            "FG2_COHORT_MANIFEST_B64": outputs["cohort_manifest_b64"],
+            "FG2_COHORT_MANIFEST_SHA256": outputs["cohort_manifest_sha256"],
+        }
         return restored, stage_env
 
     def run_worker(
@@ -765,6 +1147,11 @@ def test_fg2_workflow_entrypoints_complete_across_runner_manifest_handoffs(tmp_p
         diagnostic = failed_provider_run.stdout + failed_provider_run.stderr
         assert "FG2_ENRICHMENT_ABORT" in diagnostic
         assert expected_event in diagnostic
+        if mode != "all_unhealthy":
+            assert "FG2_ENRICHMENT_SCOPE mode=cohort_manifest institutions=1 manifest_entries=2" in diagnostic
+            assert "FG2_ENRICHMENT_BATCH mode=cohort_manifest institutions=1 manifest_entries=2 selected_pending_count=2" in diagnostic
+        assert "all institutions" not in diagnostic
+        assert "Sin Límite" not in diagnostic
         assert "synthetic provider response sentinel" not in diagnostic
         assert json.loads(state_path.read_text(encoding="utf-8")) == pre_enrichment
 
@@ -929,8 +1316,245 @@ def test_fg2_ci_fixture_records_the_pull_request_source_sha() -> None:
     fixture_runner = (ROOT / "tests/fg2_full_pipeline_pg17/run.sh").read_text()
 
     assert "FG2_FIXTURE_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}" in workflow
-    assert 'source_sha="${FG2_FIXTURE_SOURCE_SHA:-95d0e7d52e5c2c67eb473a2f12fc7df4d89fc40b}"' in fixture_runner
+    assert 'source_sha="${FG2_FIXTURE_SOURCE_SHA:-467406edcb1ea70ada36036c73d024110ed4a5a5}"' in fixture_runner
     assert "invalid_source_sha" in fixture_runner
+
+
+def _run_scheduled_cli_fixture(
+    tmp_path: Path,
+    state: dict,
+    *,
+    source_sha: str,
+    run_id: str,
+):
+    """Run the real schedule CLI with isolated file-backed DB/HTTP boundaries."""
+    state_path = tmp_path / "schedule-state.json"
+    state_path.write_text(json.dumps(state, sort_keys=True), encoding="utf-8")
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    adapter_dir = tmp_path / "adapter"
+    adapter_dir.mkdir()
+    (adapter_dir / "sitecustomize.py").write_text(
+        "import sys\n"
+        f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+        "from test_fg2_bounded_workflow import install_fg2_e2e_adapters\n"
+        "install_fg2_e2e_adapters()\n",
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    for key in (
+        "SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_URL", "NEXT_SUPABASE_URL",
+        "NEXT_SUPABASE_PUBLISHABLE_KEY", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY",
+        "NEXT_SUPABASE_SECRET_KEY", "CF_API_TOKEN", "CF_ACCOUNT_ID",
+        "OPENAI_API_KEY", "OPENCODE_API_KEY", "GEMINI_API_KEY",
+        "FG2_REQUIRE_REAL_PROVIDER",
+    ):
+        env.pop(key, None)
+    env.update({
+        "FG2_E2E_STATE": str(state_path),
+        "PYTHONPATH": str(adapter_dir),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHON_DOTENV_DISABLED": "true",
+        "PYTHONIOENCODING": "utf-8",
+        "GITHUB_EVENT_NAME": "schedule",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_SHA": source_sha,
+        "GITHUB_RUN_ID": run_id,
+        "GITHUB_RUN_ATTEMPT": "1",
+        "FG2_SCHEDULED_COHORT": "true",
+        "FG2_COHORT_SCOPED": "true",
+        "RUNNER_TEMP": str(runner_temp),
+        "JOB_START_TIME": str(time.time()),
+    })
+    manifest = runner_temp / "fg2-cohort-manifest.json"
+    command = [
+        sys.executable,
+        str(ROOT / "scripts/core/master_orchestrator.py"),
+        "--limit", "10",
+        "--max-urls", "10",
+        "--skip-cleansing",
+        "--scheduled-cohort",
+        "--cohort-manifest", str(manifest),
+    ]
+    completed = subprocess.run(
+        command,
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    final_manifest = json.loads(manifest.read_text(encoding="utf-8"))
+    final_state = json.loads(state_path.read_text(encoding="utf-8"))
+    return completed, final_manifest, final_state
+
+
+def test_scheduled_cli_records_one_deferred_request_and_keeps_empty_cohort_explicit(
+    tmp_path: Path,
+) -> None:
+    """Exercise the workflow's actual schedule CLI and child process offline."""
+    institution_id = "00000000-0000-0000-0000-000000000287"
+    origin = "https://fg2-synthetic.example"
+    source_url = f"{origin}/programs/deferred"
+    source_sha = "2ddcfe13830e6d16252e35a03a8866587944e65e"
+    run_id = "992870001"
+    profile = {
+        "institution_id": institution_id,
+        "profile_status": "active",
+        "site_type": "traditional_ssr",
+        "discovery_mode": "hardcoded_urls",
+        "discovery_enabled": True,
+        "pipeline_enabled": True,
+        "production_enabled": True,
+        "pipeline_ready": True,
+        "circuit_open": False,
+        "seed_urls": [source_url],
+        "exclusion_patterns": [],
+        "allowed_url_patterns": ["/programs/"],
+    }
+    state = {
+        "tables": {
+            "institutions": [{
+                "id": institution_id,
+                "name": "Synthetic schedule source",
+                "slug": "synthetic-schedule-source",
+                "website_url": origin,
+                "last_harvest_at": None,
+            }],
+            "institution_site_profiles": [profile],
+            "staging_raw": [],
+            "courses": [],
+            "cleansed_programs": [],
+            "enriched_programs": [],
+            "course_editorial_state": [],
+            "categories": [],
+            "market_salaries": [],
+        },
+        "http_status_by_path": {source_url: 503},
+        "retry_after_by_path": {source_url: "31"},
+        "http_requests": [],
+        "rpc_events": [],
+        "fail_next_enrichment_rpc": False,
+    }
+    completed, final_manifest, final_state = _run_scheduled_cli_fixture(
+        tmp_path,
+        state,
+        source_sha=source_sha,
+        run_id=run_id,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "[STAGE RESULT] stage=harvester outcome=deferred" in completed.stdout, (
+        completed.stdout
+        + "\nmanifest=" + json.dumps(final_manifest, sort_keys=True)
+    )
+    assert "reason_code=retry_after_exceeds_limit" in completed.stdout
+    assert f"run_id={run_id}" in completed.stdout
+    assert f"source_sha={source_sha}" in completed.stdout
+    assert "[STAGE SUCCESS] stage=harvester" not in completed.stdout
+    assert final_state["http_requests"] == [{"url": source_url, "status": 503}]
+    assert final_state["rpc_events"] == []
+    assert len(final_state["tables"]["staging_raw"]) == 1
+    assert final_state["tables"]["staging_raw"][0]["status"] == "discovered"
+    assert final_state["tables"]["courses"] == []
+    assert final_state["tables"]["cleansed_programs"] == []
+    assert final_state["tables"]["enriched_programs"] == []
+    assert final_state["tables"]["course_editorial_state"] == []
+    institution = final_manifest["institutions"][0]
+    assert institution["result"] == "deferred"
+    assert institution["http_requests"] == 1
+    assert institution["unique_urls"] == 1
+    assert institution["stop"] == {
+        "phase": "course_detail",
+        "reason_code": "retry_after_exceeds_limit",
+    }
+    assert final_manifest["run_id"] == run_id
+    assert final_manifest["source_sha"] == source_sha
+    assert final_manifest["entries"] == []
+
+
+def test_scheduled_cli_propagates_requester_pinning_reason_without_private_details(
+    tmp_path: Path,
+) -> None:
+    institution_id = "00000000-0000-0000-0000-000000000288"
+    origin = "https://fg2-synthetic.example"
+    source_url = f"{origin}/programs/pinning-rejected"
+    source_sha = "2ddcfe13830e6d16252e35a03a8866587944e65e"
+    run_id = "992870002"
+    state = {
+        "tables": {
+            "institutions": [{
+                "id": institution_id,
+                "name": "Synthetic schedule source",
+                "slug": "synthetic-schedule-source",
+                "website_url": origin,
+                "last_harvest_at": None,
+            }],
+            "institution_site_profiles": [{
+                "institution_id": institution_id,
+                "profile_status": "active",
+                "site_type": "traditional_ssr",
+                "discovery_mode": "hardcoded_urls",
+                "discovery_enabled": True,
+                "pipeline_enabled": True,
+                "production_enabled": True,
+                "pipeline_ready": True,
+                "circuit_open": False,
+                "seed_urls": [source_url],
+                "exclusion_patterns": [],
+                "allowed_url_patterns": ["/programs/"],
+            }],
+            "staging_raw": [],
+            "courses": [],
+            "cleansed_programs": [],
+            "enriched_programs": [],
+            "course_editorial_state": [],
+            "categories": [],
+            "market_salaries": [],
+        },
+        "unsafe_public_target_urls": [source_url],
+        "http_requests": [],
+        "rpc_events": [],
+        "fail_next_enrichment_rpc": False,
+    }
+    completed, final_manifest, final_state = _run_scheduled_cli_fixture(
+        tmp_path,
+        state,
+        source_sha=source_sha,
+        run_id=run_id,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert "[STAGE RESULT] stage=harvester outcome=deferred" in completed.stdout
+    assert "reason_code=request_pinning_unavailable" in completed.stdout
+    assert f"run_id={run_id}" in completed.stdout
+    assert f"source_sha={source_sha}" in completed.stdout
+    assert "[STAGE SUCCESS] stage=harvester" not in completed.stdout
+    assert source_url not in completed.stdout + completed.stderr
+    assert "synthetic private target detail sentinel" not in completed.stdout + completed.stderr
+
+    institution = final_manifest["institutions"][0]
+    assert institution["result"] == "deferred"
+    assert institution["http_requests"] == 1
+    assert institution["unique_urls"] == 1
+    assert institution["stop"] == {
+        "phase": "course_detail",
+        "reason_code": "request_pinning_unavailable",
+    }
+    assert final_manifest["run_id"] == run_id
+    assert final_manifest["source_sha"] == source_sha
+    assert final_manifest["entries"] == []
+    assert final_state["http_requests"] == [{
+        "url": source_url,
+        "status": "pinning_rejected",
+    }]
+    assert final_state["rpc_events"] == []
+    assert final_state["tables"]["courses"] == []
+    assert final_state["tables"]["cleansed_programs"] == []
+    assert final_state["tables"]["enriched_programs"] == []
+    assert final_state["tables"]["course_editorial_state"] == []
 
 
 def test_enrichment_provider_diagnostics_redact_exception_and_response_bodies(monkeypatch) -> None:
@@ -960,13 +1584,14 @@ def test_enrichment_provider_diagnostics_redact_exception_and_response_bodies(mo
         "post",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(FakeProviderError()),
     )
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-secret")
+    assert worker._call_openai("synthetic prompt sentinel") is None
 
     diagnostic_text = "\n".join(events)
     assert "synthetic provider response sentinel" not in diagnostic_text
     assert "synthetic prompt sentinel" not in diagnostic_text
     assert "status_code=400" in diagnostic_text
-    assert "provider=Cloudflare category=request_rejected" in diagnostic_text
+    assert "provider=OpenAI category=request_rejected" in diagnostic_text
 
 
 def test_enrichment_runtime_registers_openai_primary_and_cloudflare_fallback(monkeypatch) -> None:
@@ -1001,8 +1626,8 @@ def test_enrichment_runtime_registers_openai_primary_and_cloudflare_fallback(mon
 
     worker = enrichment_worker.EnrichmentWorker()
 
-    assert [provider.name for provider in registered] == ["OpenAI", "Cloudflare"]
-    assert [provider.name for provider in worker.orchestrator.providers] == ["OpenAI", "Cloudflare"]
+    assert [provider.name for provider in registered] == ["OpenAI"]
+    assert [provider.name for provider in worker.orchestrator.providers] == ["OpenAI"]
     assert all(callable(provider.health_fn) for provider in registered)
     assert registered[0].health_fn() is True
     assert not hasattr(enrichment_worker, "OPENCODE_API_KEY")
@@ -1015,6 +1640,7 @@ def test_openai_responses_adapter_uses_bounded_structured_output_without_redirec
 
     class FakeResponse:
         status_code = 200
+        raw = SimpleNamespace(isclosed=True)
 
         def __init__(self):
             self.body = json.dumps({
@@ -1062,9 +1688,734 @@ def test_openai_responses_adapter_uses_bounded_structured_output_without_redirec
     assert schema["additionalProperties"] is False
     assert set(schema["required"]) == set(schema["properties"])
     assert len(schema["required"]) == 18
-    assert kwargs["timeout"] == (5, 5)
+    assert kwargs["timeout"] == (
+        enrichment_worker.PROVIDER_CONNECT_TIMEOUT_SECONDS,
+        enrichment_worker.PROVIDER_READ_TIMEOUT_SECONDS,
+    )
     assert kwargs["allow_redirects"] is False
     assert kwargs["stream"] is True
+
+
+def test_openai_real_http_headers_after_legacy_five_second_timeout_succeed(monkeypatch) -> None:
+    """The same delayed-header request fails with the old timeout and passes with the new one."""
+    from scripts.core import enrichment_worker
+
+    body = _openai_wire_payload()
+    expected_text = json.dumps(_valid_provider_pillars(), ensure_ascii=False)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(request_length)
+            time.sleep(5.2)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    calls = []
+    events = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    def local_post(url, **kwargs):
+        assert url == "https://api.openai.com/v1/responses"
+        calls.append(url)
+        return real_post(f"http://127.0.0.1:{server.server_port}/responses", **kwargs)
+
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
+    try:
+        # Reproduce the #272 setting against the same local endpoint and prompt.
+        monkeypatch.setattr(enrichment_worker, "PROVIDER_READ_TIMEOUT_SECONDS", 5)
+        legacy_started = time.monotonic()
+        legacy_result = worker._call_openai("synthetic delayed-response prompt")
+        legacy_elapsed = time.monotonic() - legacy_started
+
+        monkeypatch.setattr(enrichment_worker, "PROVIDER_READ_TIMEOUT_SECONDS", 30)
+        current_started = time.monotonic()
+        current_result = worker._call_openai("synthetic delayed-response prompt")
+        current_elapsed = time.monotonic() - current_started
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    assert legacy_result is None
+    assert 4.5 <= legacy_elapsed < 5.2
+    assert current_result == expected_text
+    assert current_elapsed > 5
+    assert current_elapsed < enrichment_worker.PROVIDER_RESPONSE_BODY_DEADLINE_SECONDS
+    assert len(calls) == 2
+    assert sum("category=timeout" in event for event in events) == 1
+    diagnostics = "\n".join(events)
+    assert "synthetic delayed-response prompt" not in diagnostics
+    assert "synthetic-openai-key" not in diagnostics
+    assert "Synthetic course" not in diagnostics
+
+
+def test_openai_real_http_slow_trickle_obeys_body_deadline_and_closes_response(monkeypatch) -> None:
+    """A continuously trickling body cannot extend the bounded response-body deadline."""
+    from scripts.core import enrichment_worker
+
+    body = _openai_wire_payload()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(request_length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                for byte in body:
+                    self.wfile.write(b"1\r\n" + bytes([byte]) + b"\r\n")
+                    self.wfile.flush()
+                    time.sleep(0.025)
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    calls = []
+    responses = []
+    events = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    def local_post(url, **kwargs):
+        assert url == "https://api.openai.com/v1/responses"
+        calls.append(url)
+        response = real_post(f"http://127.0.0.1:{server.server_port}/responses", **kwargs)
+        responses.append(response)
+        return response
+
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(enrichment_worker, "PROVIDER_RESPONSE_BODY_DEADLINE_SECONDS", 0.6)
+    monkeypatch.setattr(enrichment_worker, "PROVIDER_READ_TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
+    started = time.monotonic()
+    try:
+        result = worker._call_openai("synthetic slow-trickle prompt")
+        elapsed = time.monotonic() - started
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    assert result is None
+    assert elapsed < 1.4
+    assert len(calls) == 1
+    assert len(responses) == 1
+    assert responses[0].raw.closed is True
+    assert any("category=response_timeout" in event for event in events), events
+    assert "synthetic slow-trickle prompt" not in "\n".join(events)
+
+
+def test_openai_realistic_response_uses_one_watchdog_and_joins_before_close(monkeypatch) -> None:
+    """A multi-chunk 18-property response uses one joined watchdog for the whole body."""
+    from scripts.core import enrichment_worker
+
+    pillars = _valid_provider_pillars()
+    for field, value in tuple(pillars.items()):
+        if isinstance(value, str):
+            pillars[field] = f"Synthetic {field}: " + ("course detail " * 130)
+    pillars["requirements"] = [
+        f"Synthetic requirement {index}: " + ("required item " * 24)
+        for index in range(3)
+    ]
+    pillars["curriculum_summary"] = {
+        "pilares": [f"Synthetic module {index}: " + ("curriculum detail " * 18) for index in range(4)]
+    }
+    body = _openai_wire_payload(pillars)
+    assert len(pillars) == 18
+    assert len(body) > enrichment_worker.PROVIDER_RESPONSE_CHUNK_BYTES
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(request_length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    real_timer = enrichment_worker.threading.Timer
+    timers = []
+    responses = []
+
+    class CountingTimer(real_timer):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.cancel_called = False
+            self.join_called = False
+            timers.append(self)
+
+        def cancel(self):
+            self.cancel_called = True
+            return super().cancel()
+
+        def join(self, *args, **kwargs):
+            self.join_called = True
+            return super().join(*args, **kwargs)
+
+    def local_post(url, **kwargs):
+        assert url == "https://api.openai.com/v1/responses"
+        response = real_post(f"http://127.0.0.1:{server.server_port}/responses", **kwargs)
+        original_close = response.close
+
+        def checked_close():
+            assert len(timers) == 1
+            assert timers[0].cancel_called
+            assert timers[0].join_called
+            original_close()
+
+        response.close = checked_close
+        responses.append(response)
+        return response
+
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(enrichment_worker, "PROVIDER_RESPONSE_BODY_DEADLINE_SECONDS", 5)
+    monkeypatch.setattr(enrichment_worker, "PROVIDER_READ_TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr(enrichment_worker.threading, "Timer", CountingTimer)
+    monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
+    try:
+        result = worker._call_openai("synthetic realistic response prompt")
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    assert result == json.dumps(pillars, ensure_ascii=False)
+    assert len(timers) == 1
+    assert len(responses) == 1
+    assert responses[0].raw.closed is True
+
+
+@pytest.mark.parametrize("wire_case", ["partial_chunk_size", "partial_gzip_body"])
+def test_openai_http_framing_trickle_cannot_outlive_absolute_body_deadline(
+    monkeypatch, wire_case
+) -> None:
+    """Socket activity inside urllib3 framing/decompression cannot reset the total deadline."""
+    import gzip
+
+    from scripts.core import enrichment_worker
+
+    compressed = gzip.compress(_openai_wire_payload())
+    sent_bytes = []
+    events = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(request_length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Transfer-Encoding", "chunked")
+            if wire_case == "partial_gzip_body":
+                self.send_header("Content-Encoding", "gzip")
+            self.end_headers()
+            try:
+                if wire_case == "partial_gzip_body":
+                    self.wfile.write(f"{len(compressed):X}\r\n".encode("ascii"))
+                    self.wfile.flush()
+                    payload = compressed
+                else:
+                    # A valid-looking hexadecimal chunk-size prefix without its
+                    # CRLF leaves urllib3 waiting inside the framing parser.
+                    payload = b"A" * 160
+                for byte in payload:
+                    self.wfile.write(bytes((byte,)))
+                    self.wfile.flush()
+                    sent_bytes.append(byte)
+                    time.sleep(0.1)
+                self.wfile.write(b"\r\n0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    responses = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    def local_post(url, **kwargs):
+        assert url == "https://api.openai.com/v1/responses"
+        response = real_post(
+            f"http://127.0.0.1:{server.server_port}/responses", **kwargs
+        )
+        responses.append(response)
+        return response
+
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(enrichment_worker, "PROVIDER_RESPONSE_BODY_DEADLINE_SECONDS", 0.55)
+    monkeypatch.setattr(enrichment_worker, "PROVIDER_READ_TIMEOUT_SECONDS", 2)
+    monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
+    started = time.monotonic()
+    try:
+        result = worker._call_openai("synthetic framing deadline prompt")
+        elapsed = time.monotonic() - started
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    assert result is None
+    assert elapsed < 1.5
+    assert sent_bytes, wire_case
+    assert len(responses) == 1
+    assert responses[0].raw.closed is True
+    assert any("category=response_timeout" in event for event in events), events
+    assert "synthetic framing deadline prompt" not in "\n".join(events)
+
+
+def test_openai_real_http_decodes_chunked_gzip_without_content_length(monkeypatch) -> None:
+    """A real Requests response with chunked gzip framing stays under the decoded-byte cap."""
+    import gzip
+
+    from scripts.core import enrichment_worker
+
+    body = gzip.compress(_openai_wire_payload())
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(request_length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                for offset in range(0, len(body), 64):
+                    chunk = body[offset:offset + 64]
+                    self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(
+        enrichment_worker.requests,
+        "post",
+        lambda url, **kwargs: real_post(
+            f"http://127.0.0.1:{server.server_port}/responses", **kwargs
+        ),
+    )
+    try:
+        result = worker._call_openai("synthetic gzip response prompt")
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    assert result == json.dumps(_valid_provider_pillars(), ensure_ascii=False)
+
+
+def test_openai_real_http_rejects_compressed_body_over_decoded_byte_cap(monkeypatch) -> None:
+    """The response-size cap applies after Requests decompresses gzip content."""
+    import gzip
+
+    from scripts.core import enrichment_worker
+
+    body = gzip.compress(b"x" * (enrichment_worker.PROVIDER_MAX_RESPONSE_BYTES + 1))
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(request_length)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    events = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(
+        enrichment_worker.requests,
+        "post",
+        lambda url, **kwargs: real_post(
+            f"http://127.0.0.1:{server.server_port}/responses", **kwargs
+        ),
+    )
+    try:
+        result = worker._call_openai("synthetic compressed oversized prompt")
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    assert result is None
+    assert any("category=response_limit_exceeded" in event for event in events)
+    assert "synthetic compressed oversized prompt" not in "\n".join(events)
+
+
+def test_openai_complete_payload_runs_through_enrichment_record_persistence(tmp_path, monkeypatch) -> None:
+    """A complete real HTTP response passes schema validation and the worker persistence path."""
+    from scripts.core import enrichment_worker
+
+    institution_id = "20000000-0000-0000-0000-000000000031"
+    staging_id = "40000000-0000-0000-0000-000000000031"
+    cleansed_id = "50000000-0000-0000-0000-000000000031"
+    category_id = "10000000-0000-0000-0000-000000000031"
+    course_url = "https://fixture.invalid/courses/synthetic-openai"
+    staging = {
+        "id": staging_id,
+        "institution_id": institution_id,
+        "url": course_url,
+        "content_hash": hashlib.sha256(b"synthetic HTML").hexdigest(),
+        "status": "processed",
+        "metadata": {},
+        "raw_html": "",
+    }
+    cleansed = {
+        "id": cleansed_id,
+        "staging_id": staging_id,
+        "institution_id": institution_id,
+        "url": course_url,
+        "clean_name": "Synthetic course",
+        "clean_description": "Synthetic educational description",
+        "status": "pending",
+        "metadata": {},
+    }
+    state_path = tmp_path / "openai-enrichment-state.json"
+    state_path.write_text(json.dumps({
+        "tables": {
+            "staging_raw": [staging],
+            "cleansed_programs": [cleansed],
+            "enriched_programs": [],
+            "categories": [{"id": category_id, "name": "Data"}],
+            "course_editorial_state": [],
+        },
+        "rpc_events": [],
+        "fail_next_enrichment_rpc": False,
+    }, sort_keys=True), encoding="utf-8")
+    monkeypatch.setenv("FG2_E2E_STATE", str(state_path))
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-cloudflare-key")
+    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-cloudflare-account")
+
+    body = _openai_wire_payload()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            request = json.loads(self.rfile.read(request_length))
+            assert request["model"] == "gpt-6-luna"
+            assert request["store"] is False
+            assert len(request["text"]["format"]["schema"]["properties"]) == 18
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    provider_calls = []
+
+    def local_post(url, **kwargs):
+        assert url == "https://api.openai.com/v1/responses"
+        provider_calls.append(url)
+        return real_post(f"http://127.0.0.1:{server.server_port}/responses", **kwargs)
+
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    worker.db = FileBackedFG2E2EDatabase()
+    worker.profiles = [{"institution_id": institution_id, "pipeline_enabled": True}]
+    worker.ready_inst_ids = {institution_id}
+    worker._mock_only = False
+    worker.require_real_provider = True
+    worker.orchestrator = enrichment_worker.ProviderOrchestrator(
+        providers=[
+            enrichment_worker.LLMProvider("OpenAI", worker._call_openai, lambda: True),
+        ],
+        logger=enrichment_worker.logger,
+    )
+    monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
+
+    try:
+        assert worker.orchestrator.run_health_checks() == ["OpenAI"]
+        assert enrichment_worker.process_enrichment_records(worker, [cleansed], set()) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    persisted_state = json.loads(state_path.read_text(encoding="utf-8"))
+    persisted_rows = persisted_state["tables"]["enriched_programs"]
+    assert len(provider_calls) == 1
+    assert len(persisted_rows) == 1
+    assert persisted_rows[0]["provider_used"] == "OpenAI"
+    assert persisted_rows[0]["is_mock_data"] is False
+    assert persisted_rows[0]["official_name"] == _valid_provider_pillars()["official_name"]
+    assert persisted_rows[0]["duration_months"] == 6
+    assert persisted_rows[0]["total_cost_est"] == 1250.0
+    assert persisted_state["tables"]["cleansed_programs"][0]["status"] == "enriched"
+    assert persisted_state["rpc_events"] == ["atomic_enrichment_promote"]
+
+
+@pytest.mark.parametrize("failure", ["disconnect", "429", "401", "invalid_json", "timeout", "budget"])
+def test_total_provider_transport_failure_does_not_persist_and_is_sanitized(tmp_path, monkeypatch, failure) -> None:
+    """A real HTTP disconnect plus failed fallback makes one attempt each and writes no row."""
+    import socket
+
+    from scripts.core import enrichment_worker
+
+    institution_id = "20000000-0000-0000-0000-000000000032"
+    staging_id = "40000000-0000-0000-0000-000000000032"
+    cleansed_id = "50000000-0000-0000-0000-000000000032"
+    course_url = "https://fixture.invalid/courses/provider-failure"
+    state = {
+        "tables": {
+            "staging_raw": [{
+                "id": staging_id,
+                "institution_id": institution_id,
+                "url": course_url,
+                "content_hash": hashlib.sha256(b"synthetic HTML").hexdigest(),
+                "status": "processed",
+                "metadata": {},
+                "raw_html": "",
+            }],
+            "cleansed_programs": [{
+                "id": cleansed_id,
+                "staging_id": staging_id,
+                "institution_id": institution_id,
+                "url": course_url,
+                "clean_name": "Synthetic course",
+                "clean_description": "Synthetic failure description",
+                "status": "pending",
+                "metadata": {},
+            }],
+            "enriched_programs": [],
+            "categories": [],
+        },
+        "rpc_events": [],
+        "fail_next_enrichment_rpc": False,
+    }
+    state_path = tmp_path / "provider-failure-state.json"
+    initial_bytes = json.dumps(state, sort_keys=True).encode("utf-8")
+    state_path.write_bytes(initial_bytes)
+    monkeypatch.setenv("FG2_E2E_STATE", str(state_path))
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-key")
+    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-cloudflare-key")
+    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-cloudflare-account")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            request_length = int(self.headers.get("Content-Length", "0"))
+            self.rfile.read(request_length)
+            if self.path == "/openai":
+                if failure in {"429", "401", "invalid_json"}:
+                    self.send_response(int(failure) if failure.isdigit() else 200)
+                    self.send_header("Content-Length", "8")
+                    self.end_headers()
+                    self.wfile.write(b"not-json")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "80")
+                self.end_headers()
+                self.wfile.write(b'{"status":"completed","output":')
+                self.wfile.flush()
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+                return
+            failure_body = b"synthetic provider response body sentinel"
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(failure_body)))
+            self.end_headers()
+            self.wfile.write(failure_body)
+
+        def log_message(self, _format, *_args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread.start()
+    real_post = enrichment_worker.requests.post
+    attempts = []
+    events = []
+
+    class CaptureLogger:
+        def info(self, message, *args):
+            events.append(message % args if args else message)
+
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    def local_post(url, **kwargs):
+        if url == "https://api.openai.com/v1/responses":
+            attempts.append("OpenAI")
+            path = "openai"
+        elif "/ai/run/" in url:
+            attempts.append("Cloudflare")
+            path = "cloudflare"
+        else:
+            raise AssertionError("unexpected external POST in provider fixture")
+        if failure == "timeout":
+            raise enrichment_worker.requests.Timeout("synthetic sensitive body")
+        return real_post(f"http://127.0.0.1:{server.server_port}/{path}", **kwargs)
+
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    worker.db = FileBackedFG2E2EDatabase()
+    worker.profiles = [{"institution_id": institution_id, "pipeline_enabled": True}]
+    worker.ready_inst_ids = {institution_id}
+    worker._mock_only = False
+    worker.require_real_provider = True
+    worker.orchestrator = enrichment_worker.ProviderOrchestrator(
+        providers=[
+            enrichment_worker.LLMProvider("OpenAI", worker._call_openai, lambda: True),
+        ],
+        logger=CaptureLogger(),
+    )
+    monkeypatch.setattr(enrichment_worker, "logger", worker.orchestrator.logger)
+    monkeypatch.setattr(enrichment_worker.requests, "post", local_post)
+    if failure == "budget":
+        from scripts.shared.openai_capacity import reserve_payload
+        monkeypatch.setenv("FG2_OPENAI_MAX_CALLS", "1")
+        reserve_payload({"max_output_tokens": 1})
+
+    try:
+        assert worker.orchestrator.run_health_checks() == ["OpenAI"]
+        with pytest.raises((enrichment_worker.ControlledEnrichmentUnavailable, enrichment_worker.CapacityRejected)):
+            enrichment_worker.process_enrichment_records(
+                worker,
+                state["tables"]["cleansed_programs"],
+                set(),
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=1)
+
+    assert attempts == ([] if failure == "budget" else ["OpenAI"])
+    assert state_path.read_bytes() == initial_bytes
+    diagnostics = "\n".join(events)
+    expected = {"disconnect": "request_error", "429": "rate_limited",
+                "401": "auth_or_permission", "invalid_json": "invalid_response_json", "timeout": "timeout"}
+    if failure != "budget":
+        assert "provider=OpenAI category=" + expected[failure] in diagnostics
+    assert "provider=Cloudflare" not in diagnostics
+    if failure != "budget":
+        assert "stage=provider_fallback category=real_provider_result_missing" in diagnostics
+    assert "synthetic provider response body sentinel" not in diagnostics
+    assert "synthetic-openai-key" not in diagnostics
+    assert "synthetic-cloudflare-key" not in diagnostics
+    assert "synthetic failure description" not in diagnostics
 
 
 def test_openai_adapter_rejects_missing_key_oversize_input_and_bad_responses(monkeypatch) -> None:
@@ -1083,6 +2434,7 @@ def test_openai_adapter_rejects_missing_key_oversize_input_and_bad_responses(mon
     class FakeResponse:
         def __init__(self, status_code=200, payload=None):
             self.status_code = status_code
+            self.raw = SimpleNamespace(isclosed=True)
             self.payload = payload
             self.body = json.dumps(payload).encode("utf-8")
             self.headers = {"Content-Length": str(len(self.body))}
@@ -1127,6 +2479,163 @@ def test_openai_adapter_rejects_missing_key_oversize_input_and_bad_responses(mon
     assert "synthetic-openai-secret" not in diagnostic
 
 
+def test_openai_429_records_only_bounded_error_code_type_and_allowlisted_headers(monkeypatch) -> None:
+    from scripts.core import enrichment_worker
+
+    events = []
+    metadata_events = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    class FakeResponse:
+        status_code = 429
+        raw = SimpleNamespace(isclosed=True)
+
+        def __init__(self):
+            self.closed = False
+            self.headers = {
+                "Content-Length": "167",
+                "x-request-id": "req-synthetic-123",
+                "retry-after": "12",
+                "x-ratelimit-limit-requests": "10",
+                "x-ratelimit-remaining-requests": "0",
+                "x-ratelimit-reset-requests": "6s",
+                "x-ratelimit-remaining-tokens": "45000",
+                "x-ratelimit-reset-tokens": "1s",
+                "x-ratelimit-limit-tokens": "60000\nsynthetic-header-sentinel",
+                "set-cookie": "synthetic-cookie-sentinel",
+            }
+            self.body = json.dumps({"error": {
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+                "message": "synthetic response body sentinel",
+            }}).encode("utf-8")
+
+        def iter_content(self, chunk_size=None):
+            assert not self.closed, "metadata body must be read before the response closes"
+            yield self.body
+
+        def close(self):
+            self.closed = True
+
+    response = FakeResponse()
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-secret")
+    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: response)
+    response._fg2_record_provider_error_metadata = lambda metadata: (
+        metadata_events.append((dict(metadata), response.closed))
+    )
+
+    assert worker._call_openai("synthetic course prompt sentinel") is None
+    assert response.closed
+    assert len(metadata_events) == 1
+    metadata, closed_when_recorded = metadata_events[0]
+    assert closed_when_recorded is False
+    assert metadata == {
+        "status_code": 429,
+        "metadata_status": "parsed",
+        "error_type": "insufficient_quota",
+        "error_code": "insufficient_quota",
+        "request_id": "req-synthetic-123",
+        "retry_after": "12",
+        "rate_limit_limit_requests": "10",
+        "rate_limit_remaining_requests": "0",
+        "rate_limit_reset_requests": "6s",
+        "rate_limit_limit_tokens": "unknown",
+        "rate_limit_remaining_tokens": "45000",
+        "rate_limit_reset_tokens": "1s",
+    }
+    diagnostic = "\n".join(events)
+    assert "category=rate_limited status_code=429" in diagnostic
+    assert "error_code=insufficient_quota" in diagnostic
+    assert "error_type=insufficient_quota" in diagnostic
+    assert "req-synthetic-123" in diagnostic
+    assert "retry_after=12" in diagnostic
+    assert "synthetic response body sentinel" not in diagnostic
+    assert "synthetic-header-sentinel" not in diagnostic
+    assert "synthetic-cookie-sentinel" not in diagnostic
+    assert "synthetic course prompt sentinel" not in diagnostic
+    assert "synthetic-openai-secret" not in diagnostic
+
+
+@pytest.mark.parametrize(
+    ("body", "content_length", "read_error"),
+    [
+        (b"not-json synthetic body sentinel", "32", False),
+        (b"{}", str(16 * 1024 + 1), False),
+        (b"", "0", True),
+    ],
+)
+def test_openai_error_metadata_is_unknown_for_malformed_or_oversized_body(
+    monkeypatch, body, content_length, read_error
+) -> None:
+    from scripts.core import enrichment_worker
+
+    events = []
+    metadata_events = []
+
+    class CaptureLogger:
+        def warning(self, message, *args):
+            events.append(message % args if args else message)
+
+        def error(self, message, *args):
+            events.append(message % args if args else message)
+
+    class FakeResponse:
+        status_code = 429
+        raw = SimpleNamespace(isclosed=True)
+
+        def __init__(self):
+            self.closed = False
+            self.headers = {"Content-Length": content_length}
+
+        def iter_content(self, chunk_size=None):
+            assert not self.closed
+            if read_error:
+                raise enrichment_worker.requests.Timeout("synthetic response timeout sentinel")
+            yield body
+
+        def close(self):
+            self.closed = True
+
+    response = FakeResponse()
+    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
+    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
+    monkeypatch.setattr(enrichment_worker, "OPENAI_API_KEY", "synthetic-openai-secret")
+    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: response)
+    response._fg2_record_provider_error_metadata = lambda metadata: metadata_events.append(dict(metadata))
+
+    assert worker._call_openai("synthetic prompt sentinel") is None
+    assert response.closed
+    assert metadata_events == [{
+        "status_code": 429,
+        "metadata_status": "unavailable",
+        "error_type": "unknown",
+        "error_code": "unknown",
+        "request_id": "unknown",
+        "retry_after": "unknown",
+        "rate_limit_limit_requests": "unknown",
+        "rate_limit_remaining_requests": "unknown",
+        "rate_limit_reset_requests": "unknown",
+        "rate_limit_limit_tokens": "unknown",
+        "rate_limit_remaining_tokens": "unknown",
+        "rate_limit_reset_tokens": "unknown",
+    }]
+    diagnostic = "\n".join(events)
+    assert "category=rate_limited status_code=429" in diagnostic
+    assert "error_metadata=unavailable" in diagnostic
+    assert "synthetic body sentinel" not in diagnostic
+    assert "synthetic prompt sentinel" not in diagnostic
+    assert "synthetic response timeout sentinel" not in diagnostic
+    assert "synthetic-openai-secret" not in diagnostic
+
+
 def test_openai_adapter_parses_responses_and_classifies_timeout_refusal_and_incomplete(monkeypatch) -> None:
     from scripts.core import enrichment_worker
 
@@ -1141,6 +2650,7 @@ def test_openai_adapter_parses_responses_and_classifies_timeout_refusal_and_inco
 
     class FakeResponse:
         status_code = 200
+        raw = SimpleNamespace(isclosed=True)
 
         def __init__(self, payload):
             self.body = json.dumps(payload).encode("utf-8")
@@ -1168,6 +2678,7 @@ def test_openai_adapter_parses_responses_and_classifies_timeout_refusal_and_inco
     class InvalidJsonResponse:
         status_code = 200
         headers = {}
+        raw = SimpleNamespace(isclosed=True)
 
         @staticmethod
         def iter_content(chunk_size=None):
@@ -1193,7 +2704,7 @@ def test_openai_adapter_parses_responses_and_classifies_timeout_refusal_and_inco
     assert "synthetic-openai-secret" not in diagnostics
 
 
-def test_openai_primary_falls_back_to_cloudflare_and_health_checks_do_not_call_api(monkeypatch) -> None:
+def test_openai_only_health_and_failure_never_register_cloudflare(monkeypatch) -> None:
     from scripts.core import enrichment_worker
 
     db_calls = []
@@ -1235,10 +2746,9 @@ def test_openai_primary_falls_back_to_cloudflare_and_health_checks_do_not_call_a
     worker._call_openai = lambda _prompt: json.dumps(dict(valid_payload, official_name="OpenAI course"))
     worker._call_cloudflare = lambda _prompt: json.dumps(dict(valid_payload, official_name="Fallback course"))
     worker.orchestrator.providers[0].call_fn = worker._call_openai
-    worker.orchestrator.providers[1].call_fn = worker._call_cloudflare
     monkeypatch.setattr(enrichment_worker.requests, "post", lambda *a, **k: db_calls.append((a, k)))
 
-    assert worker.orchestrator.run_health_checks() == ["OpenAI", "Cloudflare"]
+    assert worker.orchestrator.run_health_checks() == ["OpenAI"]
     assert db_calls == []
     result, provider = worker._call_llm_for_pillars("Synthetic", "Synthetic description")
     assert result["official_name"] == "OpenAI course"
@@ -1246,9 +2756,9 @@ def test_openai_primary_falls_back_to_cloudflare_and_health_checks_do_not_call_a
 
     worker._call_openai = lambda _prompt: None
     worker.orchestrator.providers[0].call_fn = worker._call_openai
-    result, provider = worker._call_llm_for_pillars("Synthetic", "Synthetic description")
-    assert result["official_name"] == "Fallback course"
-    assert provider == "Cloudflare"
+    with pytest.raises(enrichment_worker.ControlledEnrichmentUnavailable):
+        worker._call_llm_for_pillars("Synthetic", "Synthetic description")
+    assert db_calls == []
 
 
 def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatch) -> None:
@@ -1266,6 +2776,7 @@ def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatc
 
     class FakeResponse:
         status_code = 200
+        raw = SimpleNamespace(isclosed=True)
 
         def __init__(self, payload):
             self.body = json.dumps(payload).encode("utf-8")
@@ -1298,7 +2809,6 @@ def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatc
 
     providers = [
         enrichment_worker.LLMProvider("OpenAI", worker._call_openai, lambda: True),
-        enrichment_worker.LLMProvider("Cloudflare", worker._call_cloudflare, lambda: True),
     ]
     worker.orchestrator = enrichment_worker.ProviderOrchestrator(
         providers, enrichment_worker.logger
@@ -1312,7 +2822,7 @@ def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatc
     )
     assert parsed is None and provider is None
     assert requests_seen == []
-    assert sum("category=input_limit_exceeded" in event for event in events) == 2
+    assert sum("category=input_limit_exceeded" in event for event in events) == 1
 
     for invalid in (
         {}, [],
@@ -1326,13 +2836,12 @@ def test_provider_fallback_rejects_oversize_prompt_and_invalid_schema(monkeypatc
     # A syntactically valid but schema-invalid primary result is treated as a
     # provider failure, so the valid Cloudflare fallback may be considered.
     providers[0].call_fn = lambda _prompt: "{}"
-    providers[1].call_fn = lambda _prompt: json.dumps(valid)
     worker.orchestrator.run_health_checks()
     parsed, provider = worker.orchestrator.call_with_fallback(
         "small prompt", worker._clean_json_response,
         validate_fn=enrichment_worker._matches_openai_pillars_schema,
     )
-    assert parsed == valid and provider == "Cloudflare"
+    assert parsed is None and provider is None
     assert any("provider=OpenAI category=invalid_response_schema" in event for event in events)
 
 
@@ -1347,6 +2856,7 @@ def test_provider_response_size_limit_bounds_bytes_and_total_read_time(monkeypat
 
     class StreamResponse:
         headers = {}
+        raw = SimpleNamespace(isclosed=True)
 
         def __init__(self, chunks):
             self.chunks = chunks
@@ -1374,175 +2884,50 @@ def test_provider_response_size_limit_bounds_bytes_and_total_read_time(monkeypat
     assert "category=response_timeout" in events[-1]
 
 
-def test_cloudflare_uses_current_direct_model_and_sanitizes_provider_failures(monkeypatch) -> None:
-    from types import SimpleNamespace
+def test_provider_transport_without_socket_requires_confirmed_closed_response() -> None:
     from scripts.core import enrichment_worker
 
-    events: list[str] = []
-    requests_seen: list[tuple[str, dict]] = []
+    class RawResponse:
+        def __init__(self, closed):
+            self.closed = closed
 
-    class CaptureLogger:
-        def warning(self, message, *args):
-            events.append(message % args if args else message)
+        def isclosed(self):
+            return self.closed
 
-        def error(self, message, *args):
-            events.append(message % args if args else message)
+    assert not enrichment_worker._set_response_socket_read_timeout(
+        SimpleNamespace(raw=RawResponse(False)), 1.0
+    )
+    assert enrichment_worker._set_response_socket_read_timeout(
+        SimpleNamespace(raw=RawResponse(True)), 1.0
+    )
 
-    class FakeResponse:
-        status_code = 200
+    class UnverifiableRawResponse:
+        def isclosed(self):
+            raise RuntimeError("synthetic transport sentinel")
 
-        def __init__(self):
-            self.body = json.dumps({
-                "result": {"response": '{"official_name":"Synthetic"}'}
-            }).encode("utf-8")
-            self.headers = {"Content-Length": str(len(self.body))}
-
-        def iter_content(self, chunk_size=None):
-            yield self.body
-
-        def close(self):
-            return None
-
-    def fake_post(url, **kwargs):
-        requests_seen.append((url, kwargs))
-        return FakeResponse()
-
-    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
-    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-secret-sentinel")
-    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-account-sentinel")
-    monkeypatch.setattr(enrichment_worker.requests, "post", fake_post)
-
-    assert worker._call_cloudflare("synthetic prompt sentinel") == '{"official_name":"Synthetic"}'
-    assert len(requests_seen) == 1
-    url, kwargs = requests_seen[0]
-    assert url.endswith("/ai/run/@cf/google/gemma-4-26b-a4b-it")
-    assert kwargs["json"]["messages"][1]["content"] == "synthetic prompt sentinel"
-    assert kwargs["headers"]["Authorization"].partition(" ")[2] == "synthetic-secret-sentinel"
-    assert kwargs["timeout"] == (5, 5)
-    assert kwargs["allow_redirects"] is False
-    assert kwargs["stream"] is True
-    assert kwargs["json"]["max_completion_tokens"] == 2_048
-    assert "synthetic-secret-sentinel" not in "\n".join(events)
-    assert "synthetic-account-sentinel" not in "\n".join(events)
-    assert "synthetic prompt sentinel" not in "\n".join(events)
+    assert not enrichment_worker._set_response_socket_read_timeout(
+        SimpleNamespace(raw=UnverifiableRawResponse()), 1.0
+    )
+    assert not enrichment_worker._set_response_socket_read_timeout(
+        SimpleNamespace(raw=SimpleNamespace(isclosed=object())), 1.0
+    )
 
 
-def test_cloudflare_missing_bindings_and_invalid_responses_fail_closed(monkeypatch) -> None:
-    from types import SimpleNamespace
+@pytest.mark.parametrize("token,account", [("present", "present"), ("", "")])
+def test_fg2_direct_cloudflare_is_disabled_even_with_bindings(monkeypatch, token, account):
     from scripts.core import enrichment_worker
-
-    events: list[str] = []
-    requests_seen: list[tuple[tuple, dict]] = []
-
-    class CaptureLogger:
-        def warning(self, message, *args):
-            events.append(message % args if args else message)
-
-        def error(self, message, *args):
-            events.append(message % args if args else message)
-
+    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", token)
+    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", account)
+    seen = []
+    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *a, **kw: seen.append(kw))
     worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
-    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
-    monkeypatch.setattr(enrichment_worker, "requests", SimpleNamespace(post=lambda *args, **kwargs: requests_seen.append((args, kwargs))))
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "  ")
-    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-account-sentinel")
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert not requests_seen
-    assert "category=missing_configuration" in events[-1]
-    assert "missing_bindings=CF_API_TOKEN" in events[-1]
-
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-secret-sentinel")
-
-    class InvalidJsonResponse:
-        status_code = 200
-        headers = {}
-
-        @staticmethod
-        def iter_content(chunk_size=None):
-            yield b"not-json-synthetic-response-body-sentinel"
-
-        @staticmethod
-        def close():
-            return None
-
-    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: InvalidJsonResponse())
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert "category=invalid_response_json" in events[-1]
-
-    class InvalidShapeResponse:
-        status_code = 200
-
-        def __init__(self):
-            self.body = json.dumps({
-                "result": {"response": {"unexpected": "synthetic response body sentinel"}}
-            }).encode("utf-8")
-            self.headers = {"Content-Length": str(len(self.body))}
-
-        def iter_content(self, chunk_size=None):
-            yield self.body
-
-        def close(self):
-            return None
-
-    monkeypatch.setattr(enrichment_worker.requests, "post", lambda *_args, **_kwargs: InvalidShapeResponse())
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert "category=invalid_provider_response" in events[-1]
-    diagnostic_text = "\n".join(events)
-    for sentinel in (
-        "synthetic-secret-sentinel",
-        "synthetic-account-sentinel",
-        "synthetic response body sentinel",
-        "synthetic prompt sentinel",
-    ):
-        assert sentinel not in diagnostic_text
+    with pytest.raises(enrichment_worker.ControlledEnrichmentUnavailable, match="DISABLED"):
+        worker._call_cloudflare("public education")
+    assert seen == []
 
 
-def test_cloudflare_provider_statuses_and_timeouts_are_categorized_without_retry(monkeypatch) -> None:
-    from scripts.core import enrichment_worker
-
-    events: list[str] = []
-    calls: list[int] = []
-
-    class CaptureLogger:
-        def warning(self, message, *args):
-            events.append(message % args if args else message)
-
-        def error(self, message, *args):
-            events.append(message % args if args else message)
-
-    class StatusResponse:
-        def __init__(self, status_code):
-            self.status_code = status_code
-
-    worker = enrichment_worker.EnrichmentWorker.__new__(enrichment_worker.EnrichmentWorker)
-    monkeypatch.setattr(enrichment_worker, "logger", CaptureLogger())
-    monkeypatch.setattr(enrichment_worker, "CF_API_TOKEN", "synthetic-secret-sentinel")
-    monkeypatch.setattr(enrichment_worker, "CF_ACCOUNT_ID", "synthetic-account-sentinel")
-
-    for status_code, category in (
-        (403, "auth_or_permission"),
-        (410, "model_or_endpoint"),
-        (429, "rate_limited"),
-        (503, "transient_http"),
-    ):
-        def fake_post(*_args, _status_code=status_code, **_kwargs):
-            calls.append(_status_code)
-            return StatusResponse(_status_code)
-
-        monkeypatch.setattr(enrichment_worker.requests, "post", fake_post)
-        assert worker._call_cloudflare("synthetic prompt sentinel") is None
-        assert f"category={category}" in events[-1]
-
-    def timeout(*_args, **_kwargs):
-        calls.append(-1)
-        raise enrichment_worker.requests.Timeout("synthetic timeout body sentinel")
-
-    monkeypatch.setattr(enrichment_worker.requests, "post", timeout)
-    assert worker._call_cloudflare("synthetic prompt sentinel") is None
-    assert "category=timeout" in events[-1]
-    assert len(calls) == 5
-    diagnostic_text = "\n".join(events)
-    assert "synthetic timeout body sentinel" not in diagnostic_text
-    assert "synthetic-secret-sentinel" not in diagnostic_text
-    assert "synthetic-account-sentinel" not in diagnostic_text
+@pytest.fixture(autouse=True)
+def isolated_openai_capacity_contract(tmp_path, monkeypatch):
+    monkeypatch.setenv("FG2_PROVIDER_BUDGET_ROOT", str(tmp_path / "capacity"))
+    monkeypatch.setenv("FG2_PROVIDER_RUN_ID", "isolated-test")
+    monkeypatch.setenv("FG2_OPENAI_MAX_CALLS", "50")

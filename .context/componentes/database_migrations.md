@@ -2,6 +2,12 @@
 
 > Generado el 2026-10-12 desde nombres presentes en el checkout candidato. El orden lexicográfico coincide con el prefijo de fecha, no certifica orden de aplicación en ningún ambiente. Los cuerpos y comentarios de cada migration definen el cambio. No se ejecutó SQL.
 
+## Estado local H2 Verify — 2026-12-06
+
+TL reportó desde lectura de solo lectura que la identidad histórica congelada sigue en 224 IDs con digest `sha256:c217dbffc9d50cca0e1f111fcddf1268db9a34e8671a409f3663dcfff1d735e9`, mientras la selección elegible actual tiene 224 IDs con digest `sha256:b93a60bd4f08eee828e44c93335d010d8e884dfcecd2a322f61113b5f4e1c92f` y la vista pública efectiva 222. Dos filas históricas inactivas están excluidas de la vista y dos filas nuevas, fuera del snapshot, siguen `pending_review`; no se modificaron filas ni cohorte.
+
+El scratch agrega `20261206_h2_pro_verify_current_observation.sql` (SHA-256 `f75e96570633fa2da69bbbf7c97ea0085019b2844277009a12531c94bbd2da70`) para que la verificación distinga esos tres conjuntos y falle ante drift de identidad o permisos. Harness desechable PG17: `historical=224 current=224 current_digest_differs=true effective=222 pending_new=2 inactive_legacy=2`; la guarda de rollback del reader público rechazó la contracción. Es evidencia local del candidato; la migration no está instalada/verificada en Pro y requiere autorización JIT separada.
+
 ## Estado de H2/H3 Pro después de #537 y run #96 — corte 2026-11-03
 
 ### H3: último ledger y fallo anterior
@@ -74,6 +80,160 @@ Auth/primer Admin, Pages/BFF, abrir Admin y smoke Pro conservan JIT separados.
 La migration agrega `fg2_profile_onboarding_schema_contract()`, SQL `STABLE SECURITY INVOKER`, `search_path=pg_catalog`, sin retornar filas de perfiles. Su ejecución se revoca de `PUBLIC`, `anon` y `authenticated`, y se concede a `service_role`. El verify FG2 consulta el RPC por GET y comprueba las seis columnas, sus tipos/defaults/nullability, los cuatro checks validados, la nulabilidad de `site_type`/`discovery_mode`, el ledger y la ACL; no invoca H2/H3 ni ejecuta DDL. El migrador envuelve el SQL y su registro de ledger en una sola llamada transaccional a `exec_sql`; el archivo no lleva `BEGIN/COMMIT` superiores.
 
 **Transición y recuperación:** `expand` agrega columnas/checks y permite perfil inicial pendiente; `compatibilidad` conserva los perfiles efectivos existentes y el flujo previo; `deploy` por promoción protegida, con verificación de schema en cada ambiente y escritores cerrados; `contract` solo tras observación del runtime y decisión. Revertir el código por PR si no se adopta; no ejecutar DROP ni backfill/reparación sin JIT separado.
+
+### migration-20261125152449-fg2-enrichment-modality-provenance
+
+**Path:** [`20261125152449_fg2_enrichment_modality_provenance.sql`](../../db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql)
+
+**Propósito:** preservar la provenance de modalidad en el JSONB existente de
+`enriched_programs` cuando `atomic_enrichment_promote(jsonb, uuid)` inserta o
+actualiza la fila. El defecto confirmado era `cleansed.modality` válido con
+`enriched.modality` y `courses.mode` nulos; el RPC omitía `metadata` aunque el
+worker la enviaba.
+
+**Contrato y alcance:** `CREATE OR REPLACE` mantiene la firma y el retorno del
+RPC, SECURITY DEFINER, `search_path=pg_catalog, public` y ejecución exclusiva
+de `service_role`. El payload guarda metadata y fusiona `field_provenance`
+por clave conservando los campos de metadata ajenos. No agrega tabla/columna,
+no modifica filas existentes y no hace backfill. La migration es candidata
+local; no se aplicó ni verificó en Free, Certificación o Pro.
+
+**Compatibilidad, gates y recuperación:** aplicar como `expand` y verificar
+firma, definición, `search_path`, SECURITY DEFINER y ACL con aprobación JIT
+DDL antes de desplegar un caller que dependa de provenance persistida. El
+caller nuevo conserva filas/metadata legacy; los callers anteriores siguen
+siendo compatibles con la misma firma. Promover por la ruta protegida y
+revalidar los efectos antes de `contract`. Rollback de código por PR. No
+reemplazar ni eliminar la función en DB sin aprobación JIT; ante fallo parcial,
+leer estado y no reintentar a ciegas.
+
+**Ruta de este hotfix:** Romel autorizó preparar la promoción protegida directa
+a `main` para corregir la modalidad de FG2. Tras el merge, la aplicación y
+verificación de esta migration siguen requiriendo un JIT DDL independiente
+antes de depender del nuevo provenance en producción. Esa verificación
+productiva no queda bloqueada por una sincronización posterior hacia
+Desarrollo/Certificación; esas ramas se sincronizan después mediante su propio
+flujo protegido. La autorización de ruta no equivale a publicación, merge ni
+JIT de aplicación.
+
+**Validación:** PG17/PostgREST efímero aplicó esta migration y probó inserción,
+actualización/merge de metadata y lectura de provenance desde los workers.
+Todos los datos/proveedores fueron sintéticos y la red estuvo sin egress; esto
+no acredita permisos, schema ni runtime Pro.
+
+### fg2-modality-provenance-manifest
+
+La ruta `DB Sync to Production` reconoce un manifest nuevo, separado de
+`fg2-profile-onboarding`: `fg2-modality-provenance`. Acepta solo `main`, fija
+esta migration por SHA-256 y mantiene la selección cerrada. No modifica ni
+reutiliza el registro JIT de onboarding ya consumido. `Report` es dry-run;
+`Apply` requiere un registro DDL nuevo ligado al payload/candidato finales,
+backup/PITR vigente, `apply_authorized=true` y aprobación humana de Production.
+No existe una alternativa manual de SQL en este paquete.
+
+La ruta versionada prevista para esa decisión es
+[registro JIT de modalidad](../operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126.md).
+El scope guard local admite solo esa ruta exacta para que llegue a las
+validaciones de contenido del workflow; su regresión rechaza vecinos, otras
+fechas y `.bak`. La admisión no constituye una aprobación ni una ejecución.
+El registro seguirá ausente/no aprobado hasta que el JIT humano vincule el
+payload P1, `fg2-modality-provenance`, el hash de migration y el digest no-auth
+calculado por el workflow. La migration y el manifest permanecen sin cambios.
+
+`Verify` llama al contrato de solo lectura
+`fg2_modality_provenance_schema_contract()` como service_role y coteja el
+ledger, firma/retorno, cuerpo exacto del RPC, `SECURITY DEFINER`,
+`search_path=pg_catalog, public`, volatilidad y ACL exclusiva de
+`service_role`. El contrato no retorna datos de cursos; `anon` y
+`authenticated` no pueden ejecutarlo. La regresión usa respuestas sintéticas
+y el E2E valida el contrato contra PG17/PostgREST local; Pro permanece sin
+verificar.
+
+Transición: aplicar la expansión aditiva y completar Verify antes de desplegar
+el caller que depende de provenance persistida; durante compatibilidad la
+firma del RPC no cambia y callers anteriores siguen funcionando. Promover el
+código protegido con writers cerrados. Retirar el camino anterior solo tras
+una ejecución funcional y postflight por ID. Ante fallo parcial, leer ledger y
+contrato, mantener la pausa, no reintentar Apply ni hacer DROP; el rollback
+inmediato es volver el código por PR y cualquier DDL compensatorio requiere
+otro JIT. No se ejecutó Report/Apply/Verify remoto en este ciclo.
+
+### migration-20261128000100-fg2-fill-only-recovery
+
+**Path:** [`20261128000100_fg2_fill_only_recovery.sql`](../../db/migrations/20261128000100_fg2_fill_only_recovery.sql)
+
+La migration candidata agrega un ledger de claims exactos y RPCs de
+`claim/apply/fail/read`, junto con un contrato de solo lectura. Depende de los
+helpers `h2_required_missing_fields` y `h2_update_course_quality_impl` de
+`h2-quality-v2`; falla cerrado si no existen. El ledger activa RLS, no tiene
+policies ni grants directos y sus RPCs son `SECURITY DEFINER`, con
+`search_path=pg_catalog` y ejecución exclusiva de `service_role`. `apply`
+revalida identidad/lineage, URL aliases, hash, ownership y estado editorial en
+la misma transacción del write; rellena solo los campos permitidos que siguen
+faltando, y conserva publicación/overrides. Un fill concurrente completo puede
+finalizar el claim como `no_op` sin escribir el curso ni llamar un proveedor.
+
+La migration no ejecuta ni cambia filas. Está incluida en el manifest cerrado
+`fg2-fill-only-recovery`, separado de las migrations instaladas de modalidad y
+onboarding. Tras validación en PostgreSQL 17, su SHA-256 es
+`7a997ed025a16674033716198b593b35479d6bb1f6787ca1ea98bfcc2739bad1`. El run
+protegido #108 aplicó una migración en Pro y `Verify target schema` confirmó el
+ledger, RLS, grants/RPC y dependencias; `public.supabase_migrations` confirma
+`20261128000100_fg2_fill_only_recovery` aplicada. Esto acredita instalación,
+no un piloto DML ni ejecución del pipeline. El próximo piloto requiere un
+manifest exacto y JIT DML pendiente/vinculado; su Apply, provider, aceptación
+funcional y schedule conservan gates independientes.
+
+### migration-20261208-fg2-sitemap-window
+
+**Path:** [`20261208_fg2_sitemap_window.sql`](../../db/migrations/20261208_fg2_sitemap_window.sql)
+
+**Propósito/por qué:** checkpoint CAS de continuación de sitemap por institución,
+usado por la ruta programada para retomar detalles pendientes en un run posterior
+con la misma identidad de fuente y perfil.
+
+**Contrato y datos:** crea `public.fg2_sitemap_windows` con `id` como PK/FK de
+`institutions` y estado JSON nullable. Activa RLS, revoca acceso a `PUBLIC`,
+`anon` y `authenticated`, y concede `SELECT/INSERT/UPDATE` únicamente a
+`service_role`. El estado contiene binding, token de claim, vencimiento y proofs
+por URL hash/staging/course; no guarda HTML de origen. Solo el fixture local
+PostgreSQL 17 ha aplicado esta migration.
+
+**Consumidores y pruebas relacionadas:** `UniversalHarvester` carga y reclama
+el checkpoint con CAS, valida que cada detalle completado conserva su lineage y
+guarda solo los resultados confirmados. `tests/fg2_full_pipeline_pg17/run.sh`
+recorre dos run IDs con la misma base sintética, agotamiento 10/20 y continuación
+de los dos detalles pendientes hasta Admin. Es replay local, no instalación Pro.
+
+**Operación y recuperación:** no aparece en el manifest cerrado actual de DB
+Sync y no está instalada en Pro. No hay rollback probado con datos persistentes;
+no aplicar ni retirar la tabla sin manifest protegido, JIT DDL y procedimiento
+de reversión que preserve o archive checkpoints válidos.
+
+### migration-20261208-fg2-sitemap-pending-receipt
+
+**Path:** [`20261208_fg2_sitemap_pending_receipt.sql`](../../db/migrations/20261208_fg2_sitemap_pending_receipt.sql)
+
+**Propósito/por qué:** añade un recibo durable a `staging_raw` para reconstruir
+el manifest del mismo run si el harvester cae después de confirmar el PATCH y
+antes de cerrar la entrada del manifest.
+
+**Contrato y datos:** agrega `fg2_sitemap_pending_receipt` como JSON nullable,
+validado como objeto. El contenido liga run, fuente, perfil, seeds, institución,
+IDs, hashes de URLs/curso y snapshot de identidad. El caller lo escribe junto
+con la transición a `pending`; el recibo se acepta solo si las filas/aliases y
+la lineage actual siguen iguales. No se reutiliza entre run IDs. Solo el fixture
+local PostgreSQL 17 ha aplicado esta migration.
+
+**Consumidores y pruebas relacionadas:** `UniversalHarvester` valida el recibo
+antes de reconstruir discovery y la entrada exacta del manifest. El modo
+`FG2_SITEMAP_RECEIPT_CRASH_ONLY` del runner PG17 acredita una caída entre PATCH y
+manifest, seguida por reconstrucción de una entrada y consumo downstream local.
+
+**Operación y recuperación:** no aparece en el manifest cerrado actual de DB
+Sync y no está instalada en Pro. No hay rollback probado con recibos persistentes;
+no aplicar ni quitar la columna sin manifest protegido, JIT DDL y procedimiento
+que preserve o resuelva recibos válidos.
 
 ## h3-pro-promotion-manifest
 
@@ -352,6 +512,18 @@ H2/Pro ni acredita runtime remoto.
 - [20261025_h3_admin_members_onboarding_forbidden_status.sql](../../db/migrations/20261025_h3_admin_members_onboarding_forbidden_status.sql)
 - [20261028_h3_editorial_publication_snapshot.sql](../../db/migrations/20261028_h3_editorial_publication_snapshot.sql)
 - [20261028_h3_public_price_projection_empty_price_guard.sql](../../db/migrations/20261028_h3_public_price_projection_empty_price_guard.sql)
+
+## Snapshot editorial publicado y consumidores FG2
+
+`published_manual_overrides`, `published_manual_start_date` y
+`published_editorial_values` son snapshots de publicación compatibles, no
+columnas deprecadas. La migration local
+[`20261028_h3_editorial_publication_snapshot.sql`](../../db/migrations/20261028_h3_editorial_publication_snapshot.sql)
+describe sus lectores/precedencia en las RPC de Admin y
+`courses_public_effective`. Los valores editables actuales no sustituyen el
+snapshot público de un curso ya publicado. No hay cambio de DDL en el candidato
+FG2; la matriz completa y los límites de la lectura Pro están en
+[uso de campos FG2](../evidencia/fg2_field_use_review_2026-12-01.md).
 
 ### Migration 20261028 — H3 editorial publication snapshot
 
@@ -1940,3 +2112,7 @@ Evidencia preservada por proceso; cada catálogo enlaza sus documentos históric
 - [Evidencia histórica de requerimientos e hitos](../catalogos_historicos/requerimientos_hitos.md#documentos-preservados)
 - [Seguimiento y handoffs históricos](../catalogos_historicos/seguimiento_historico.md#documentos-preservados)
 - [Documentación DB sustituida](../catalogos_historicos/database_legacy.md#documentos-preservados)
+
+### Registro JIT fill-only
+
+El [registro JIT fill-only](../operaciones/ddl_authorizations/DDL-FG2-FILL-ONLY-RECOVERY-PRO-20261128.md) vincula el paquete de instalación. Su presencia no ejecuta Apply ni sustituye los gates de Production y backup.

@@ -16,6 +16,7 @@ import pytest
 from scripts.core.fg2_bounded_run import (
     FG2CohortManifest,
     FG2_LIMITS,
+    effective_profile_course_limit,
     FG2RequestBudget,
     InvalidControlledRun,
     OriginDeferred,
@@ -24,12 +25,16 @@ from scripts.core.fg2_bounded_run import (
     SourceBlocked,
     UnsafePublicTarget,
     append_manifest_entry,
+    append_manifest_alias_resolution,
     append_manifest_blocker,
+    append_manifest_discovery_row,
     cleansed_url_sha256,
     cleansed_url_sha256_for_record,
     initialize_manifest,
+    manifest_file_sha256,
     load_manifest_b64,
     require_manifest_sha256,
+    scheduled_alias_identity_binding,
     stable_json_sha256,
     uuid_in_filter,
     update_manifest_institution,
@@ -37,9 +42,11 @@ from scripts.core.fg2_bounded_run import (
     url_sha256,
     public_url_resolve_entry,
     parse_retry_after,
+    profile_gate_enabled,
     profile_url_policy_rejection,
     validate_public_redirect_target,
     validate_controlled_profile,
+    validate_fg2_profile_runtime_contract,
     validate_harvester_run_mode,
 )
 
@@ -294,6 +301,59 @@ def test_redirect_and_retry_requests_are_counted_and_retry_after_is_respected() 
     asyncio.run(scenario())
 
 
+def test_transient_transport_error_recovers_on_a_later_attempt() -> None:
+    async def scenario() -> None:
+        clock = FakeClock()
+        session = FakeSession(
+            clock,
+            [TimeoutError("synthetic timeout"), FakeResponse(200)],
+        )
+        budget = make_budget(clock)
+
+        response = await budget.get(session, "https://synthetic.example/course")
+
+        assert response.status_code == 200
+        assert len(session.calls) == 2
+        assert [call[0] for call in session.calls] == [
+            "https://synthetic.example/course",
+            "https://synthetic.example/course",
+        ]
+        assert clock.sleeps == [5]
+        assert budget.snapshot() == {"http_requests": 2, "unique_urls": 1}
+
+    asyncio.run(scenario())
+
+
+def test_transient_transport_exhaustion_uses_all_attempts_before_deferring(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = FakeClock()
+        manifest_path = tmp_path / "fg2_cohort.json"
+        _two_institution_manifest(manifest_path)
+        session = FakeSession(
+            clock,
+            [TimeoutError("synthetic timeout") for _ in range(3)],
+        )
+        budget = make_budget(
+            clock,
+            on_origin_state_change=_persist_origin_state(manifest_path),
+        )
+
+        with pytest.raises(OriginDeferred) as deferred:
+            await budget.get(session, "https://synthetic.example/course")
+
+        assert deferred.value.reason_code == "transient_transport_exhausted"
+        assert len(session.calls) == 3
+        assert clock.sleeps == [5, 10]
+        assert budget.snapshot() == {"http_requests": 3, "unique_urls": 1}
+        manifest = FG2CohortManifest.load(manifest_path, allow_empty=True)
+        state = next(iter(manifest.payload["origin_state"].values()))
+        assert state["stop_reason"] == "deferred"
+
+    asyncio.run(scenario())
+
+
 def test_redirect_targets_count_against_the_unique_url_limit() -> None:
     async def scenario() -> None:
         clock = FakeClock()
@@ -443,8 +503,9 @@ def test_retry_after_over_thirty_seconds_defers_origin_without_retry() -> None:
         clock = FakeClock()
         session = FakeSession(clock, [FakeResponse(503, {"Retry-After": "31"})])
         budget = make_budget(clock)
-        with pytest.raises(OriginDeferred):
+        with pytest.raises(OriginDeferred) as deferred:
             await budget.get(session, "https://synthetic.example/course")
+        assert deferred.value.reason_code == "retry_after_exceeds_limit"
         assert budget.http_requests == 1
         assert len(session.calls) == 1
 
@@ -560,6 +621,48 @@ def test_ssrf_guard_deferral_persists_before_starting_http_request(tmp_path: Pat
         manifest = FG2CohortManifest.load(manifest_path, allow_empty=True)
         state = next(iter(manifest.payload["origin_state"].values()))
         assert state == {"last_started_monotonic": None, "stop_reason": "deferred"}
+
+    asyncio.run(scenario())
+
+
+def test_requester_pinning_failure_has_specific_reason_and_never_retries(
+    tmp_path: Path,
+) -> None:
+    async def scenario() -> None:
+        clock = FakeClock()
+        session = FakeSession(clock)
+        manifest_path = tmp_path / "fg2_cohort.json"
+        _two_institution_manifest(manifest_path)
+        requester_calls = 0
+
+        def prepared_pin(_url: str):
+            return {"synthetic": "pin"}
+
+        async def reject_pin(_session, _url, _prepared, _impersonate, _timeout):
+            nonlocal requester_calls
+            requester_calls += 1
+            raise UnsafePublicTarget("synthetic-private-address-sentinel")
+
+        budget = make_budget(
+            clock,
+            request_preparer=prepared_pin,
+            requester=reject_pin,
+            on_origin_state_change=_persist_origin_state(manifest_path),
+        )
+
+        with pytest.raises(OriginDeferred) as deferred:
+            await budget.get(session, "https://synthetic.example/course")
+
+        assert deferred.value.reason_code == "request_pinning_unavailable"
+        assert requester_calls == 1
+        assert session.calls == []
+        assert budget.snapshot() == {"http_requests": 1, "unique_urls": 1}
+        manifest = FG2CohortManifest.load(manifest_path, allow_empty=True)
+        state = next(iter(manifest.payload["origin_state"].values()))
+        assert state == {"last_started_monotonic": 0, "stop_reason": "deferred"}
+        serialized = manifest_path.read_text(encoding="utf-8")
+        assert "synthetic.example" not in serialized
+        assert "synthetic-private-address-sentinel" not in serialized
 
     asyncio.run(scenario())
 
@@ -855,12 +958,21 @@ def test_manifest_rejects_hash_drift_unknown_ids_and_non_candidate_limits(tmp_pa
         FG2CohortManifest.load(path, expected_sha256=digest)
 
 
-@pytest.mark.parametrize("result", ["preflight_passed", "no_op", "failed"])
-def test_manifest_rejects_downstream_entries_without_a_harvest_result(result: str) -> None:
+@pytest.mark.parametrize(
+    ("result", "expected_error"),
+    [
+        ("preflight_passed", "not eligible for downstream work"),
+        ("no_op", "NOOP must include a justified successful-fetch reason"),
+        ("failed", "not eligible for downstream work"),
+    ],
+)
+def test_manifest_rejects_downstream_entries_without_a_harvest_result(
+    result: str, expected_error: str
+) -> None:
     payload = _manifest_payload()
     payload["institutions"][0]["result"] = result
 
-    with pytest.raises(InvalidControlledRun, match="not eligible for downstream work"):
+    with pytest.raises(InvalidControlledRun, match=expected_error):
         FG2CohortManifest.from_payload(payload)
 
 
@@ -917,6 +1029,110 @@ def test_manifest_rejects_duplicate_and_out_of_cohort_records(tmp_path: Path) ->
         )
 
 
+def test_manifest_binds_lineage_resolved_staging_aliases_and_rejects_unsafe_repeats(tmp_path: Path) -> None:
+    path = tmp_path / "fg2_alias_resolution.json"
+    initialize_manifest(
+        path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_ID,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    resolution = {
+        "institution_id": INSTITUTION_ID,
+        "url_sha256": "d" * 64,
+        "selected_staging_id": STAGING_ID,
+        "ignored_staging_ids": ["40000000-0000-0000-0000-000000000002"],
+        "basis": "unique_complete_downstream_lineage",
+        "cleansed_id": "50000000-0000-0000-0000-000000000001",
+        "enriched_id": "60000000-0000-0000-0000-000000000001",
+        "course_id": "70000000-0000-0000-0000-000000000001",
+    }
+
+    append_manifest_alias_resolution(path, resolution)
+    accepted = FG2CohortManifest.load(path, allow_empty=True)
+    assert accepted.payload["resolved_staging_aliases"] == [resolution]
+    assert append_manifest_alias_resolution(path, resolution) == manifest_file_sha256(path)
+    append_manifest_discovery_row(path, {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": STAGING_ID,
+        "url_sha256": "e" * 64,
+        "initial_status": "processed",
+        "content_sha256": "a" * 64,
+        "kind": "refresh_existing",
+        "course_id": resolution["course_id"],
+    })
+    append_manifest_entry(path, {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": STAGING_ID,
+        "course_id": resolution["course_id"],
+        "url_sha256": "e" * 64,
+        "cleansed_url_sha256": "f" * 64,
+        "content_sha256": "b" * 64,
+        "kind": "refresh_existing",
+    })
+    accepted_refresh = FG2CohortManifest.load(path, allow_empty=True)
+    assert accepted_refresh.staging_ids == (STAGING_ID,)
+
+    payload = json.loads(json.dumps(accepted_refresh.payload))
+    payload["entries"][0]["course_id"] = "70000000-0000-0000-0000-000000000099"
+    with pytest.raises(InvalidControlledRun, match="selected entry changed course lineage"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = json.loads(json.dumps(accepted_refresh.payload))
+    ignored_id = resolution["ignored_staging_ids"][0]
+    payload["discovery_rows"].append({
+        "institution_id": INSTITUTION_ID,
+        "staging_id": ignored_id,
+        "url_sha256": "1" * 64,
+        "initial_status": "processed",
+        "content_sha256": "2" * 64,
+        "kind": "refresh_existing",
+        "course_id": resolution["course_id"],
+    })
+    payload["entries"].append({
+        "institution_id": INSTITUTION_ID,
+        "staging_id": ignored_id,
+        "course_id": resolution["course_id"],
+        "url_sha256": "1" * 64,
+        "cleansed_url_sha256": "2" * 64,
+        "content_sha256": "3" * 64,
+        "kind": "refresh_existing",
+    })
+    with pytest.raises(InvalidControlledRun, match="repeats a protected identity"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = dict(accepted_refresh.payload)
+    payload["resolved_staging_aliases"] = [
+        {**resolution, "basis": "first_row_wins"}
+    ]
+    with pytest.raises(InvalidControlledRun, match="evidence is malformed"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = dict(accepted_refresh.payload)
+    payload["resolved_staging_aliases"] = [resolution, dict(resolution)]
+    with pytest.raises(InvalidControlledRun, match="repeats a protected identity"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+
+def test_manifest_rejects_noop_without_successful_request_evidence() -> None:
+    payload = _manifest_payload()
+    payload["institutions"][0].update({
+        "result": "no_op",
+        "result_reason": "successful_fetch_no_new_course_rows",
+        "http_requests": 0,
+    })
+    with pytest.raises(InvalidControlledRun, match="successful source outcome requires HTTP and URL progress"):
+        FG2CohortManifest.from_payload(payload)
+
+
 def _eligible_institution_and_profile() -> tuple[dict, dict]:
     return (
         {
@@ -957,6 +1173,115 @@ def test_profile_preflight_checks_all_gates_and_normalizes_seeds_without_network
     profile_as_json["seed_urls"] = json.dumps(profile["seed_urls"])
     json_result = validate_controlled_profile(institution, profile_as_json)
     assert json_result["profile_sha256"] == result["profile_sha256"]
+
+
+def test_scheduled_alias_decision_digest_is_bound_to_profile_only_for_scheduled_runs() -> None:
+    institution, profile = _eligible_institution_and_profile()
+    baseline = validate_controlled_profile(institution, profile, scheduled_cohort=True)
+    decision_a = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="a" * 64
+    )
+    decision_b = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="b" * 64
+    )
+
+    assert baseline["profile_sha256"] != decision_a["profile_sha256"]
+    assert decision_a["profile_sha256"] != decision_b["profile_sha256"]
+    assert decision_a["seed_sha256"] == decision_b["seed_sha256"] == baseline["seed_sha256"]
+    with pytest.raises(InvalidControlledRun, match="scheduled alias decision binding is invalid"):
+        validate_controlled_profile(
+            institution, profile, scheduled_alias_decisions_sha256="a" * 64
+        )
+
+
+def test_scheduled_alias_identity_binding_survives_refresh_state_but_not_identity_drift() -> None:
+    row = {
+        "id": "40000000-0000-0000-0000-000000000021",
+        "institution_id": INSTITUTION_ID,
+        "url": "https://institution.example/programs/offer",
+        "status": "processed",
+        "content_hash": "a" * 64,
+        "effective_url": "https://institution.example/programs/offer",
+        "canonical_url": "https://institution.example/programs/offer",
+    }
+    initial = scheduled_alias_identity_binding(row)
+    refreshed = scheduled_alias_identity_binding({
+        **row,
+        "status": "processed",
+        "content_hash": "b" * 64,
+    })
+    drifted = scheduled_alias_identity_binding({
+        **row,
+        "canonical_url": "https://institution.example/programs/another-offer",
+    })
+
+    assert initial == refreshed
+    assert initial != drifted
+
+
+def test_controlled_preflight_does_not_infer_discovery_from_pipeline_ready() -> None:
+    institution, profile = _eligible_institution_and_profile()
+    profile.pop("discovery_enabled")
+    profile["pipeline_ready"] = True
+    with pytest.raises(InvalidControlledRun, match="discovery_enabled is not enabled"):
+        validate_controlled_profile(institution, profile)
+
+
+@pytest.mark.parametrize(
+    ("profile", "gate", "expected"),
+    [
+        ({"pipeline_ready": True}, "pipeline_enabled", True),
+        ({"pipeline_ready": True}, "discovery_enabled", False),
+        ({"pipeline_ready": True}, "production_enabled", False),
+        ({"pipeline_ready": True, "pipeline_enabled": False}, "pipeline_enabled", False),
+        ({"pipeline_ready": False, "pipeline_enabled": True}, "pipeline_enabled", True),
+        ({"discovery_enabled": True}, "discovery_enabled", True),
+        ({"production_enabled": True}, "production_enabled", True),
+    ],
+)
+def test_profile_gates_keep_legacy_compatibility_scoped_to_pipeline(
+    profile: dict, gate: str, expected: bool
+) -> None:
+    assert profile_gate_enabled(profile, gate) is expected
+
+
+def test_profile_course_limit_intersects_the_hard_fg2_cap() -> None:
+    assert effective_profile_course_limit({}) == FG2_LIMITS["max_urls_per_institution"]
+    assert effective_profile_course_limit({"max_courses_per_run": 2}) == 2
+    assert effective_profile_course_limit({"max_courses_per_run": 500}) == FG2_LIMITS["max_urls_per_institution"]
+    with pytest.raises(InvalidControlledRun, match="positive integer"):
+        effective_profile_course_limit({"max_courses_per_run": 0})
+
+
+def test_controlled_profile_honors_course_cap_and_rejects_unsupported_soft_delete() -> None:
+    institution, profile = _eligible_institution_and_profile()
+    profile["max_courses_per_run"] = 2
+    profile["seed_urls"] = [
+        f"https://institution.example/program-{index}/" for index in range(1, 4)
+    ]
+    preflight = validate_controlled_profile(institution, profile)
+    assert len(preflight["seed_urls"]) == 2
+    with pytest.raises(InvalidControlledRun, match="exceeds profile max_courses_per_run"):
+        validate_controlled_profile(
+            institution,
+            profile,
+            selected_seed_urls=profile["seed_urls"],
+        )
+
+    profile["soft_delete_before_scrape"] = True
+    with pytest.raises(InvalidControlledRun, match="soft_delete_before_scrape=true is unsupported"):
+        validate_controlled_profile(institution, profile)
+    with pytest.raises(InvalidControlledRun, match="soft_delete_before_scrape=true is unsupported"):
+        validate_fg2_profile_runtime_contract(profile)
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["(a+)+$", r"(a)\1", "(?=private)duration"],
+)
+def test_runtime_profile_rejects_unsafe_duration_regex(pattern: str) -> None:
+    with pytest.raises(InvalidControlledRun, match="duration_regex"):
+        validate_fg2_profile_runtime_contract({"duration_regex": pattern})
 
 
 def test_scheduled_sitemap_uses_the_mode_default_instead_of_course_page_seeds() -> None:
@@ -1294,6 +1619,29 @@ def test_preflight_fails_closed_when_all_configured_course_seeds_are_excluded() 
         validate_controlled_profile(institution, profile)
 
 
+def test_fg2_265_approved_ten_seed_lot_is_rejected_when_profile_excludes_all_details() -> None:
+    """Match the #265 failure shape: approved hardcoded seeds all conflict with exclusions."""
+    institution, profile = _eligible_institution_and_profile()
+    selected_seeds = [
+        f"https://institution.example/pregrado/programa-{index}/"
+        for index in range(10)
+    ]
+    profile["seed_urls"] = selected_seeds
+    profile["exclusion_patterns"] = ["/pregrado/"]
+
+    # The selector cannot choose an institution with no runtime-eligible detail.
+    with pytest.raises(InvalidControlledRun, match="no runtime-eligible seed URLs"):
+        validate_controlled_profile(institution, profile)
+
+    # An already reviewed lot cannot override the same profile exclusion.
+    with pytest.raises(InvalidControlledRun, match="runtime-rejected URL"):
+        validate_controlled_profile(
+            institution,
+            profile,
+            selected_seed_urls=selected_seeds,
+        )
+
+
 def test_scheduled_hardcoded_preflight_uses_runtime_normalized_seed_for_policy() -> None:
     institution, profile = _eligible_institution_and_profile()
     raw_seed = "https://institution.example/program/"
@@ -1502,7 +1850,25 @@ def test_manifest_lifecycle_freezes_run_cohort_and_records_hashes(tmp_path: Path
     assert final.payload["institutions"][0]["result"] == "complete"
 
 
-def test_manifest_records_protected_historical_rows_without_reopening_them(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("status", "is_protected"),
+    [
+        ("discovered", False),
+        ("pending", True),
+        ("processing", True),
+        ("processed", True),
+        ("discarded", True),
+        ("skipped", True),
+        ("error", True),
+    ],
+)
+def test_existing_staging_states_are_recorded_without_reopening_protected_rows(
+    tmp_path: Path,
+    status: str,
+    is_protected: bool,
+) -> None:
+    from scripts.core.universal_harvester import UniversalHarvester
+
     path = tmp_path / "fg2_cohort.json"
     initialize_manifest(
         path,
@@ -1520,20 +1886,49 @@ def test_manifest_records_protected_historical_rows_without_reopening_them(tmp_p
             }
         ],
     )
-    blocker = {
+    source_url = "https://synthetic.example/history"
+    row = {
+        "id": "40000000-0000-0000-0000-000000000088",
         "institution_id": INSTITUTION_ID,
-        "staging_id": "40000000-0000-0000-0000-000000000088",
+        "url": source_url,
+        "content_hash": "e" * 64,
+        "status": status,
+    }
+    harvester = object.__new__(UniversalHarvester)
+    harvester.controlled = True
+    harvester.institution = {"id": INSTITUTION_ID}
+    harvester.cohort_manifest_path = path
+    harvester._recorded_blocker_ids = set()
+    harvester._staging_rows_by_url = {source_url: row}
+
+    harvester._record_existing_staging_blocker(source_url)
+
+    digest = manifest_file_sha256(path)
+    manifest = FG2CohortManifest.load(path, expected_sha256=digest, allow_empty=True)
+    blockers = manifest.payload["blocked_staging_rows"]
+    if is_protected:
+        assert len(blockers) == 1
+        assert blockers[0] == {
+            "institution_id": INSTITUTION_ID,
+            "staging_id": row["id"],
+            "url_sha256": url_sha256(source_url),
+            "content_sha256": row["content_hash"],
+            "status": status,
+            "reason": "historical_staging_state_protected",
+        }
+    else:
+        assert blockers == []
+    assert manifest.payload["entries"] == []
+    assert manifest.payload["discovery_rows"] == []
+
+    blocker = {
+        "institution_id": "00000000-0000-0000-0000-000000000099",
+        "staging_id": "40000000-0000-0000-0000-000000000099",
         "url_sha256": "f" * 64,
         "content_sha256": None,
         "status": "processed",
         "reason": "historical_staging_state_protected",
     }
-    digest = append_manifest_blocker(path, blocker)
-    manifest = FG2CohortManifest.load(path, expected_sha256=digest, allow_empty=True)
-    assert manifest.payload["blocked_staging_rows"] == [blocker]
-    assert manifest.payload["entries"] == []
-
-    blocker["institution_id"] = "00000000-0000-0000-0000-000000000099"
     with pytest.raises(InvalidControlledRun):
         append_manifest_blocker(path, blocker)
 
@@ -1611,3 +2006,27 @@ def test_controlled_first_run_requires_manual_dispatch_on_main() -> None:
         validate_harvester_run_mode(**{**args, "event_name": "schedule"})
     with pytest.raises(InvalidControlledRun, match="manual workflow_dispatch on main"):
         validate_harvester_run_mode(**{**args, "git_ref": "refs/heads/desarrollo"})
+
+
+def test_reviewed_exact_selection_is_dispatch_only_and_requires_manifest_binding() -> None:
+    args = {
+        "controlled": True,
+        "scheduled": False,
+        "cohort_manifest": "/tmp/cohort.json",
+        "approved_lot_manifest": "/tmp/approved-lot.json",
+        "approved_lot_reference": "human-reviewed-lot",
+        "approved_lot_sha256": "a" * 64,
+        "max_urls": 10,
+        "event_name": "workflow_dispatch",
+        "git_ref": "refs/heads/main",
+        "approved_lot_selection": "reviewed_exact",
+    }
+    assert validate_harvester_run_mode(**args) == "controlled_first_run"
+    with pytest.raises(InvalidControlledRun, match="manual workflow_dispatch on main"):
+        validate_harvester_run_mode(**{**args, "event_name": "schedule"})
+    with pytest.raises(InvalidControlledRun, match="manual workflow_dispatch on main"):
+        validate_harvester_run_mode(**{**args, "git_ref": "refs/heads/feature"})
+    with pytest.raises(InvalidControlledRun, match="requires a controlled manual first run"):
+        validate_harvester_run_mode(**{**args, "controlled": False})
+    with pytest.raises(InvalidControlledRun, match="selection mode is unsupported"):
+        validate_harvester_run_mode(**{**args, "approved_lot_selection": "manual_guess"})

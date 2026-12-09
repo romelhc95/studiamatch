@@ -1,5 +1,17 @@
 # Componente: pruebas y evidencia
 
+## FG2 integración local — candidato 2026-12-01
+
+Las tres suites FG2 afectadas terminaron **334 passed, 1 warning** en Docker;
+el E2E `tests/fg2_full_pipeline_pg17/run.sh` terminó exit 0 con PostgreSQL 17 y
+PostgREST efímeros. Cubrió recuperación, selección manual exacta y ruta
+programada representativa hasta la RPC Admin de cola. El fixture demuestra tipo
+de curso mapeado mediante la misma identidad en `courses`, estado editorial
+`pending_review` y cero cursos en `courses_public_effective`; no expande la RPC
+ni simula una sesión visual Admin. HTTP y proveedor fueron sintéticos, sin
+egress. Ver el [estado FG2 actual](../estado_del_proyecto.md#fg2-uso-de-campos-y-cierre-documental-wip-2026-12-01)
+y la [matriz de evidencia](../evidencia/fg2_field_use_review_2026-12-01.md).
+
 ## Corte local H3REQ1 — contrato editorial CA4, 2026-10-28
 
 El [checkpoint del contrato editorial](../evidencia/h3req1_editorial_contract_2026-10-28.md)

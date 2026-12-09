@@ -4,12 +4,75 @@ Esta ficha agrupa los objetos DB y su relación con el pipeline. El diccionario 
 
 | Componente lógico | Fuente principal | Consumidor/contrato | Datos/estado | Prueba y límite |
 |---|---|---|---|---|
-| Catálogo institucional | institutions, institution_site_profiles, config/institution_sources.json | FG1, harvester, diagnostics | slug, URLs, perfil, allow/exclusion, gates | tests pipeline/discovery; no leer estado remoto. |
+| Catálogo institucional | `institutions`, `institution_site_profiles`, `config/institution_sources.json` | FG1 discovery, selector `master_orchestrator.get_institutions`, canario F10; slugs alimentan BFF/curso/Admin | identidad `slug` + hostname `website_url`, perfil/gates, seeds, `institution_id` FK | `test_fg1_discovery_integrity`; PG17/PostgREST `tests/fg1_discovery_pg17`; no habilita perfil ni escribe Pro. |
 | Pipeline operativo | core workers y staging tables | orchestrator/workflows | raw→cleansed→enriched→courses, status/error/hash | PG17/mock y R178; no datos productivos. |
 | Capa editorial | field definitions/state/audit y RPC | Admin + courses_public_effective | pipeline-owned/editorial overrides, publish/quality/availability | harness SQL/UI local; aplicación Pro no verificada. |
 | Membresías e invitaciones | admin_members, invitations, membership audit | Admin/Auth/Edge | rol, actividad, onboarding, token hash y transición | UAT/harness sintéticos; identities remotas desconocidas. |
 | Seguridad del DB reader | vistas/RLS/grants/gateway | frontend/BFF | campos efectivos/allowlist | tests contracts/PG17; no prueba pre-request remoto. |
 | Writer excepcional | scripts/maintenance, scripts/deprecated | operación autorizada por separado | catálogo o datos operativos | no usar nombre de audit como garantía; inspeccionar script, JIT y rollback. |
+
+## FG1 inventario: identidad, persistencia y consumidores — candidato local 2026-12-02
+
+El snapshot acotado de Pro se conserva en
+[`fg1_inventory_minimum_pro_snapshot_2026-12-02.json`](../evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json): lectura metadata-only del
+proyecto `xwhtiqmboljkshrtviyw`, 28 instituciones/perfiles y diez fuentes
+versionadas presentes; no contiene secretos, PII ni URLs seed. Para los objetos
+usados, el contrato observado es `institutions.slug UNIQUE`, perfil con FK
+única/cascade a `institutions.id`, RLS y grants de lectura/inserción del
+`service_role`; el estado `pending_review` admite modos nulos y los gates tienen
+default cerrado. El ledger `public.supabase_migrations` acredita la migración
+FG2 de onboarding ya aplicada. Este corte no ejecutó DDL/DML Pro y no es un dump
+completo de esquema.
+
+La lectura metadata-only de TL precisó la fidelidad que debe conservar el fixture: `institutions.name` y `slug` son `varchar` sin límite; `status` y `type` son `varchar(50)` nullable con CHECKs para `Activa/Inactiva` y `Univ/Inst`. En perfiles, `site_type` y `discovery_mode` son texto nullable, tienen defaults (`traditional_ssr` y `sitemap_bfs`) y CHECKs del catálogo instalado; `seed_urls` es JSONB nullable con default `[]`. La matriz y el fixture registran estos tipos, defaults y restricciones; el snapshot vinculado es metadata-only.
+
+El primer ensayo que intentó sembrar `site_type=unrecognized_mode` falló correctamente por el CHECK instalado. Ese valor no es aceptable en la tabla Pro y no se presenta como un perfil persistible. El caso de compatibilidad FG2 usa valores almacenables (`traditional_ssr`, `hardcoded_urls`, `seed_urls=[]`) y queda excluido por elegibilidad; el E2E completo TL se repitió con esa corrección. La fila F24 de la matriz conserva ambos resultados y enlaza la evidencia sellada.
+
+El writer FG1 normal inserta `institutions` con la identidad y URL declaradas;
+lee la representación devuelta y crea `institution_site_profiles` pendiente
+ligado al mismo UUID. Cada inserción se intenta una vez. Ante conflicto o
+resultado incierto se relee identidad exacta: si ya existe, no duplica; si no se
+puede confirmar, el source termina con error y sin reintento ciego. Un fallo de
+perfil puede dejar la institución sin perfil, nunca activa; la siguiente
+ejecución repara solo agregando el perfil cerrado. Los casos de snapshot con 101
+y 4 seeds usan placeholders `.invalid` que preservan cantidades, no URLs
+reales.
+
+El catálogo FG1 solicita solo los ocho campos de perfil consumidos para
+identidad, estado, modos, seeds y gates: `institution_id`, `profile_status`,
+`site_type`, `discovery_mode`, `seed_urls`, `discovery_enabled`,
+`pipeline_enabled` y `production_enabled`. No lee ni modifica `diagnostic_*`,
+`diagnostic_provenance` o `allowed_resource_origins`.
+
+Los lectores actuales son: FG2, que solo selecciona perfiles activos y
+`discovery_enabled`; el canario F10, que usa `config/institution_sources.json`
+en modo `--no-insert`; y los clientes público/Admin, que relacionan cursos por
+`institution_id` y construyen rutas/facetas con el `slug` persistido. La prueba
+PG17 verifica que el perfil nuevo queda fuera del selector y que las diez
+identidades previas permanecen iguales. Las herramientas de mantenimiento o
+deprecated que insertan instituciones directamente no son callers del workflow
+FG1 y permanecen escritores excepcionales con operación separada.
+
+### FG1 dependencias y consumidores — inventario local 2026-12-02
+
+| Productor/entrada | Consumidor efectivo | Contrato preservado | Evidencia y alcance |
+|---|---|---|---|
+| `config/institution_sources.json` | `discovery_institutions.load_sources()`; el JSON no dispara requests | Se valida la lista completa y se rechazan tipos, URLs, hosts o slugs duplicados antes de leer DB | `tests/test_fg1_discovery_integrity.py`; CLI real del workflow dentro del E2E |
+| `institutions.id/name/slug/website_url` | FG1, `master_orchestrator.get_institutions`, rutas públicas/Home/Compare/curso y Admin | ID/slug/URL existente no se reescribe; hostname exacto, slug compartido, sin merge/rename | Snapshot metadata-only; lectores y persistencia PG17/PostgREST |
+| `institution_site_profiles.institution_id/profile_status/site_type/discovery_mode/seed_urls/*_enabled` | Selector ordinario/controlado FG2, perfilado y relaciones de curso/Admin | Alta nueva `pending_review`, modos nulos, seeds vacías y gates false; fila existente intacta | Fixture basado en el contrato Pro; selector real FG2; no modifica Pro |
+| `scripts/shared/db_client.py` | Discovery y consumidores existentes del cliente PostgREST | Paginación requiere `Content-Range` completo/estable; altas usan un POST sin retry y readback/reconciliación | Tests de transporte/error, contrato de credenciales y PG17/PostgREST |
+| `.github/workflows/fg1_inventory.yml` | Guard principal/preflight FG1 y `python scripts/core/discovery_institutions.py` | main-only, Environment, pausa, concurrencia, requirements fijados y cron mensual sin cambio | Workflow no cambió; suites de límites y CLI en cwd limpio |
+| `.github/workflows/production_canary.yml` | Canario F10 con `--source-slug`/`--no-insert` | No inserta ni repara; conserva redacción e identidad sintética | Contratos del canario y ejecución real del modo no-insert |
+| Slug y FK de institución | Courses BFF/UI, vistas/RPC de Admin y consumidores FG2 | Slug permanece estable; la institución recién creada no crea cursos ni entra automáticamente en cohortes | Búsqueda de callers, esquema y selector PG17; no hubo cambios frontend/RPC/cursos |
+| Writers `maintenance/*` y `deprecated/*` | Operaciones manuales históricas | No son callers de FG1; cada ejecución conserva su revisión/JIT independiente | Inventario estático de consumidores; fuera de este cambio |
+
+El snapshot acotado es un artefacto de evidencia excluido del inventario de
+fuentes de producto, preservado en
+[`fg1_inventory_minimum_pro_snapshot_2026-12-02.json`](../evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json).
+El resultado por fila de la matriz queda en
+[`fg1_integral_matrix_executed_2026-12-02.csv`](../evidencia/fg1_integral_matrix_executed_2026-12-02.csv).
+El checklist de trabajo local, que no representa estado remoto, está en
+[`todo-fg1.md`](../../tasks/todo-fg1.md).
 
 ## Perfilado inicial FG2 y recorrido editorial — candidato local 2026-11-20
 
@@ -53,6 +116,23 @@ cola. Este ajuste no publica cursos: la decisión editorial sigue bajo el
 estado/override y las RPC existentes. El fixture comprueba las RPC contra
 PostgreSQL 17; el contrato UI focal comprueba los filtros iniciales, sin sesión
 remota de Admin.
+
+## FG2 campos de perfil y precedencia
+
+La ficha de [uso de campos FG2](../evidencia/fg2_field_use_review_2026-12-01.md)
+separa productor, consumidor de runtime, precedencia y compatibilidad para los
+gates, límites y mapas del perfil. No se atribuye uso por una coincidencia
+literal, ni se propone DROP por ausencia de un reader. `published_*` conserva el
+snapshot editorial publicado; `section_course_type_map` y `duration_regex`
+alimentan el candidato local. Las definiciones/constraints Pro citadas son
+lecturas previas de metadatos, no instalación del candidato.
+
+En Sync, `section_course_type_map` usa la ruta obtenida por `normalize_url`,
+selecciona la coincidencia más larga y conserva el URL original. El tipo
+persistido acompaña al mismo `course_id` que la RPC de cola Admin devuelve; la
+cola no incluye `course_type`, que consume el detalle/preview existente desde
+`courses`. El E2E local deja el curso `pending_review` y fuera de la vista
+pública; no cambia el schema ni el contrato de la cola.
 
 ## Alcance por manifest para la primera FG2 controlada
 
@@ -124,6 +204,64 @@ por conteos. El refresh excepcional desde `processed` solo está ligado al
 manifest manual revisado descrito arriba; no lo activa el cron. El cambio es
 solo de aplicación: no agrega tablas, columnas, RPC ni migration. Se conserva el
 esquema desplegado y no se necesita reinstalación para esta corrección.
+
+## Modalidad y procedencia — candidato local FG2 2026-11-25
+
+La transición de modalidad no requiere columnas nuevas. Cleansing guarda el
+valor normalizado (o NULL si está ausente/ambiguo) y `metadata.modality_evidence`
+con `staging_id`, institución, hashes de URL y el hash de contenido crudo. El
+worker conserva una modalidad válida del proveedor. En su defecto solo reutiliza
+`cleansed_programs.modality` si la evidencia fue emitida por cleansing y las
+filas actuales de staging/cleansing coinciden en identidad, estados, contenido,
+URL y valor. Para una fila legacy sin `metadata.modality_evidence`, la única
+alternativa es un snapshot de modalidad explícito, revisado dentro del approved
+lot fijado por digest y ligado a curso, staging, cleansing, institución, URL y
+hash del valor; el worker revalida las filas actuales antes de escribir. Un hash
+de URL aislado no prueba el origen. Sin respaldo válido la modalidad queda NULL
+y la calidad pendiente; drift se rechaza.
+
+En `enriched_programs`, `metadata.field_provenance.modality` registra origen,
+valor, IDs y hash de URL. La migration candidata
+`20261125152449_fg2_enrichment_modality_provenance.sql` modifica únicamente el
+RPC existente para conservar esa metadata; no crea tabla ni columna. No se
+aplicó fuera del PostgreSQL 17 efímero. Hasta que se aplique y verifique con JIT,
+la propagación del nuevo contrato no está habilitada remotamente. Sync preserva
+el provenance, escribe `courses.mode` solo con una modalidad reconocida y no
+publica cursos ni cambia overrides/editorial state.
+
+La ausencia o ambigüedad se conserva como NULL y deja `quality_status=pending`;
+no se fabrica un default. El dato faltante de duración del programa de
+Administración permanece como pendiente separado: el artefacto local de #275
+contiene logs de jobs, no un postflight por campos que permita acreditar su
+duración. No se consultó de nuevo la fuente ni se inventó un valor.
+
+## FG2: reparación general fill-only — candidato local 2026-11-28
+
+El mecanismo admite solo solicitudes `exact_ids` para uno a diez cursos ya
+activos/verificados con lineage `staging_raw → cleansed_programs →
+enriched_programs → courses` completo. La primera allowlist contiene duración,
+modalidad, syllabus y objetivos; no reabre filas `discarded`, no cambia el
+selector ordinario, no barre el histórico y no requeuea estados de forma masiva.
+WP-REM-03 clasifica `processing` mediante el predicado vigente del harvester y
+retiene en hold los payloads inválidos con descendientes y cadenas ambiguas.
+
+La escritura no reutiliza el upsert completo de Sync. Una RPC transaccional
+vuelve a comprobar IDs, institución, URLs/aliases, hashes, status, flags de
+curso, ownership editorial, overrides y versión. Escribe solo los campos que
+siguen faltando, recalcula calidad con `h2-quality-v2`, deja la publicación y
+los overrides intactos y registra auditoría/ledger. Valores persistidos
+válidos se pueden reutilizar sin provider; de faltar, el enrichment existente
+opera sin HTTP institucional, con máximo dos intentos por request y valores
+placeholder rechazados. La evidencia de modalidad/provenance debe seguir
+ligada a IDs y URL. Un segundo run completo es no-op; un llenado concurrente se
+revalida tras claim y no pisa el valor.
+
+La ruta nueva es opt-in, manual y fuera del scheduler. Manifest, límites, hash
+de migration, JIT DDL/DML, backup, flags y autorización de Production son
+gates separados. El [paquete local de piloto](../operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md)
+contiene un único ID real para `mode` con manifest versionado y DML pendiente,
+además de un lote ordinario distinto. Su validación local no autoriza provider,
+escritura remota, publicación o activación.
 
 ## FG3: cohorte pública y transición atómica — candidato local 2026-11-15
 

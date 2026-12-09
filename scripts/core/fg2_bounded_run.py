@@ -50,11 +50,19 @@ def _report_profile_regex_issue(category: str, pattern: str, *, level: int) -> N
     )
 
 try:
-    from scripts.shared.utils import normalize_url as _normalize_url
+    from scripts.shared.utils import (
+        course_modality_sha256 as _course_modality_sha256,
+        normalize_course_modality as _normalize_course_modality,
+        normalize_url as _normalize_url,
+    )
 except ModuleNotFoundError as exc:
     if exc.name != "scripts":
         raise
-    from shared.utils import normalize_url as _normalize_url
+    from shared.utils import (
+        course_modality_sha256 as _course_modality_sha256,
+        normalize_course_modality as _normalize_course_modality,
+        normalize_url as _normalize_url,
+    )
 
 
 FG2_LIMITS = {
@@ -65,6 +73,32 @@ FG2_LIMITS = {
     "max_concurrent_requests_per_origin": 1,
     "max_attempts_per_url": 3,
 }
+FG2_STOP_PHASES = frozenset({"source_discovery", "course_detail"})
+FG2_STOP_REASON_CODES = frozenset({
+    "browser_transport_guard",
+    "controlled_run_invariant",
+    "controlled_stop_unclassified",
+    "cross_origin_redirect",
+    "http_budget_exhausted",
+    "origin_previously_blocked",
+    "origin_previously_deferred",
+    "public_address_guard",
+    "redirect_limit_exceeded",
+    "request_pinning_unavailable",
+    "response_body_limit_exceeded",
+    "response_stream_invalid",
+    "retry_after_exceeds_limit",
+    "reviewed_lot_url_rejected",
+    "reviewed_query_rejected",
+    "shared_url_policy_rejected",
+    "source_blocked_403",
+    "source_blocked_429",
+    "source_blocked_unknown",
+    "transient_http_exhausted",
+    "transient_transport_exhausted",
+    "unsupported_compressed_sitemap",
+    "url_budget_exhausted",
+})
 # Supabase JS uses 8,000 characters as a client-side URL-length advisory. Keep
 # every approved-lot URL-alias snapshot SELECT under this local ceiling; it is
 # not a server or intermediary request-target guarantee.
@@ -90,6 +124,38 @@ _NON_HTML_EXTENSIONS = (
 )
 FG2_NON_HTML_EXTENSIONS = _NON_HTML_EXTENSIONS
 
+# StudIAMatch-Docs: .context/componentes/pipeline.md#recuperacion-fg2-acotada-enrichment-y-sync-2026-11-24
+# One-time recovery contract for #272. The source artifact is evidence from
+# an older run; these values are never copied into the new run identity.
+FG2_POST272_RECOVERY_SOURCE = {
+    "run_id": "45342980592",
+    "run_attempt": 1,
+    "source_sha": "9dd7962ae50822d5bc1bbf56b375fa199209f3ff",
+    "workflow_id": 261386590,
+    "artifact_id": "14896234555",
+    "artifact_sha256": "a313fbcbcece66f61e66a91d174126051a26e4d8461327514912243b16ee4864",
+    "manifest_sha256": "5bb5f594b3e49c1369cd50d233db72b852e1ca3d48d8451a4a523ca7c50c0450",
+    "approved_lot_reference": "fg2-e9-main-9dd7962-20261124-certus-refresh-v2",
+    "approved_lot_sha256": "fbc280cb303962b877d8690cf87628726e64cc721688dcabc9a87351f8e22444",
+}
+FG2_POST272_RECOVERY_INSTITUTION_ID = "030f920b-5832-4771-9b89-3d683cd0d2ff"
+FG2_POST272_RECOVERY_SOURCE_SUMMARY = {
+    "result": "deferred",
+    "http_requests": 7,
+    "unique_urls": 7,
+    "entry_count": 6,
+    "discovery_row_count": 8,
+}
+FG2_POST272_RECOVERY_COURSE_STAGING_IDS = {
+    "083fbada-6935-4f53-96d5-0799f6eee708": "52c5c77d-8919-4f8a-ba07-e954f0d4c2b5",
+    "f055f332-eb40-4bcf-81a5-7b0b42c1efab": "3407d816-79bb-4612-a903-d79d9cda427c",
+    "52864cfe-179c-42da-82e0-a2910a32d197": "56d0c1a7-7f67-445c-bda0-445e603339a2",
+    "e5ae061f-c89b-4c84-a74d-0fefc6877436": "45650d8e-0d78-493e-8578-951be0531e18",
+    "be316efe-2256-4040-a45e-b1728bccbccb": "2df3bd02-75f3-4fa3-8265-8b2726365920",
+    "04f8b1bc-6a8a-4cf5-ab1f-ebc4b6b4fc44": "11cfef23-106c-4c90-8e9c-dc0e2647da0e",
+}
+FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID = "04f8b1bc-6a8a-4cf5-ab1f-ebc4b6b4fc44"
+
 
 class InvalidControlledRun(ValueError):
     """Invalid or mismatched controlled-run input; callers must fail closed."""
@@ -102,17 +168,32 @@ class UnsafePublicTarget(InvalidControlledRun):
 class SourceBlocked(RuntimeError):
     """An origin returned an explicit source block (403 or 429)."""
 
+    def __init__(self, message: str, *, reason_code: str = "source_blocked_unknown") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code if reason_code in FG2_STOP_REASON_CODES else "source_blocked_unknown"
+
 
 class OriginDeferred(RuntimeError):
     """An origin must be deferred for this run without another request."""
+
+    def __init__(self, message: str, *, reason_code: str = "controlled_stop_unclassified") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code if reason_code in FG2_STOP_REASON_CODES else "controlled_stop_unclassified"
 
 
 class ResponseBodyTooLarge(OriginDeferred):
     """A controlled response exceeded its byte cap and its origin is deferred."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message, reason_code="response_body_limit_exceeded")
+
 
 class RunBudgetExceeded(RuntimeError):
     """The institution's approved URL or HTTP request budget was exhausted."""
+
+    def __init__(self, message: str, *, reason_code: str = "http_budget_exhausted") -> None:
+        super().__init__(message)
+        self.reason_code = reason_code if reason_code in FG2_STOP_REASON_CODES else "http_budget_exhausted"
 
 
 class SitemapBudgetYield(RuntimeError):
@@ -240,6 +321,46 @@ def safe_profile_regex_search(
         return False, None
 
 
+def profile_gate_enabled(profile: Mapping[str, Any], gate_name: str) -> bool:
+    """Read independent FG2 gates; only pipeline_enabled has a legacy alias."""
+    if not isinstance(profile, Mapping):
+        return False
+    if gate_name == "pipeline_enabled":
+        if gate_name in profile:
+            return profile.get(gate_name) is True
+        return profile.get("pipeline_ready") is True
+    if gate_name in {"discovery_enabled", "production_enabled"}:
+        return profile.get(gate_name) is True
+    return False
+
+
+def effective_profile_course_limit(profile: Mapping[str, Any]) -> int:
+    """Apply a profile course cap without exceeding the hard FG2 URL limit."""
+    configured = profile.get("max_courses_per_run") if isinstance(profile, Mapping) else None
+    if configured is None:
+        return FG2_LIMITS["max_urls_per_institution"]
+    if isinstance(configured, bool) or not isinstance(configured, int) or configured < 1:
+        raise InvalidControlledRun("profile max_courses_per_run must be a positive integer")
+    return min(configured, FG2_LIMITS["max_urls_per_institution"])
+
+
+def validate_fg2_profile_runtime_contract(profile: Mapping[str, Any]) -> None:
+    """Reject unsupported destructive or unsafe profile settings before work starts."""
+    if not isinstance(profile, Mapping):
+        raise InvalidControlledRun("FG2 profile is malformed")
+    if profile.get("soft_delete_before_scrape") is True:
+        raise InvalidControlledRun(
+            "profile soft_delete_before_scrape=true is unsupported by FG2"
+        )
+    effective_profile_course_limit(profile)
+    duration_pattern = profile.get("duration_regex")
+    if duration_pattern not in (None, ""):
+        if not isinstance(duration_pattern, str) or not is_safe_profile_regex(duration_pattern):
+            raise InvalidControlledRun("profile duration_regex is unsafe or malformed")
+        try:
+            re.compile(duration_pattern)
+        except re.error as exc:
+            raise InvalidControlledRun("profile duration_regex is invalid") from exc
 def _canonical_source_url(url: str) -> str:
     """Canonicalize a discovery URL while retaining bounded pagination data."""
     parsed = urlsplit(url)
@@ -787,11 +908,11 @@ class FG2RequestBudget:
         digest = _origin_digest(origin)
         async with self._state_lock:
             if digest in self._blocked_origins:
-                raise SourceBlocked("origin stopped after HTTP 403/429")
+                raise SourceBlocked("origin stopped after HTTP 403/429", reason_code="origin_previously_blocked")
             if digest in self._deferred_origins:
-                raise OriginDeferred("origin deferred for this run")
+                raise OriginDeferred("origin deferred for this run", reason_code="origin_previously_deferred")
             if self._run_exhausted:
-                raise RunBudgetExceeded("institution HTTP budget exhausted")
+                raise RunBudgetExceeded("institution HTTP budget exhausted", reason_code="http_budget_exhausted")
             if request_kind == "subresource":
                 # Browser assets/API reads consume HTTP attempts, but do not
                 # consume one of the ten approved course/source URL slots.
@@ -802,7 +923,7 @@ class FG2RequestBudget:
                     raise SitemapBudgetYield("source URL allocation reached; detail URL capacity remains reserved")
                 if len(self._unique_urls) >= self.max_unique_urls:
                     self._run_exhausted = True
-                    raise RunBudgetExceeded("institution unique URL budget exhausted")
+                    raise RunBudgetExceeded("institution unique URL budget exhausted", reason_code="url_budget_exhausted")
                 self._unique_urls.add(canonical)
 
     async def _one_request(
@@ -818,11 +939,11 @@ class FG2RequestBudget:
         digest = _origin_digest(origin)
         async with self._semaphore(origin):
             if digest in self._blocked_origins:
-                raise SourceBlocked("origin stopped after HTTP 403/429")
+                raise SourceBlocked("origin stopped after HTTP 403/429", reason_code="origin_previously_blocked")
             if digest in self._deferred_origins:
-                raise OriginDeferred("origin deferred for this run")
+                raise OriginDeferred("origin deferred for this run", reason_code="origin_previously_deferred")
             if self._run_exhausted:
-                raise RunBudgetExceeded("institution HTTP budget exhausted")
+                raise RunBudgetExceeded("institution HTTP budget exhausted", reason_code="http_budget_exhausted")
 
             delay = max(
                 0.0,
@@ -841,16 +962,19 @@ class FG2RequestBudget:
                 )
             except UnsafePublicTarget as exc:
                 await self._defer(origin)
-                raise OriginDeferred("controlled target failed the public-address guard") from exc
+                raise OriginDeferred(
+                    "controlled target failed the public-address guard",
+                    reason_code="public_address_guard",
+                ) from exc
 
             async with self._state_lock:
                 if digest in self._blocked_origins:
-                    raise SourceBlocked("origin stopped after HTTP 403/429")
+                    raise SourceBlocked("origin stopped after HTTP 403/429", reason_code="origin_previously_blocked")
                 if digest in self._deferred_origins:
-                    raise OriginDeferred("origin deferred for this run")
+                    raise OriginDeferred("origin deferred for this run", reason_code="origin_previously_deferred")
                 if self._run_exhausted or self.http_requests >= self.max_http_requests:
                     self._run_exhausted = True
-                    raise RunBudgetExceeded("institution HTTP budget exhausted")
+                    raise RunBudgetExceeded("institution HTTP budget exhausted", reason_code="http_budget_exhausted")
                 sitemap_http_limit = self.max_http_requests - self._detail_reserved_http_requests
                 if request_kind in {"sitemap", "catalog_source"} and self.http_requests >= sitemap_http_limit:
                     raise SitemapBudgetYield("source HTTP allocation reached; detail request capacity remains reserved")
@@ -880,7 +1004,10 @@ class FG2RequestBudget:
                     )
             except UnsafePublicTarget as exc:
                 await self._defer(origin)
-                raise OriginDeferred("controlled target could not be pinned") from exc
+                raise OriginDeferred(
+                    "controlled target could not be pinned",
+                    reason_code="request_pinning_unavailable",
+                ) from exc
             except SourceBlocked:
                 async with self._state_lock:
                     self._blocked_origins.add(digest)
@@ -946,21 +1073,30 @@ class FG2RequestBudget:
                 if error is not None:
                     if attempt == self.max_attempts_per_url:
                         await self._defer(permitted_origin)
-                        raise OriginDeferred("transient request failed; origin deferred") from error
+                        raise OriginDeferred(
+                            "transient request failed; origin deferred",
+                            reason_code="transient_transport_exhausted",
+                        ) from error
                     await self._sleep(min(5.0 * (2 ** (attempt - 1)), self.max_retry_after_seconds))
                     continue
 
                 status = getattr(response, "status_code", None)
                 if status in {403, 429}:
-                    raise SourceBlocked(f"origin stopped after HTTP {status}")
+                    raise SourceBlocked(f"origin stopped after HTTP {status}", reason_code=f"source_blocked_{status}")
                 if status in _TRANSIENT:
                     if attempt == self.max_attempts_per_url:
                         await self._defer(permitted_origin)
-                        raise OriginDeferred("transient HTTP status exhausted per-URL attempts")
+                        raise OriginDeferred(
+                            "transient HTTP status exhausted per-URL attempts",
+                            reason_code="transient_http_exhausted",
+                        )
                     retry_after = parse_retry_after(_header(getattr(response, "headers", {}), "retry-after"), self._utcnow())
                     if retry_after is not None and retry_after > self.max_retry_after_seconds:
                         await self._defer(permitted_origin)
-                        raise OriginDeferred("Retry-After exceeds the approved maximum")
+                        raise OriginDeferred(
+                            "Retry-After exceeds the approved maximum",
+                            reason_code="retry_after_exceeds_limit",
+                        )
                     delay = retry_after if retry_after is not None else min(
                         5.0 * (2 ** (attempt - 1)), self.max_retry_after_seconds
                     )
@@ -977,14 +1113,14 @@ class FG2RequestBudget:
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("redirect limit exceeded")
+                raise OriginDeferred("redirect limit exceeded", reason_code="redirect_limit_exceeded")
             target = _canonical_request_url(urljoin(current, location))
             if _origin(target) != permitted_origin:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("cross-origin redirect rejected")
+                raise OriginDeferred("cross-origin redirect rejected", reason_code="cross_origin_redirect")
             if self._url_validator is not None:
                 rejection = self._url_validator(target, request_kind)
                 if rejection:
@@ -992,19 +1128,28 @@ class FG2RequestBudget:
                     if callable(close):
                         close()
                     await self._defer(permitted_origin)
-                    raise OriginDeferred("redirect target rejected by shared FG2 policy")
+                    raise OriginDeferred(
+                        "redirect target rejected by shared FG2 policy",
+                        reason_code="shared_url_policy_rejected",
+                    )
             if self.allowed_urls is not None and request_kind == "detail" and urlsplit(target).query:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("redirect query is outside the reviewed FG2 lot")
+                raise OriginDeferred(
+                    "redirect query is outside the reviewed FG2 lot",
+                    reason_code="reviewed_query_rejected",
+                )
             if self.allowed_urls is not None and request_kind == "detail" and _approved_scope_url(target) not in self.allowed_urls:
                 close = getattr(response, "close", None)
                 if callable(close):
                     close()
                 await self._defer(permitted_origin)
-                raise OriginDeferred("redirect target is outside the reviewed FG2 lot")
+                raise OriginDeferred(
+                    "redirect target is outside the reviewed FG2 lot",
+                    reason_code="reviewed_lot_url_rejected",
+                )
             close = getattr(response, "close", None)
             if callable(close):
                 close()
@@ -1038,6 +1183,7 @@ class FG2CohortManifest:
         expected_source_sha: str | None = None,
         expected_approved_lot_reference: str | None = None,
         expected_approved_lot_sha256: str | None = None,
+        expected_approved_lot_selection: str | None = None,
         allow_empty: bool = False,
     ) -> "FG2CohortManifest":
         source = Path(path)
@@ -1055,6 +1201,7 @@ class FG2CohortManifest:
             expected_source_sha=expected_source_sha,
             expected_approved_lot_reference=expected_approved_lot_reference,
             expected_approved_lot_sha256=expected_approved_lot_sha256,
+            expected_approved_lot_selection=expected_approved_lot_selection,
             allow_empty=allow_empty,
         )
 
@@ -1068,6 +1215,7 @@ class FG2CohortManifest:
         expected_source_sha: str | None = None,
         expected_approved_lot_reference: str | None = None,
         expected_approved_lot_sha256: str | None = None,
+        expected_approved_lot_selection: str | None = None,
         allow_empty: bool = False,
     ) -> "FG2CohortManifest":
         if not isinstance(payload, dict) or payload.get("schema_version") != 1:
@@ -1094,8 +1242,100 @@ class FG2CohortManifest:
             and payload.get("approved_lot_sha256") != expected_approved_lot_sha256.lower()
         ):
             raise InvalidControlledRun("cohort manifest approved-lot digest mismatch")
+        selection_mode = payload.get("approved_lot_selection", "rotation_prefix")
+        if selection_mode not in FG2_APPROVED_LOT_SELECTION_MODES:
+            raise InvalidControlledRun("cohort manifest approved-lot selection is unsupported")
+        if expected_approved_lot_selection is not None and selection_mode != expected_approved_lot_selection:
+            raise InvalidControlledRun("cohort manifest approved-lot selection mismatch")
+        payload["approved_lot_selection"] = selection_mode
+        alias_decision_sha = payload.get("scheduled_alias_decisions_sha256")
+        if alias_decision_sha is not None and not _valid_sha256(alias_decision_sha):
+            raise InvalidControlledRun("scheduled alias decision manifest digest is invalid")
         if payload.get("limits") != FG2_LIMITS:
             raise InvalidControlledRun("cohort manifest limits differ from the approved candidate")
+        recovery_source = payload.get("recovery_source")
+        if recovery_source is not None:
+            required_recovery_fields = {
+                "run_id", "run_attempt", "source_sha", "workflow_id", "artifact_id",
+                "artifact_sha256", "manifest_sha256", "approved_lot_reference",
+                "approved_lot_sha256", "mode", "source_summary", "row_evidence",
+                "excluded_courses",
+            }
+            if not isinstance(recovery_source, dict) or set(recovery_source) != required_recovery_fields:
+                raise InvalidControlledRun("recovery manifest provenance is malformed")
+            source_run_id = recovery_source.get("run_id")
+            source_attempt = recovery_source.get("run_attempt")
+            source_sha = recovery_source.get("source_sha")
+            if (
+                not isinstance(source_run_id, str)
+                or not source_run_id.isdigit()
+                or source_run_id == payload.get("run_id")
+                or isinstance(source_attempt, bool)
+                or not isinstance(source_attempt, int)
+                or source_attempt < 1
+                or not isinstance(source_sha, str)
+                or not _SOURCE_SHA.fullmatch(source_sha)
+                or source_sha == payload.get("source_sha")
+            ):
+                raise InvalidControlledRun("recovery source identity is invalid or aliases the current run")
+            if (
+                isinstance(recovery_source.get("workflow_id"), bool)
+                or not isinstance(recovery_source.get("workflow_id"), int)
+                or recovery_source["workflow_id"] <= 0
+                or not isinstance(recovery_source.get("artifact_id"), str)
+                or not recovery_source["artifact_id"].isdigit()
+                or any(
+                    not _valid_sha256(recovery_source.get(field))
+                    for field in ("artifact_sha256", "manifest_sha256", "approved_lot_sha256")
+                )
+                or not isinstance(recovery_source.get("approved_lot_reference"), str)
+                or not _APPROVED_REFERENCE.fullmatch(recovery_source["approved_lot_reference"])
+                or recovery_source.get("mode") != "enrichment_sync_only"
+            ):
+                raise InvalidControlledRun("recovery source artifact binding is invalid")
+            excluded_courses = recovery_source.get("excluded_courses")
+            if not isinstance(excluded_courses, list):
+                raise InvalidControlledRun("recovery exclusions are malformed")
+            excluded_course_ids: set[str] = set()
+            excluded_staging_ids: set[str] = set()
+            for excluded in excluded_courses:
+                if (
+                    not isinstance(excluded, dict)
+                    or set(excluded) != {"course_id", "staging_id", "reason"}
+                    or not _valid_uuid(excluded.get("course_id"))
+                    or not _valid_uuid(excluded.get("staging_id"))
+                    or excluded.get("reason") != "outside_approved_recovery_scope"
+                ):
+                    raise InvalidControlledRun("recovery exclusion is invalid")
+                course_id = excluded["course_id"].lower()
+                staging_id = excluded["staging_id"].lower()
+                if course_id in excluded_course_ids or staging_id in excluded_staging_ids:
+                    raise InvalidControlledRun("recovery exclusion contains duplicate identities")
+                excluded_course_ids.add(course_id)
+                excluded_staging_ids.add(staging_id)
+            if (
+                excluded_course_ids != {FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID}
+                or excluded_staging_ids != {
+                    FG2_POST272_RECOVERY_COURSE_STAGING_IDS[
+                        FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID
+                    ]
+                }
+                or not isinstance(recovery_source.get("source_summary"), dict)
+                or set(recovery_source["source_summary"]) != set(FG2_POST272_RECOVERY_SOURCE_SUMMARY)
+                or recovery_source["source_summary"].get("result") != "deferred"
+                or any(
+                    isinstance(recovery_source["source_summary"].get(field), bool)
+                    or not isinstance(recovery_source["source_summary"].get(field), int)
+                    or recovery_source["source_summary"][field] != expected
+                    for field, expected in FG2_POST272_RECOVERY_SOURCE_SUMMARY.items()
+                    if field != "result"
+                )
+                or any(
+                    recovery_source.get(field) != expected
+                    for field, expected in FG2_POST272_RECOVERY_SOURCE.items()
+                )
+            ):
+                raise InvalidControlledRun("recovery provenance or exclusion differs from the pinned #272 source")
         lot_reference = payload.get("approved_lot_reference")
         lot_digest = payload.get("approved_lot_sha256")
         if lot_reference is not None or lot_digest is not None:
@@ -1105,6 +1345,8 @@ class FG2CohortManifest:
                 or not _valid_sha256(lot_digest)
             ):
                 raise InvalidControlledRun("cohort manifest approved-lot binding is invalid")
+        elif selection_mode != "rotation_prefix":
+            raise InvalidControlledRun("cohort manifest selection mode requires an approved lot binding")
 
         institutions = payload.get("institutions")
         if not isinstance(institutions, list) or not institutions or len(institutions) > 10:
@@ -1121,12 +1363,52 @@ class FG2CohortManifest:
             institution_results[institution_id] = item.get("result")
             if not _valid_sha256(item.get("profile_sha256")) or not _valid_sha256(item.get("seed_sha256")):
                 raise InvalidControlledRun("invalid profile or seed digest")
-            if not isinstance(item.get("http_requests"), int) or not 0 <= item["http_requests"] <= FG2_LIMITS["max_http_requests_per_institution"]:
+            if isinstance(item.get("http_requests"), bool) or not isinstance(item.get("http_requests"), int) or not 0 <= item["http_requests"] <= FG2_LIMITS["max_http_requests_per_institution"]:
                 raise InvalidControlledRun("institution HTTP count is outside its budget")
-            if not isinstance(item.get("unique_urls"), int) or not 0 <= item["unique_urls"] <= FG2_LIMITS["max_urls_per_institution"]:
+            if isinstance(item.get("unique_urls"), bool) or not isinstance(item.get("unique_urls"), int) or not 0 <= item["unique_urls"] <= FG2_LIMITS["max_urls_per_institution"]:
                 raise InvalidControlledRun("institution URL count is outside its budget")
-            if item.get("result") not in {"preflight_passed", "complete", "partial", "no_op", "blocked", "deferred", "failed"}:
+            if item.get("result") not in {"preflight_passed", "complete", "partial", "no_op", "blocked", "deferred", "failed", "resumed"}:
                 raise InvalidControlledRun("invalid institution result")
+            result_reason = item.get("result_reason")
+            if result_reason is not None and result_reason not in {
+                "successful_fetch_no_new_course_rows",
+                "protected_staging_rows_only",
+                "identity_conflicts_without_actionable_rows",
+                "protected_or_ambiguous_rows_skipped",
+                "successful_refresh_content_unchanged",
+                "no_successful_discovery_evidence",
+            }:
+                raise InvalidControlledRun("invalid institution result reason")
+            if item.get("result") in {"complete", "no_op"} and (
+                isinstance(item.get("http_requests"), bool)
+                or not isinstance(item.get("http_requests"), int)
+                or item.get("http_requests", 0) < 1
+                or isinstance(item.get("unique_urls"), bool)
+                or not isinstance(item.get("unique_urls"), int)
+                or item.get("unique_urls", 0) < 1
+            ):
+                raise InvalidControlledRun(
+                    "successful source outcome requires HTTP and URL progress"
+                )
+            if item.get("result") == "no_op" and (
+                result_reason not in {
+                    "successful_fetch_no_new_course_rows",
+                    "successful_refresh_content_unchanged",
+                }
+            ):
+                raise InvalidControlledRun("NOOP must include a justified successful-fetch reason")
+            stop = item.get("stop")
+            if stop is not None:
+                if (
+                    item.get("result") not in {"blocked", "deferred"}
+                    or not isinstance(stop, dict)
+                    or set(stop) != {"phase", "reason_code"}
+                    or not isinstance(stop.get("phase"), str)
+                    or stop.get("phase") not in FG2_STOP_PHASES
+                    or not isinstance(stop.get("reason_code"), str)
+                    or stop.get("reason_code") not in FG2_STOP_REASON_CODES
+                ):
+                    raise InvalidControlledRun("invalid controlled institution stop diagnostic")
 
         origin_state = payload.get("origin_state", {})
         if not isinstance(origin_state, dict):
@@ -1203,7 +1485,7 @@ class FG2CohortManifest:
                 raise InvalidControlledRun("cohort classification does not match its course reference")
             entry_ids.add(staging_id.lower())
             key = institution_id.lower()
-            if not allow_empty and institution_results.get(key) not in {"complete", "partial", "blocked", "deferred"}:
+            if not allow_empty and institution_results.get(key) not in {"complete", "partial", "blocked", "deferred", "resumed"}:
                 raise InvalidControlledRun("institution result is not eligible for downstream work")
             urls_by_institution.setdefault(key, set()).add(entry["url_sha256"])
             counts_by_institution[key] = counts_by_institution.get(key, 0) + 1
@@ -1232,9 +1514,277 @@ class FG2CohortManifest:
                 raise InvalidControlledRun("historical blocker content digest is invalid")
             if blocker.get("status") not in {"pending", "processing", "processed", "discarded", "skipped", "error"}:
                 raise InvalidControlledRun("historical blocker must retain a protected state")
-            if blocker.get("reason") != "historical_staging_state_protected":
+            if blocker.get("reason") not in {
+                "historical_staging_state_protected",
+                "ambiguous_url_identity",
+            }:
                 raise InvalidControlledRun("historical blocker reason is not recognized")
             blocker_ids.add(staging_id.lower())
+        resolved_aliases = payload.get("resolved_staging_aliases", [])
+        if not isinstance(resolved_aliases, list):
+            raise InvalidControlledRun("invalid resolved staging-alias list")
+        resolved_alias_selected_ids: set[str] = set()
+        resolved_alias_ignored_ids: set[str] = set()
+        resolved_alias_keys: set[tuple[str, str]] = set()
+        for resolution in resolved_aliases:
+            common_resolution_fields = {
+                "institution_id", "url_sha256", "selected_staging_id",
+                "ignored_staging_ids", "basis", "cleansed_id", "enriched_id",
+                "course_id",
+            }
+            basis = resolution.get("basis") if isinstance(resolution, dict) else None
+            decision_resolution_fields = {
+                "decision_id", "decision_sha256", "decision_manifest_sha256",
+                "inventory_sha256", "observed_inventory_sha256",
+                "selected_content_sha256", "cleansed_status_before",
+                "enriched_status_before", "ignored_course_ids",
+                "course_inventory_sha256", "observed_course_inventory_sha256",
+                "reviewed_lineage_sha256",
+            }
+            expected_resolution_fields = (
+                common_resolution_fields
+                if basis == "unique_complete_downstream_lineage"
+                else common_resolution_fields | decision_resolution_fields
+                if basis == "versioned_owner_decision"
+                else set()
+            )
+            if (
+                not isinstance(resolution, dict)
+                or set(resolution) != expected_resolution_fields
+                or not _valid_uuid(resolution.get("institution_id"))
+                or resolution["institution_id"].lower() not in institution_ids
+                or not _valid_sha256(resolution.get("url_sha256"))
+                or not _valid_uuid(resolution.get("selected_staging_id"))
+                or not _valid_uuid(resolution.get("cleansed_id"))
+                or not _valid_uuid(resolution.get("enriched_id"))
+                or not _valid_uuid(resolution.get("course_id"))
+                or not isinstance(resolution.get("ignored_staging_ids"), list)
+                or not resolution["ignored_staging_ids"]
+                or any(not _valid_uuid(value) for value in resolution["ignored_staging_ids"])
+                or (
+                    basis == "versioned_owner_decision"
+                    and (
+                        not isinstance(resolution.get("decision_id"), str)
+                        or not _SCHEDULED_ALIAS_DECISION_ID.fullmatch(resolution["decision_id"])
+                        or not _valid_sha256(resolution.get("decision_sha256"))
+                        or not _valid_sha256(resolution.get("decision_manifest_sha256"))
+                        or resolution.get("decision_manifest_sha256") != alias_decision_sha
+                        or not _valid_sha256(resolution.get("inventory_sha256"))
+                        or not _valid_sha256(resolution.get("observed_inventory_sha256"))
+                        or not _valid_sha256(resolution.get("selected_content_sha256"))
+                        or not isinstance(resolution.get("ignored_course_ids"), list)
+                        or len(resolution["ignored_course_ids"]) > 2
+                        or any(not _valid_uuid(value) for value in resolution["ignored_course_ids"])
+                        or resolution["course_id"].lower() in {
+                            value.lower() for value in resolution["ignored_course_ids"]
+                        }
+                        or len({value.lower() for value in resolution["ignored_course_ids"]})
+                        != len(resolution["ignored_course_ids"])
+                        or not _valid_sha256(resolution.get("course_inventory_sha256"))
+                        or not _valid_sha256(resolution.get("observed_course_inventory_sha256"))
+                        or not _valid_sha256(resolution.get("reviewed_lineage_sha256"))
+                        or resolution.get("cleansed_status_before") not in {"pending", "enriched"}
+                        or resolution.get("enriched_status_before") not in {"pending", "synced"}
+                    )
+                )
+            ):
+                raise InvalidControlledRun("resolved staging-alias evidence is malformed")
+            selected_id = resolution["selected_staging_id"].lower()
+            ignored_ids = [value.lower() for value in resolution["ignored_staging_ids"]]
+            if (
+                selected_id in ignored_ids
+                or len(set(ignored_ids)) != len(ignored_ids)
+                or selected_id in resolved_alias_selected_ids
+                or any(value in resolved_alias_ignored_ids for value in ignored_ids)
+                or any(value in resolved_alias_selected_ids for value in ignored_ids)
+                or selected_id in blocker_ids
+                or any(value in blocker_ids or value in entry_ids or value in discovery_ids for value in ignored_ids)
+            ):
+                raise InvalidControlledRun("resolved staging-alias evidence repeats a protected identity")
+            selected_entries = [
+                entry for entry in entries
+                if str(entry.get("staging_id", "")).lower() == selected_id
+            ]
+            resolution_owner = str(resolution["institution_id"]).lower()
+            resolution_course = str(resolution["course_id"]).lower()
+            if selected_entries and any(
+                str(entry.get("institution_id", "")).lower() != resolution_owner
+                or entry.get("kind") != "refresh_existing"
+                or str(entry.get("course_id", "")).lower() != resolution_course
+                for entry in selected_entries
+            ):
+                raise InvalidControlledRun("resolved staging-alias selected entry changed course lineage")
+            key = (resolution["institution_id"].lower(), resolution["url_sha256"])
+            if key in resolved_alias_keys:
+                raise InvalidControlledRun("resolved staging-alias identity is repeated")
+            resolved_alias_keys.add(key)
+            resolved_alias_selected_ids.add(selected_id)
+            resolved_alias_ignored_ids.update(ignored_ids)
+        if resolved_alias_selected_ids & resolved_alias_ignored_ids:
+            raise InvalidControlledRun("resolved staging-alias evidence selects an ignored identity")
+        redirect_coverage = payload.get("redirect_course_coverage", [])
+        if not isinstance(redirect_coverage, list):
+            raise InvalidControlledRun("redirect course coverage must be a list")
+        covered_sources = set()
+        for coverage in redirect_coverage:
+            fields = {"institution_id", "source_staging_id", "source_url_sha256",
+                      "source_state_sha256", "target_staging_id", "target_url_sha256",
+                      "course_id", "content_sha256", "cleansed_id", "enriched_id"}
+            if not isinstance(coverage, dict) or set(coverage) != fields:
+                raise InvalidControlledRun("redirect course coverage shape is invalid")
+            if any(not _valid_uuid(coverage.get(k)) for k in (
+                "institution_id", "source_staging_id", "target_staging_id", "course_id", "cleansed_id", "enriched_id"
+            )) or any(not _valid_sha256(coverage.get(k)) for k in (
+                "source_url_sha256", "source_state_sha256", "target_url_sha256", "content_sha256"
+            )):
+                raise InvalidControlledRun("redirect course coverage identity is invalid")
+            source_id, target_id = coverage["source_staging_id"], coverage["target_staging_id"]
+            source = next((x for x in discovery_rows if x["staging_id"] == source_id), None)
+            target = next((x for x in discovery_rows if x["staging_id"] == target_id), None)
+            entry = next((x for x in entries if x["staging_id"] == target_id), None)
+            if (source_id == target_id or source_id in covered_sources or source is None or target is None
+                or source.get("initial_status") != "discovered" or source_id in entry_ids
+                or source.get("institution_id") != coverage["institution_id"]
+                or source.get("url_sha256") != coverage["source_url_sha256"]
+                or target.get("institution_id") != coverage["institution_id"]
+                or target.get("url_sha256") != coverage["target_url_sha256"]
+                or target.get("kind") != "refresh_existing" or target.get("course_id") != coverage["course_id"]
+                or (entry or target).get("content_sha256") != coverage["content_sha256"]):
+                raise InvalidControlledRun("redirect course coverage lacks exact target evidence")
+            covered_sources.add(source_id)
+        if recovery_source is not None:
+            expected_recovery_courses = set(FG2_POST272_RECOVERY_COURSE_STAGING_IDS) - {
+                FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID
+            }
+            expected_recovery_staging = {
+                FG2_POST272_RECOVERY_COURSE_STAGING_IDS[course_id]
+                for course_id in expected_recovery_courses
+            }
+            entry_by_staging = {
+                str(entry["staging_id"]).lower(): entry for entry in entries
+            }
+            row_evidence = recovery_source.get("row_evidence")
+            if not isinstance(row_evidence, list) or len(row_evidence) != 5:
+                raise InvalidControlledRun("recovery per-row provenance is incomplete")
+            evidence_by_staging: dict[str, dict[str, Any]] = {}
+            evidence_course_ids: set[str] = set()
+            evidence_cleanse_ids: set[str] = set()
+            required_row_fields = {
+                "course_id", "staging_id", "source_discovery_url_sha256",
+                "source_entry_url_sha256", "source_discovery_content_sha256",
+                "source_discovery_initial_status", "source_discovery_kind",
+                "source_entry_content_sha256", "current_content_sha256", "staging_status",
+                "cleansed_id", "cleansed_url_sha256", "cleansed_modality_sha256",
+                "cleansed_modality_snapshot", "cleansing_status",
+            }
+            for evidence in row_evidence:
+                if (
+                    not isinstance(evidence, dict)
+                    or set(evidence) != required_row_fields
+                    or not _valid_uuid(evidence.get("course_id"))
+                    or not _valid_uuid(evidence.get("staging_id"))
+                    or not _valid_uuid(evidence.get("cleansed_id"))
+                    or evidence.get("source_discovery_initial_status") != "processed"
+                    or evidence.get("source_discovery_kind") != "refresh_existing"
+                    or any(
+                        not _valid_sha256(evidence.get(field))
+                        for field in (
+                            "source_discovery_url_sha256",
+                            "source_entry_url_sha256",
+                            "source_discovery_content_sha256",
+                            "source_entry_content_sha256",
+                            "current_content_sha256",
+                            "cleansed_url_sha256",
+                            "cleansed_modality_sha256",
+                        )
+                    )
+                    or evidence.get("staging_status") != "processed"
+                    or evidence.get("cleansing_status") != "pending"
+                ):
+                    raise InvalidControlledRun("recovery per-row provenance is invalid")
+                course_id = evidence["course_id"].lower()
+                staging_id = evidence["staging_id"].lower()
+                cleanse_id = evidence["cleansed_id"].lower()
+                if (
+                    course_id in evidence_course_ids
+                    or staging_id in evidence_by_staging
+                    or cleanse_id in evidence_cleanse_ids
+                    or course_id not in expected_recovery_courses
+                    or staging_id not in expected_recovery_staging
+                ):
+                    raise InvalidControlledRun("recovery per-row provenance repeats or escapes the approved scope")
+                entry = entry_by_staging.get(staging_id)
+                if (
+                    entry is None
+                    or str(entry.get("course_id", "")).lower() != course_id
+                    or entry.get("url_sha256") != evidence["source_entry_url_sha256"]
+                    or entry.get("content_sha256") != evidence["source_entry_content_sha256"]
+                    or entry.get("content_sha256") != evidence["current_content_sha256"]
+                    or entry.get("kind") != "refresh_existing"
+                    or entry.get("cleansed_url_sha256") != evidence["cleansed_url_sha256"]
+                    or evidence["source_discovery_content_sha256"]
+                    == evidence["source_entry_content_sha256"]
+                ):
+                    raise InvalidControlledRun("recovery per-row hashes or stage references do not reconcile")
+
+                modality_snapshot = evidence["cleansed_modality_snapshot"]
+                if modality_snapshot is not None:
+                    required_modality_snapshot_fields = {
+                        "version", "authorization_basis", "approved_lot_reference",
+                        "approved_lot_sha256", "course_id", "staging_id", "cleansed_id",
+                        "institution_id", "cleansed_url_sha256", "value", "value_sha256",
+                    }
+                    snapshot_value = (
+                        _normalize_course_modality(modality_snapshot.get("value"))
+                        if isinstance(modality_snapshot, dict) else None
+                    )
+                    if (
+                        not isinstance(modality_snapshot, dict)
+                        or set(modality_snapshot) != required_modality_snapshot_fields
+                        or isinstance(modality_snapshot.get("version"), bool)
+                        or modality_snapshot.get("version") != 1
+                        or modality_snapshot.get("authorization_basis") != "approved_lot_exact_digest"
+                        or modality_snapshot.get("approved_lot_reference") != lot_reference
+                        or modality_snapshot.get("approved_lot_sha256") != lot_digest
+                        or str(modality_snapshot.get("course_id", "")).lower() != course_id
+                        or str(modality_snapshot.get("staging_id", "")).lower() != staging_id
+                        or str(modality_snapshot.get("cleansed_id", "")).lower() != cleanse_id
+                        or str(modality_snapshot.get("institution_id", "")).lower()
+                        != str(entry.get("institution_id", "")).lower()
+                        or modality_snapshot.get("cleansed_url_sha256") != evidence["cleansed_url_sha256"]
+                        or not isinstance(modality_snapshot.get("value"), str)
+                        or len(modality_snapshot["value"]) > 80
+                        or snapshot_value is None
+                        or not _valid_sha256(modality_snapshot.get("value_sha256"))
+                        or modality_snapshot["value_sha256"]
+                        != _course_modality_sha256(modality_snapshot["value"])
+                        or modality_snapshot["value_sha256"] != evidence["cleansed_modality_sha256"]
+                    ):
+                        raise InvalidControlledRun("recovery modality snapshot is invalid or not authorized")
+                evidence_course_ids.add(course_id)
+                evidence_cleanse_ids.add(cleanse_id)
+                evidence_by_staging[staging_id] = evidence
+            if (
+                len(entries) != 5
+                or institution_ids != {FG2_POST272_RECOVERY_INSTITUTION_ID}
+                or len(institutions) != 1
+                or institutions[0].get("result") != "resumed"
+                or isinstance(institutions[0].get("http_requests"), bool)
+                or institutions[0].get("http_requests") != 0
+                or isinstance(institutions[0].get("unique_urls"), bool)
+                or institutions[0].get("unique_urls") != 0
+                or {str(entry.get("course_id", "")).lower() for entry in entries} != expected_recovery_courses
+                or entry_ids != expected_recovery_staging
+                # A recovery run performs no discovery. Historical discovery
+                # rows remain in row_evidence/source artifact provenance; do
+                # not republish them as events of the new run.
+                or discovery_rows
+                or discovery_ids
+                or blockers
+                or set(evidence_by_staging) != expected_recovery_staging
+                or evidence_course_ids != expected_recovery_courses
+            ):
+                raise InvalidControlledRun("recovery cohort differs from the exact five-course approved scope")
         return cls(payload)
 
     @property
@@ -1365,6 +1915,536 @@ def stable_json_sha256(value: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+_CLEANSING_TERMINAL_REASONS = frozenset({
+    "is_institution_homepage",
+    "is_hub_page",
+    "name_too_short",
+    "profile_exclusion",
+    "soft_404_detected",
+})
+
+
+def verified_terminal_cleansing_rejection(raw_row: Mapping[str, Any]) -> str | None:
+    """Return only a reason emitted by Cleansing for an exact discarded row."""
+    if not isinstance(raw_row, Mapping) or raw_row.get("status") != "discarded":
+        return None
+    metadata = raw_row.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(metadata, Mapping):
+        return None
+    column_reason = raw_row.get("discard_reason")
+    metadata_reason = metadata.get("discard_reason")
+    if column_reason is not None and metadata_reason is not None and column_reason != metadata_reason:
+        return None
+    reason = column_reason if column_reason is not None else metadata_reason
+    if not isinstance(reason, str) or not reason or len(reason) > 256 or reason != reason.strip():
+        return None
+    if any(ord(char) < 32 for char in reason):
+        return None
+    if reason in _CLEANSING_TERMINAL_REASONS:
+        return reason
+    if reason.startswith("hard_db_exclusion:") and reason.removeprefix("hard_db_exclusion:").strip():
+        return reason
+    if reason.startswith("noise_name_pattern:") and reason.removeprefix("noise_name_pattern:").strip():
+        return reason
+    if re.fullmatch(r"obsolete_year_context:20\d{2}", reason):
+        return reason
+    if reason.startswith("expired_start_date:") and reason.removeprefix("expired_start_date:").strip():
+        return reason
+    return None
+
+
+def verified_current_terminal_cleansing_exclusion(
+    raw_row: Mapping[str, Any], *, entry: Mapping[str, Any], discovery: Mapping[str, Any]
+) -> dict[str, str] | None:
+    """Bind an exact terminal rejection to this run's discovery and content."""
+    reason = verified_terminal_cleansing_rejection(raw_row)
+    if reason is None or not isinstance(entry, Mapping) or not isinstance(discovery, Mapping):
+        return None
+    staging_id = raw_row.get("id")
+    institution_id = raw_row.get("institution_id")
+    raw_url = raw_row.get("url")
+    content_sha = raw_row.get("content_hash")
+    expected_id = entry.get("staging_id")
+    expected_owner = entry.get("institution_id")
+    initial_status = discovery.get("initial_status")
+    if (
+        not _valid_uuid(staging_id)
+        or not _valid_uuid(institution_id)
+        or not isinstance(raw_url, str)
+        or not raw_url
+        or not _valid_sha256(content_sha)
+        or str(staging_id).lower() != str(expected_id or "").lower()
+        or str(institution_id).lower() != str(expected_owner or "").lower()
+        or entry.get("url_sha256") != url_sha256(raw_url)
+        or entry.get("content_sha256") != content_sha
+        or str(discovery.get("staging_id") or "").lower() != str(staging_id).lower()
+        or str(discovery.get("institution_id") or "").lower() != str(institution_id).lower()
+        or discovery.get("url_sha256") != url_sha256(raw_url)
+        or discovery.get("kind") != entry.get("kind")
+        or initial_status not in {"discovered", "processed"}
+        or (initial_status == "discovered" and entry.get("kind") != "new_discovery")
+        or (initial_status == "processed" and (
+            entry.get("kind") != "refresh_existing"
+            or not _valid_sha256(discovery.get("content_sha256"))
+        ))
+    ):
+        return None
+    return {
+        "reason": reason,
+        "evidence_sha256": stable_json_sha256({
+            "staging_id": str(staging_id).lower(),
+            "institution_id": str(institution_id).lower(),
+            "url_sha256": url_sha256(raw_url),
+            "content_sha256": content_sha,
+            "reason": reason,
+            "discovery_initial_status": initial_status,
+        }),
+    }
+
+
+_SCHEDULED_ALIAS_DECISION_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
+_SCHEDULED_ALIAS_DECISION_FIELDS = {
+    "decision_id",
+    "institution_id",
+    "identity_url",
+    "selected_staging_id",
+    "ignored_staging_ids",
+    "inventory",
+    "inventory_sha256",
+    "selected_lineage",
+    "supersedes_decision_sha256",
+    "approval_reference",
+}
+_SCHEDULED_ALIAS_ROW_FIELDS = {
+    "staging_id",
+    "institution_id",
+    "url_sha256",
+    "effective_url_sha256",
+    "canonical_url_sha256",
+}
+_SCHEDULED_ALIAS_COURSE_FIELDS = {
+    "course_id",
+    "institution_id",
+    "url_sha256",
+}
+_SCHEDULED_ALIAS_LINEAGE_FIELDS = {
+    "course_id",
+    "ignored_course_ids",
+    "course_inventory",
+    "course_inventory_sha256",
+    "reviewed_lineage",
+    "reviewed_lineage_sha256",
+}
+_SCHEDULED_ALIAS_REVIEWED_LINEAGE_FIELDS = {
+    "staging_id",
+    "staging_content_sha256",
+    "cleansed_id",
+    "cleansed_content_sha256",
+    "enriched_id",
+    "enriched_content_sha256",
+    "course_id",
+    "course_content_sha256",
+    "editorial_state_sha256",
+}
+
+_SCHEDULED_ALIAS_CONTENT_FIELDS = {
+    "staging_raw": (
+        "id", "institution_id", "url", "status", "content_hash",
+        "effective_url", "canonical_url", "discard_reason", "processing_error",
+    ),
+    "cleansed_programs": (
+        "id", "staging_id", "institution_id", "url", "effective_url",
+        "canonical_url", "clean_name", "clean_description", "modality",
+        "location", "base_price", "currency", "status", "metadata",
+    ),
+    "enriched_programs": (
+        "id", "cleansed_id", "institution_id", "url", "official_name",
+        "duration_text", "duration_months", "total_cost_est", "requirements",
+        "graduate_profile", "curriculum_summary", "modality", "primary_campus",
+        "degree_type", "start_date", "partnerships", "certifications", "language",
+        "categories", "difficulty_level", "ai_summary", "status", "provider_used",
+        "is_mock_data", "metadata",
+    ),
+    "courses": (
+        "id", "institution_id", "name", "slug", "price_pen", "price_status",
+        "mode", "address", "duration", "category", "category_id",
+        "category_confirmed", "url", "description_long", "syllabus", "target_audience",
+        "requirements", "certification", "benefits", "objectives", "expected_monthly_salary",
+        "seniority_level", "roi_months", "course_type", "brochure_url", "brochure_text",
+        "is_active", "is_verified", "start_date_text", "last_404_at",
+    ),
+    "course_editorial_state": (
+        "course_id", "editorial_status", "quality_status", "manual_overrides",
+        "missing_fields", "field_sources", "field_timestamps", "editorial_metadata",
+        "is_sponsored", "sponsored_priority", "sponsorship_label", "lead_cta_enabled",
+        "availability_status", "manual_start_date", "manual_updated_by", "published_at",
+        "archived_at", "version",
+    ),
+}
+
+
+def scheduled_alias_identity_binding(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind stable alias ownership and URLs, not mutable refresh state."""
+    if not isinstance(row, Mapping):
+        raise InvalidControlledRun("scheduled alias inventory row is malformed")
+    staging_id = row.get("id")
+    institution_id = row.get("institution_id")
+    url = row.get("url")
+    if not _valid_uuid(staging_id) or not _valid_uuid(institution_id) or not isinstance(url, str) or not url:
+        raise InvalidControlledRun("scheduled alias inventory identity is malformed")
+    effective_url = row.get("effective_url")
+    canonical_url = row.get("canonical_url")
+    for value in (effective_url, canonical_url):
+        if value is not None and (not isinstance(value, str) or not value):
+            raise InvalidControlledRun("scheduled alias URL evidence is malformed")
+    return {
+        "staging_id": staging_id.lower(),
+        "institution_id": institution_id.lower(),
+        "url_sha256": url_sha256(url),
+        "effective_url_sha256": url_sha256(effective_url) if effective_url else None,
+        "canonical_url_sha256": url_sha256(canonical_url) if canonical_url else None,
+    }
+
+
+def scheduled_alias_inventory_binding(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Return current identity and mutable state for per-run drift checks."""
+    if not isinstance(row, Mapping):
+        raise InvalidControlledRun("scheduled alias inventory row is malformed")
+    staging_id = row.get("id")
+    institution_id = row.get("institution_id")
+    status = row.get("status")
+    content_sha = row.get("content_hash")
+    url = row.get("url")
+    if (
+        not _valid_uuid(staging_id)
+        or not _valid_uuid(institution_id)
+        or status not in {"pending", "processing", "processed", "discarded", "skipped", "error", "discovered"}
+        or not _valid_sha256(content_sha)
+        or not isinstance(url, str)
+        or not url
+    ):
+        raise InvalidControlledRun("scheduled alias inventory identity is malformed")
+    effective_url = row.get("effective_url")
+    canonical_url = row.get("canonical_url")
+    for value in (effective_url, canonical_url):
+        if value is not None and (not isinstance(value, str) or not value):
+            raise InvalidControlledRun("scheduled alias URL evidence is malformed")
+    return {
+        "staging_id": staging_id.lower(),
+        "institution_id": institution_id.lower(),
+        "url_sha256": url_sha256(url),
+        "status": status,
+        "content_sha256": content_sha,
+        "effective_url_sha256": url_sha256(effective_url) if effective_url else None,
+        "canonical_url_sha256": url_sha256(canonical_url) if canonical_url else None,
+    }
+
+
+def scheduled_alias_course_binding(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind stable identity for every course row competing for an alias.
+
+    Mutable publication/verification state is re-read by each consumer instead
+    of being pinned in the owner decision. A successful Sync refresh can update
+    `is_verified` without invalidating its own alias decision.
+    """
+    if not isinstance(row, Mapping):
+        raise InvalidControlledRun("scheduled alias course inventory row is malformed")
+    course_id = row.get("id")
+    institution_id = row.get("institution_id")
+    url = row.get("url")
+    if (
+        not _valid_uuid(course_id)
+        or not _valid_uuid(institution_id)
+        or not isinstance(url, str)
+        or not url
+    ):
+        raise InvalidControlledRun("scheduled alias course inventory identity is malformed")
+    return {
+        "course_id": course_id.lower(),
+        "institution_id": institution_id.lower(),
+        "url_sha256": url_sha256(url),
+    }
+
+
+def scheduled_alias_content_sha256(
+    stage: str, row: Mapping[str, Any] | None, *, absent_identity: str | None = None
+) -> str | None:
+    """Digest reviewed business content for one exact alias-lineage row.
+
+    The digest contains no source or editorial body in the decision manifest.
+    Timestamps and generated embeddings are excluded; row identity, state,
+    ownership, source content and all fields consumed downstream are included.
+    """
+    fields = _SCHEDULED_ALIAS_CONTENT_FIELDS.get(stage)
+    if fields is None:
+        raise InvalidControlledRun("scheduled alias content stage is unsupported")
+    if row is None:
+        if stage != "course_editorial_state" or not _valid_uuid(absent_identity):
+            return None
+        return stable_json_sha256({
+            "stage": stage,
+            "identity": absent_identity.lower(),
+            "exists": False,
+        })
+    if not isinstance(row, Mapping) or any(field not in row for field in fields):
+        raise InvalidControlledRun("scheduled alias reviewed content is incomplete")
+    content = {field: row[field] for field in fields}
+    for field in ("id", "institution_id", "staging_id", "cleansed_id", "course_id", "manual_updated_by"):
+        value = content.get(field)
+        if isinstance(value, str) and _valid_uuid(value):
+            content[field] = value.lower()
+    if stage == "course_editorial_state":
+        identity = content.get("course_id")
+        if not _valid_uuid(identity):
+            raise InvalidControlledRun("scheduled alias editorial identity is malformed")
+    return stable_json_sha256({"stage": stage, "content": content})
+
+
+@dataclass(frozen=True)
+class FG2ScheduledAliasDecisionManifest:
+    """Versioned, digest-bound input for explicitly reviewed scheduled aliases.
+
+    This is deliberately separate from `reviewed_exact` lot selection and from
+    the cohort manifest's output-only `resolved_staging_aliases` receipt.
+    """
+
+    payload: dict[str, Any]
+    sha256: str
+
+    @classmethod
+    def load(cls, path: str | Path) -> "FG2ScheduledAliasDecisionManifest":
+        source = Path(path)
+        try:
+            raw = source.read_bytes()
+            payload = json.loads(raw)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise InvalidControlledRun("scheduled alias decision manifest is missing or invalid JSON") from exc
+        return cls.from_payload(payload, sha256=hashlib.sha256(raw).hexdigest())
+
+    @classmethod
+    def from_payload(
+        cls, payload: Any, *, sha256: str | None = None
+    ) -> "FG2ScheduledAliasDecisionManifest":
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {"schema_version", "decisions"}
+            or payload.get("schema_version") != 4
+            or not isinstance(payload.get("decisions"), list)
+        ):
+            raise InvalidControlledRun("scheduled alias decision manifest schema is invalid")
+        seen_ids: set[str] = set()
+        seen_keys: set[tuple[str, str]] = set()
+        for decision in payload["decisions"]:
+            if not isinstance(decision, dict) or set(decision) != _SCHEDULED_ALIAS_DECISION_FIELDS:
+                raise InvalidControlledRun("scheduled alias decision shape is invalid")
+            decision_id = decision.get("decision_id")
+            institution_id = decision.get("institution_id")
+            identity_url = decision.get("identity_url")
+            selected_id = decision.get("selected_staging_id")
+            ignored_ids = decision.get("ignored_staging_ids")
+            inventory = decision.get("inventory")
+            lineage = decision.get("selected_lineage")
+            course_inventory = lineage.get("course_inventory") if isinstance(lineage, dict) else None
+            ignored_course_ids = lineage.get("ignored_course_ids") if isinstance(lineage, dict) else None
+            reviewed_lineage = lineage.get("reviewed_lineage") if isinstance(lineage, dict) else None
+            approval_reference = decision.get("approval_reference")
+            supersedes_sha = decision.get("supersedes_decision_sha256")
+            if (
+                not isinstance(decision_id, str)
+                or not _SCHEDULED_ALIAS_DECISION_ID.fullmatch(decision_id)
+                or not _valid_uuid(institution_id)
+                or not isinstance(identity_url, str)
+                or not identity_url
+                or _normalize_url(identity_url) != identity_url
+                or not _valid_uuid(selected_id)
+                or not isinstance(ignored_ids, list)
+                or not 1 <= len(ignored_ids) <= 2
+                or any(not _valid_uuid(value) for value in ignored_ids)
+                or not isinstance(inventory, list)
+                or not 2 <= len(inventory) <= 3
+                or not _valid_sha256(decision.get("inventory_sha256"))
+                or not isinstance(lineage, dict)
+                or set(lineage) != _SCHEDULED_ALIAS_LINEAGE_FIELDS
+                or not isinstance(ignored_course_ids, list)
+                or len(ignored_course_ids) > 2
+                or any(not _valid_uuid(value) for value in ignored_course_ids)
+                or not isinstance(course_inventory, list)
+                or not 1 <= len(course_inventory) <= 3
+                or not _valid_sha256(lineage.get("course_inventory_sha256"))
+                or not isinstance(reviewed_lineage, list)
+                or not 2 <= len(reviewed_lineage) <= 3
+                or not _valid_sha256(lineage.get("reviewed_lineage_sha256"))
+                or (supersedes_sha is not None and not _valid_sha256(supersedes_sha))
+                or not isinstance(approval_reference, str)
+                or not approval_reference.strip()
+                or len(approval_reference) > 160
+            ):
+                raise InvalidControlledRun("scheduled alias decision fields are invalid")
+            normalized_institution = institution_id.lower()
+            normalized_selected = selected_id.lower()
+            normalized_ignored = [value.lower() for value in ignored_ids]
+            if (
+                len(set(normalized_ignored)) != len(normalized_ignored)
+                or normalized_selected in normalized_ignored
+                or decision_id in seen_ids
+            ):
+                raise InvalidControlledRun("scheduled alias decision repeats an identity")
+            normalized_ignored_courses = [value.lower() for value in ignored_course_ids]
+            normalized_course_inventory = []
+            course_ids: set[str] = set()
+            for course in course_inventory:
+                if not isinstance(course, dict) or set(course) != _SCHEDULED_ALIAS_COURSE_FIELDS:
+                    raise InvalidControlledRun("scheduled alias course binding shape is invalid")
+                if (
+                    not _valid_uuid(course.get("course_id"))
+                    or not _valid_uuid(course.get("institution_id"))
+                    or course["institution_id"].lower() != normalized_institution
+                    or not _valid_sha256(course.get("url_sha256"))
+                ):
+                    raise InvalidControlledRun("scheduled alias course binding is invalid")
+                course_id = course["course_id"].lower()
+                if course_id in course_ids:
+                    raise InvalidControlledRun("scheduled alias course inventory repeats a course ID")
+                course_ids.add(course_id)
+                normalized_course_inventory.append(dict(course, course_id=course_id, institution_id=normalized_institution))
+            normalized_course_inventory.sort(key=lambda item: item["course_id"])
+            selected_course_id = str(lineage.get("course_id") or "").lower()
+            if (
+                course_ids != {selected_course_id, *normalized_ignored_courses}
+                or len(set(normalized_ignored_courses)) != len(normalized_ignored_courses)
+                or selected_course_id in normalized_ignored_courses
+                or stable_json_sha256(normalized_course_inventory) != lineage["course_inventory_sha256"]
+            ):
+                raise InvalidControlledRun("scheduled alias course inventory digest or selection is inconsistent")
+            row_ids: set[str] = set()
+            normalized_inventory = []
+            for row in inventory:
+                if not isinstance(row, dict) or set(row) != _SCHEDULED_ALIAS_ROW_FIELDS:
+                    raise InvalidControlledRun("scheduled alias inventory binding shape is invalid")
+                if (
+                    not _valid_uuid(row.get("staging_id"))
+                    or not _valid_uuid(row.get("institution_id"))
+                    or row["institution_id"].lower() != normalized_institution
+                    or not _valid_sha256(row.get("url_sha256"))
+                    or any(
+                        value is not None and not _valid_sha256(value)
+                        for value in (row.get("effective_url_sha256"), row.get("canonical_url_sha256"))
+                    )
+                ):
+                    raise InvalidControlledRun("scheduled alias inventory binding is invalid")
+                row_id = row["staging_id"].lower()
+                if row_id in row_ids:
+                    raise InvalidControlledRun("scheduled alias inventory repeats a staging ID")
+                row_ids.add(row_id)
+                normalized_inventory.append(dict(row, staging_id=row_id, institution_id=normalized_institution))
+            normalized_inventory.sort(key=lambda item: item["staging_id"])
+            if (
+                row_ids != {normalized_selected, *normalized_ignored}
+                or normalized_selected not in row_ids
+                or stable_json_sha256(normalized_inventory) != decision["inventory_sha256"]
+            ):
+                raise InvalidControlledRun("scheduled alias inventory digest or selection is inconsistent")
+            normalized_reviewed_lineage = []
+            reviewed_staging_ids: set[str] = set()
+            reviewed_course_ids: set[str] = set()
+            for reviewed in reviewed_lineage:
+                if not isinstance(reviewed, dict) or set(reviewed) != _SCHEDULED_ALIAS_REVIEWED_LINEAGE_FIELDS:
+                    raise InvalidControlledRun("scheduled alias reviewed lineage shape is invalid")
+                staging_id = reviewed.get("staging_id")
+                if not _valid_uuid(staging_id):
+                    raise InvalidControlledRun("scheduled alias reviewed lineage identity is invalid")
+                normalized_staging_id = staging_id.lower()
+                if (
+                    normalized_staging_id in reviewed_staging_ids
+                    or normalized_staging_id not in row_ids
+                    or not _valid_sha256(reviewed.get("staging_content_sha256"))
+                ):
+                    raise InvalidControlledRun("scheduled alias reviewed lineage repeats or omits staging content")
+                normalized_reviewed = dict(reviewed, staging_id=normalized_staging_id)
+                for id_field, sha_field in (
+                    ("cleansed_id", "cleansed_content_sha256"),
+                    ("enriched_id", "enriched_content_sha256"),
+                    ("course_id", "course_content_sha256"),
+                ):
+                    row_id = reviewed.get(id_field)
+                    row_sha = reviewed.get(sha_field)
+                    if row_id is None:
+                        if row_sha is not None:
+                            raise InvalidControlledRun("scheduled alias reviewed lineage digest lacks its row ID")
+                        normalized_reviewed[id_field] = None
+                        continue
+                    if not _valid_uuid(row_id) or not _valid_sha256(row_sha):
+                        raise InvalidControlledRun("scheduled alias reviewed lineage content binding is invalid")
+                    normalized_reviewed[id_field] = row_id.lower()
+                if normalized_reviewed["enriched_id"] is not None and normalized_reviewed["cleansed_id"] is None:
+                    raise InvalidControlledRun("scheduled alias reviewed enrichment lacks its cleansing lineage")
+                course_id = normalized_reviewed["course_id"]
+                editorial_sha = reviewed.get("editorial_state_sha256")
+                if course_id is None:
+                    if editorial_sha is not None:
+                        raise InvalidControlledRun("scheduled alias editorial digest lacks its course ID")
+                else:
+                    if not _valid_sha256(editorial_sha) or course_id not in course_ids:
+                        raise InvalidControlledRun("scheduled alias reviewed editorial/course binding is invalid")
+                    if course_id in reviewed_course_ids:
+                        raise InvalidControlledRun("scheduled alias reviewed lineage repeats a course ID")
+                    reviewed_course_ids.add(course_id)
+                reviewed_staging_ids.add(normalized_staging_id)
+                normalized_reviewed_lineage.append(normalized_reviewed)
+            normalized_reviewed_lineage.sort(key=lambda item: item["staging_id"])
+            selected_review = next(
+                (row for row in normalized_reviewed_lineage if row["staging_id"] == normalized_selected),
+                None,
+            )
+            if (
+                reviewed_staging_ids != row_ids
+                or selected_review is None
+                or selected_review["cleansed_id"] is None
+                or selected_review["enriched_id"] is None
+                or selected_review["course_id"] != selected_course_id
+                or reviewed_course_ids != course_ids
+                or stable_json_sha256(normalized_reviewed_lineage) != lineage["reviewed_lineage_sha256"]
+            ):
+                raise InvalidControlledRun("scheduled alias reviewed lineage digest or selection is inconsistent")
+            lineage = dict(
+                lineage,
+                course_id=selected_course_id,
+                ignored_course_ids=sorted(normalized_ignored_courses),
+                course_inventory=normalized_course_inventory,
+                reviewed_lineage=normalized_reviewed_lineage,
+            )
+            key = (normalized_institution, url_sha256(identity_url))
+            if key in seen_keys:
+                raise InvalidControlledRun("scheduled alias decision URL is duplicated")
+            seen_ids.add(decision_id)
+            seen_keys.add(key)
+        actual_sha = sha256 or stable_json_sha256(payload)
+        if not _valid_sha256(actual_sha):
+            raise InvalidControlledRun("scheduled alias decision manifest digest is invalid")
+        return cls(payload=json.loads(json.dumps(payload)), sha256=actual_sha.lower())
+
+    def for_identity(self, institution_id: str, identity_url: str) -> dict[str, Any] | None:
+        key_institution = str(institution_id or "").lower()
+        key_url = url_sha256(_normalize_url(identity_url or "")) if identity_url else ""
+        matches = [
+            decision for decision in self.payload["decisions"]
+            if decision["institution_id"].lower() == key_institution
+            and url_sha256(decision["identity_url"]) == key_url
+        ]
+        if len(matches) > 1:
+            raise InvalidControlledRun("scheduled alias decision lookup is ambiguous")
+        return dict(matches[0]) if matches else None
+
+    @property
+    def empty(self) -> bool:
+        return not self.payload["decisions"]
+
+
 def url_sha256(url: str) -> str:
     return hashlib.sha256(_canonical_request_url(url).encode("utf-8")).hexdigest()
 
@@ -1405,8 +2485,11 @@ def validate_harvester_run_mode(
     max_urls: int | None,
     event_name: str,
     git_ref: str,
+    approved_lot_selection: str = "rotation_prefix",
 ) -> str:
     """Keep ordinary schedule cohorts distinct from the manually reviewed lot."""
+    if approved_lot_selection not in FG2_APPROVED_LOT_SELECTION_MODES:
+        raise InvalidControlledRun("approved FG2 lot selection mode is unsupported")
     if controlled and scheduled:
         raise InvalidControlledRun("harvester cannot be both controlled-first-run and scheduled")
     if controlled:
@@ -1417,6 +2500,8 @@ def validate_harvester_run_mode(
         if not all((approved_lot_manifest, approved_lot_reference, approved_lot_sha256)):
             raise InvalidControlledRun("controlled first run requires the reviewed FG2 lot binding")
         return "controlled_first_run"
+    if approved_lot_selection != "rotation_prefix":
+        raise InvalidControlledRun("reviewed-exact lot selection requires a controlled manual first run")
     if scheduled:
         if (
             max_urls != FG2_LIMITS["max_urls_per_institution"]
@@ -1433,6 +2518,7 @@ def validate_harvester_run_mode(
 
 
 APPROVED_LOT_MAX_BYTES = 40 * 1024
+FG2_APPROVED_LOT_SELECTION_MODES = frozenset({"rotation_prefix", "reviewed_exact"})
 _APPROVED_REFERENCE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$")
 _APPROVED_SNAPSHOT_KEYS = (
     "staging_rows",
@@ -1446,9 +2532,28 @@ _PAGINATION_QUERY_KEYS = frozenset({
 _TRACKING_QUERY_KEYS = frozenset({"gclid", "fbclid", "msclkid"})
 
 
+def reviewed_exact_progress_missing(cohort_manifest: Any, effective_count: int) -> bool:
+    """Require each non-empty manual reviewed_exact stage to do real work."""
+    if cohort_manifest is None or effective_count > 0:
+        return False
+    payload = getattr(cohort_manifest, "payload", {})
+    if not isinstance(payload, dict):
+        return False
+    return bool(
+        payload.get("approved_lot_selection", "rotation_prefix") == "reviewed_exact"
+        and getattr(cohort_manifest, "staging_ids", ())
+        and not payload.get("recovery_source")
+    )
+
+
 @dataclass(frozen=True)
 class FG2ApprovedLotManifest:
-    """Human-reviewed, immutable input that bounds a controlled FG2 run."""
+    """Human-reviewed, immutable course-detail scope for a controlled FG2 run.
+
+    Profile seeds remain bound in the institution fingerprint, but discovery
+    source URLs are not course candidates and therefore need not appear in the
+    detail URL scope.
+    """
 
     payload: dict[str, Any]
     sha256: str
@@ -1461,6 +2566,7 @@ class FG2ApprovedLotManifest:
         expected_sha256: str,
         expected_reference: str,
         expected_source_sha: str,
+        expected_selection_mode: str | None = None,
     ) -> "FG2ApprovedLotManifest":
         try:
             raw = Path(path).read_bytes()
@@ -1473,6 +2579,7 @@ class FG2ApprovedLotManifest:
             expected_sha256=expected_sha256,
             expected_reference=expected_reference,
             expected_source_sha=expected_source_sha,
+            expected_selection_mode=expected_selection_mode,
         )
 
     @classmethod
@@ -1484,6 +2591,7 @@ class FG2ApprovedLotManifest:
         expected_sha256: str,
         expected_reference: str,
         expected_source_sha: str,
+        expected_selection_mode: str | None = None,
     ) -> "FG2ApprovedLotManifest":
         if not isinstance(encoded, str) or not encoded or len(encoded) > 4 * APPROVED_LOT_MAX_BYTES // 3 + 8:
             raise InvalidControlledRun("approved FG2 lot payload is missing or too large")
@@ -1498,6 +2606,7 @@ class FG2ApprovedLotManifest:
             expected_sha256=expected_sha256,
             expected_reference=expected_reference,
             expected_source_sha=expected_source_sha,
+            expected_selection_mode=expected_selection_mode,
         )
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -1523,6 +2632,7 @@ class FG2ApprovedLotManifest:
         expected_sha256: str,
         expected_reference: str,
         expected_source_sha: str,
+        expected_selection_mode: str | None = None,
     ) -> "FG2ApprovedLotManifest":
         digest = hashlib.sha256(raw).hexdigest()
         if len(raw) > APPROVED_LOT_MAX_BYTES:
@@ -1533,6 +2643,7 @@ class FG2ApprovedLotManifest:
             payload,
             expected_reference=expected_reference,
             expected_source_sha=expected_source_sha,
+            expected_selection_mode=expected_selection_mode,
         )
         return cls(validated, digest)
 
@@ -1543,6 +2654,7 @@ class FG2ApprovedLotManifest:
         *,
         expected_reference: str,
         expected_source_sha: str,
+        expected_selection_mode: str | None = None,
     ) -> dict[str, Any]:
         if not isinstance(payload, dict) or payload.get("schema_version") != 1:
             raise InvalidControlledRun("unsupported approved FG2 lot schema")
@@ -1562,6 +2674,12 @@ class FG2ApprovedLotManifest:
             raise InvalidControlledRun("approved FG2 lot source SHA mismatch")
         if payload.get("limits") != FG2_LIMITS:
             raise InvalidControlledRun("approved FG2 lot limits differ from the reviewed candidate")
+        selection_mode = payload.get("selection_mode", "rotation_prefix")
+        if selection_mode not in FG2_APPROVED_LOT_SELECTION_MODES:
+            raise InvalidControlledRun("approved FG2 lot selection mode is unsupported")
+        if expected_selection_mode is not None and selection_mode != expected_selection_mode:
+            raise InvalidControlledRun("approved FG2 lot selection mode does not match the dispatch")
+        payload["selection_mode"] = selection_mode
 
         institutions = payload.get("institutions")
         if not isinstance(institutions, list) or not 1 <= len(institutions) <= 10:
@@ -1684,6 +2802,16 @@ class FG2ApprovedLotManifest:
                         raise InvalidControlledRun("approved FG2 lot course state is invalid")
                     if table_key == "course_rows" and row["last_404_at"] is not None and not isinstance(row["last_404_at"], str):
                         raise InvalidControlledRun("approved FG2 lot course 404 state is invalid")
+                    if table_key == "staging_rows":
+                        for identity_field in ("effective_url", "canonical_url"):
+                            if identity_field not in row or row[identity_field] is None:
+                                continue
+                            identity_url = row[identity_field]
+                            if not isinstance(identity_url, str) or len(identity_url) > 2048:
+                                raise InvalidControlledRun(
+                                    "approved FG2 lot staging URL identity is malformed"
+                                )
+                            validate_public_url_shape(identity_url)
                     if table_key == "staging_rows" and row["content_hash"] is not None and not _valid_sha256(row["content_hash"]):
                         raise InvalidControlledRun("approved FG2 lot staging hash is invalid")
                     if table_key == "staging_rows" and isinstance(row["content_hash"], str):
@@ -1725,20 +2853,20 @@ class FG2ApprovedLotManifest:
             if url_counts[institution_id.lower()] > FG2_LIMITS["max_urls_per_institution"]:
                 raise InvalidControlledRun("approved FG2 lot exceeds the institution URL limit")
 
-        scope_by_institution: dict[str, set[str]] = {}
-        for item in scope:
-            scope_by_institution.setdefault(item["institution_id"], set()).add(item["url"])
-        for item in institutions:
-            institution_id = item["institution_id"].lower()
-            if not {
-                _approved_scope_url(seed) for seed in item["seed_urls"]
-            }.issubset(scope_by_institution.get(institution_id, set())):
-                raise InvalidControlledRun("approved FG2 lot omits a configured seed URL")
+        if set(url_counts) != set(institution_ids):
+            raise InvalidControlledRun(
+                "approved FG2 lot must include at least one URL for every institution"
+            )
+
         return payload
 
     @property
     def reference(self) -> str:
         return self.payload["reference"]
+
+    @property
+    def selection_mode(self) -> str:
+        return self.payload.get("selection_mode", "rotation_prefix")
 
     @property
     def institution_ids(self) -> tuple[str, ...]:
@@ -2142,6 +3270,7 @@ def verify_approved_lot_scope(
     for item in scope_rows:
         urls_by_institution.setdefault(item["institution_id"].lower(), []).append(item["url"])
     course_scope_by_identity: dict[str, str] = {}
+    scope_item_by_url = {item["url"]: item for item in scope_rows}
     for item in scope_rows:
         identity = course_identity_url(item["url"])
         if identity in course_scope_by_identity:
@@ -2164,8 +3293,8 @@ def verify_approved_lot_scope(
             for row in item["snapshot"]["cleansed_rows"]
         ]
         max_rows_per_url_query = len(institution_scope_rows)
-        staging_columns = "id,institution_id,url,status,content_hash"
-        cleansed_columns = "id,staging_id,institution_id,url,status"
+        staging_columns = "id,institution_id,url,status,content_hash,effective_url,canonical_url"
+        cleansed_columns = "id,staging_id,institution_id,url,status,modality"
         enriched_columns = "id,cleansed_id,institution_id,url,status"
         staging_url_filters = _bounded_url_alias_filters(
             urls,
@@ -2203,7 +3332,7 @@ def verify_approved_lot_scope(
             queries.append((
                 "cleansed_programs",
                 "cleansed_rows",
-                "id,staging_id,institution_id,url,status",
+                "id,staging_id,institution_id,url,status,modality",
                 True,
                 uuid_in_filter("staging_id", staging_ids),
                 len(staging_ids),
@@ -2301,6 +3430,23 @@ def verify_approved_lot_scope(
                 "cleansed_rows": ("id", "staging_id", "institution_id", "url", "status"),
                 "enriched_rows": ("id", "cleansed_id", "institution_id", "url", "status"),
             }[key]
+            if key == "staging_rows":
+                expected_rows = scope_item_by_url[scope_url]["snapshot"]["staging_rows"]
+                expected_by_id = {
+                    str(row.get("id", "")).lower(): row for row in expected_rows
+                }
+                expected_staging = expected_by_id.get(str(record.get("id", "")).lower(), {})
+                fields = (*fields, *(
+                    identity_field
+                    for identity_field in ("effective_url", "canonical_url")
+                    if identity_field in expected_staging
+                ))
+            if (
+                key == "cleansed_rows"
+                and len(scope_item_by_url[scope_url]["snapshot"]["cleansed_rows"]) == 1
+                and "modality" in scope_item_by_url[scope_url]["snapshot"]["cleansed_rows"][0]
+            ):
+                fields = (*fields, "modality")
             projected = {field: record.get(field) for field in fields}
             for field in ("id", "institution_id", "staging_id", "cleansed_id"):
                 if field in projected and isinstance(projected[field], str):
@@ -2350,6 +3496,7 @@ def validate_controlled_profile(
     now: datetime | None = None,
     selected_seed_urls: list[str] | tuple[str, ...] | None = None,
     scheduled_cohort: bool = False,
+    scheduled_alias_decisions_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Validate gates and configured seeds without making a network request.
 
@@ -2360,6 +3507,10 @@ def validate_controlled_profile(
     """
     if not isinstance(institution, Mapping) or not isinstance(profile, Mapping):
         raise InvalidControlledRun("institution/profile preflight payload is malformed")
+    if scheduled_alias_decisions_sha256 is not None and (
+        not scheduled_cohort or not _valid_sha256(scheduled_alias_decisions_sha256)
+    ):
+        raise InvalidControlledRun("scheduled alias decision binding is invalid")
     if profile.get("profile_status", "active") != "active":
         raise InvalidControlledRun("institution profile is pending review")
     if not _valid_uuid(institution.get("id")):
@@ -2380,9 +3531,11 @@ def validate_controlled_profile(
     # This preflight admits discovery and ETL only. The workflow's writer gate
     # authorizes production writes, while production_enabled controls whether a
     # synced course can become active/publicly eligible.
+    validate_fg2_profile_runtime_contract(normalized_profile)
     for gate in ("discovery_enabled", "pipeline_enabled"):
-        if profile.get(gate) is not True:
+        if not profile_gate_enabled(profile, gate):
             raise InvalidControlledRun(f"institution {gate} is not enabled")
+    course_limit = effective_profile_course_limit(normalized_profile)
 
     effective_profile = dict(normalized_profile)
     circuit_expired = False
@@ -2485,7 +3638,16 @@ def validate_controlled_profile(
                 role=_profile_seed_role(str(mode), seed),
             ) is None
         ]
-        selected_seeds = eligible_seeds[: FG2_LIMITS["max_urls_per_institution"]]
+        selected_seeds = []
+        selected_course_count = 0
+        for seed in eligible_seeds:
+            if len(selected_seeds) >= FG2_LIMITS["max_urls_per_institution"]:
+                break
+            if profile_seed_role(str(mode), seed) == "course_detail":
+                if selected_course_count >= course_limit:
+                    continue
+                selected_course_count += 1
+            selected_seeds.append(seed)
         if not selected_seeds and mode == "sitemap_bfs" and any(
             urlsplit(seed).path.lower().endswith(".xml.gz") for seed in normalized_seeds
         ):
@@ -2535,6 +3697,11 @@ def validate_controlled_profile(
         selected_seeds = [seed for seed in normalized_seeds if seed in requested_seen]
         if selected_seeds != requested_seeds:
             raise InvalidControlledRun("approved seed selection order differs from the configured profile")
+        if sum(
+            profile_seed_role(str(mode), seed) == "course_detail"
+            for seed in selected_seeds
+        ) > course_limit:
+            raise InvalidControlledRun("approved seed selection exceeds profile max_courses_per_run")
     if not selected_seeds:
         raise InvalidControlledRun("source has no runtime-eligible seed URLs")
 
@@ -2582,10 +3749,18 @@ def validate_controlled_profile(
     ):
         raise InvalidControlledRun("compressed sitemap seeds are unsupported in controlled runs")
 
+    profile_sha256 = (
+        stable_json_sha256(normalized_profile)
+        if scheduled_alias_decisions_sha256 is None
+        else stable_json_sha256({
+            "profile": normalized_profile,
+            "scheduled_alias_decisions_sha256": scheduled_alias_decisions_sha256.lower(),
+        })
+    )
     return {
         "effective_profile": effective_profile,
         "seed_urls": selected_seeds,
-        "profile_sha256": stable_json_sha256(normalized_profile),
+        "profile_sha256": profile_sha256,
         "seed_sha256": stable_json_sha256(selected_seeds),
         "source_urls": controlled_source_urls,
         "circuit_expired": circuit_expired,
@@ -2601,6 +3776,9 @@ def initialize_manifest(
     institutions: list[dict[str, Any]],
     approved_lot_reference: str | None = None,
     approved_lot_sha256: str | None = None,
+    approved_lot_selection: str = "rotation_prefix",
+    scheduled_alias_decisions_sha256: str | None = None,
+    recovery_source: dict[str, Any] | None = None,
 ) -> str:
     payload = {
         "schema_version": 1,
@@ -2612,11 +3790,314 @@ def initialize_manifest(
         "origin_state": {},
         "approved_lot_reference": approved_lot_reference,
         "approved_lot_sha256": approved_lot_sha256,
+        "approved_lot_selection": approved_lot_selection,
         "entries": [],
         "discovery_rows": [],
         "blocked_staging_rows": [],
+        "resolved_staging_aliases": [],
     }
+    if scheduled_alias_decisions_sha256 is not None:
+        if not _valid_sha256(scheduled_alias_decisions_sha256):
+            raise InvalidControlledRun("scheduled alias decision manifest digest is invalid")
+        payload["scheduled_alias_decisions_sha256"] = scheduled_alias_decisions_sha256.lower()
+    if recovery_source is not None:
+        payload["recovery_source"] = recovery_source
     FG2CohortManifest.from_payload(payload, allow_empty=True)
+    write_manifest_atomic(path, payload)
+    return manifest_file_sha256(path)
+
+
+# StudIAMatch-Docs: .context/componentes/pipeline.md#recuperacion-fg2-acotada-enrichment-y-sync-2026-11-24
+# StudIAMatch-Docs: .context/componentes/pipeline.md#recuperacion-fg2-acotada-enrichment-y-sync-2026-11-24
+def build_post272_enrichment_recovery_manifest(
+    path: str | Path,
+    *,
+    source_manifest_path: str | Path,
+    approved_lot: FG2ApprovedLotManifest,
+    run_id: str,
+    run_attempt: int,
+    source_sha: str,
+    profile_sha256: str,
+    seed_sha256: str,
+) -> str:
+    """Build a new-run enrichment-only manifest from the immutable #272 artifact.
+
+    Database/profile revalidation is performed by the caller immediately
+    before this pure binding step. No source HTTP or state transition occurs.
+    """
+    source_contract = FG2_POST272_RECOVERY_SOURCE
+    source_manifest = FG2CohortManifest.load(
+        source_manifest_path,
+        expected_sha256=source_contract["manifest_sha256"],
+        expected_run_id=source_contract["run_id"],
+        expected_run_attempt=source_contract["run_attempt"],
+        expected_source_sha=source_contract["source_sha"],
+        expected_approved_lot_reference=source_contract["approved_lot_reference"],
+        expected_approved_lot_sha256=source_contract["approved_lot_sha256"],
+    )
+    if (
+        source_manifest.payload.get("run_id") != source_contract["run_id"]
+        or source_manifest.payload.get("run_attempt") != source_contract["run_attempt"]
+        or source_manifest.payload.get("source_sha") != source_contract["source_sha"]
+        or source_manifest.payload.get("approved_lot_reference") != source_contract["approved_lot_reference"]
+        or source_manifest.payload.get("approved_lot_sha256") != source_contract["approved_lot_sha256"]
+    ):
+        raise InvalidControlledRun("historical recovery run binding mismatch")
+    if (
+        source_manifest.payload.get("run_id") == str(run_id)
+        or source_sha == source_contract["source_sha"]
+        or not _SOURCE_SHA.fullmatch(source_sha)
+        or not _valid_sha256(profile_sha256)
+        or not _valid_sha256(seed_sha256)
+    ):
+        raise InvalidControlledRun("new recovery run identity or profile binding is invalid")
+    FG2CohortManifest.from_payload(
+        source_manifest.payload,
+        expected_run_id=source_contract["run_id"],
+        expected_run_attempt=source_contract["run_attempt"],
+        expected_source_sha=source_contract["source_sha"],
+        expected_approved_lot_reference=source_contract["approved_lot_reference"],
+        expected_approved_lot_sha256=source_contract["approved_lot_sha256"],
+    )
+    source_institutions = source_manifest.payload.get("institutions")
+    if (
+        len(source_manifest.payload["entries"]) != 6
+        or len(source_manifest.payload["discovery_rows"]) != 8
+        or source_manifest.institution_ids != (FG2_POST272_RECOVERY_INSTITUTION_ID,)
+        or not isinstance(source_institutions, list)
+        or len(source_institutions) != 1
+    ):
+        raise InvalidControlledRun("historical recovery artifact has an unexpected cohort shape")
+    source_institution = source_institutions[0]
+    source_summary = {
+        "result": source_institution.get("result"),
+        "http_requests": source_institution.get("http_requests"),
+        "unique_urls": source_institution.get("unique_urls"),
+        "entry_count": len(source_manifest.payload["entries"]),
+        "discovery_row_count": len(source_manifest.payload["discovery_rows"]),
+    }
+    if (
+        source_summary != FG2_POST272_RECOVERY_SOURCE_SUMMARY
+        or any(
+            isinstance(source_institution.get(field), bool)
+            or not isinstance(source_institution.get(field), int)
+            for field in ("http_requests", "unique_urls")
+        )
+    ):
+        raise InvalidControlledRun("historical recovery source summary differs from the pinned deferred result")
+
+    source_entries: dict[str, dict[str, Any]] = {}
+    for entry in source_manifest.payload["entries"]:
+        course_id = str(entry.get("course_id", "")).lower()
+        staging_id = str(entry.get("staging_id", "")).lower()
+        expected_staging = FG2_POST272_RECOVERY_COURSE_STAGING_IDS.get(course_id)
+        if (
+            course_id in source_entries
+            or expected_staging is None
+            or staging_id != expected_staging
+            or str(entry.get("institution_id", "")).lower() != FG2_POST272_RECOVERY_INSTITUTION_ID
+            or entry.get("kind") != "refresh_existing"
+            or not _valid_sha256(entry.get("url_sha256"))
+            or not _valid_sha256(entry.get("content_sha256"))
+            or not _valid_sha256(entry.get("cleansed_url_sha256"))
+        ):
+            raise InvalidControlledRun("historical recovery entry identity or digest is invalid")
+        source_entries[course_id] = entry
+    if set(source_entries) != set(FG2_POST272_RECOVERY_COURSE_STAGING_IDS):
+        raise InvalidControlledRun("historical recovery artifact entry set changed")
+
+    source_discoveries: dict[str, dict[str, Any]] = {}
+    for row in source_manifest.payload["discovery_rows"]:
+        staging_id = str(row.get("staging_id", "")).lower()
+        if (
+            staging_id in source_discoveries
+            or not _valid_uuid(staging_id)
+            or str(row.get("institution_id", "")).lower() != FG2_POST272_RECOVERY_INSTITUTION_ID
+            or not _valid_uuid(row.get("course_id"))
+            or not _valid_sha256(row.get("url_sha256"))
+            or not _valid_sha256(row.get("content_sha256"))
+            or row.get("initial_status") != "processed"
+            or row.get("kind") != "refresh_existing"
+        ):
+            raise InvalidControlledRun("historical recovery discovery provenance is invalid")
+        source_discoveries[staging_id] = row
+    if len(source_discoveries) != 8:
+        raise InvalidControlledRun("historical recovery discovery identities are duplicated")
+
+    # `_record_discovery_row` captures the pre-harvest content baseline for a
+    # refresh. `append_manifest_entry` records the processed raw-row hash and
+    # the URL hashes of its stored raw row and downstream cleansed identity.
+    # The old discovery hash must differ from the entry content hash to prove
+    # that the source run refreshed this row. A cleanse content digest is not
+    # part of this manifest contract; the cleanse is bound by row ID, parent,
+    # status, and URL identity.
+    for course_id, entry in source_entries.items():
+        staging_id = str(entry["staging_id"]).lower()
+        discovery = source_discoveries.get(staging_id)
+        if (
+            discovery is None
+            or str(discovery.get("course_id", "")).lower() != course_id
+            or discovery.get("content_sha256") == entry.get("content_sha256")
+        ):
+            raise InvalidControlledRun("historical recovery entry lacks changed per-row harvest evidence")
+
+    approved_institutions = approved_lot.institution_ids
+    if approved_institutions != (FG2_POST272_RECOVERY_INSTITUTION_ID,):
+        raise InvalidControlledRun("recovery approved-lot institution drifted")
+    lot_institution = approved_lot.institution(FG2_POST272_RECOVERY_INSTITUTION_ID)
+    if (
+        lot_institution["profile_sha256"] != profile_sha256
+        or lot_institution["seed_sha256"] != seed_sha256
+    ):
+        raise InvalidControlledRun("recovery profile or seed digest drifted")
+    scopes = approved_lot.scope_for_institution(FG2_POST272_RECOVERY_INSTITUTION_ID)
+    expected_courses = set(FG2_POST272_RECOVERY_COURSE_STAGING_IDS) - {
+        FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID
+    }
+    scope_course_ids = {
+        str(item["snapshot"]["course_rows"][0]["id"]).lower()
+        for item in scopes
+        if isinstance(item.get("snapshot"), dict)
+        and isinstance(item["snapshot"].get("course_rows"), list)
+        and len(item["snapshot"]["course_rows"]) == 1
+    }
+    if scope_course_ids != expected_courses or len(scopes) != 5:
+        raise InvalidControlledRun("recovery scope must contain exactly the five reviewed identities")
+
+    entries_by_course: dict[
+        str, tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]
+    ] = {}
+    row_evidence: list[dict[str, Any]] = []
+    for item in scopes:
+        snapshot = item["snapshot"]
+        course_rows = snapshot["course_rows"]
+        staging_rows = snapshot["staging_rows"]
+        cleansed_rows = snapshot["cleansed_rows"]
+        enriched_rows = snapshot["enriched_rows"]
+        course_id = course_rows[0]["id"] if len(course_rows) == 1 else ""
+        old_entry = source_entries.get(course_id)
+        old_discovery = source_discoveries.get(str(old_entry["staging_id"]).lower()) if old_entry else None
+        if old_entry is None or course_id == FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID:
+            raise InvalidControlledRun("recovery lot contains an unapproved or ambiguous course identity")
+        if (
+            len(staging_rows) != 1
+            or len(cleansed_rows) != 1
+            or len(enriched_rows) != 1
+            or str(staging_rows[0]["id"]).lower() != FG2_POST272_RECOVERY_COURSE_STAGING_IDS[course_id]
+            or str(staging_rows[0]["id"]).lower() != str(old_entry["staging_id"]).lower()
+            or str(staging_rows[0]["institution_id"]).lower() != FG2_POST272_RECOVERY_INSTITUTION_ID
+            or staging_rows[0]["status"] != "processed"
+            or not _valid_sha256(staging_rows[0].get("content_hash"))
+            or staging_rows[0]["content_hash"] != old_entry["content_sha256"]
+            or old_discovery is None
+            or url_sha256(item["url"]) != old_discovery["url_sha256"]
+            or url_sha256(staging_rows[0]["url"]) != old_entry["url_sha256"]
+            or course_identity_url(item["url"]) != course_identity_url(course_rows[0]["url"])
+            or course_identity_url(item["url"]) != course_identity_url(staging_rows[0]["url"])
+            or str(cleansed_rows[0]["institution_id"]).lower() != FG2_POST272_RECOVERY_INSTITUTION_ID
+            or cleansed_rows[0]["status"] != "pending"
+            or str(cleansed_rows[0]["staging_id"]).lower() != str(staging_rows[0]["id"]).lower()
+            or str(cleansed_rows[0]["id"]).lower() != str(enriched_rows[0]["cleansed_id"]).lower()
+            or str(enriched_rows[0]["institution_id"]).lower() != FG2_POST272_RECOVERY_INSTITUTION_ID
+            or enriched_rows[0]["status"] not in {"pending", "synced"}
+            or course_identity_url(item["url"]) != course_identity_url(cleansed_rows[0]["url"])
+            or course_identity_url(item["url"]) != course_identity_url(enriched_rows[0]["url"])
+            or url_sha256(cleansed_rows[0]["url"]) != old_entry["cleansed_url_sha256"]
+            or item["kind"] != "refresh_existing"
+        ):
+            raise InvalidControlledRun("recovery downstream identity, hash, or status drifted")
+        entries_by_course[course_id] = (item, old_entry, old_discovery, cleansed_rows[0])
+        cleaned_modality_snapshot = None
+        raw_snapshot_modality = cleansed_rows[0].get("modality")
+        if _normalize_course_modality(raw_snapshot_modality) is not None:
+            cleaned_modality_snapshot = {
+                "version": 1,
+                "authorization_basis": "approved_lot_exact_digest",
+                "approved_lot_reference": approved_lot.reference,
+                "approved_lot_sha256": approved_lot.sha256,
+                "course_id": str(course_id).lower(),
+                "staging_id": str(staging_rows[0]["id"]).lower(),
+                "cleansed_id": str(cleansed_rows[0]["id"]).lower(),
+                "institution_id": str(cleansed_rows[0]["institution_id"]).lower(),
+                "cleansed_url_sha256": url_sha256(cleansed_rows[0]["url"]),
+                "value": raw_snapshot_modality,
+                "value_sha256": _course_modality_sha256(raw_snapshot_modality),
+            }
+        row_evidence.append({
+            "course_id": course_id,
+            "staging_id": str(staging_rows[0]["id"]).lower(),
+            "source_discovery_url_sha256": old_discovery["url_sha256"],
+            "source_entry_url_sha256": old_entry["url_sha256"],
+            "source_discovery_content_sha256": old_discovery["content_sha256"],
+            "source_discovery_initial_status": old_discovery["initial_status"],
+            "source_discovery_kind": old_discovery["kind"],
+            "source_entry_content_sha256": old_entry["content_sha256"],
+            "current_content_sha256": staging_rows[0]["content_hash"],
+            "staging_status": staging_rows[0]["status"],
+            "cleansed_id": str(cleansed_rows[0]["id"]).lower(),
+            "cleansed_url_sha256": old_entry["cleansed_url_sha256"],
+            "cleansed_modality_sha256": _course_modality_sha256(cleansed_rows[0].get("modality")),
+            "cleansed_modality_snapshot": cleaned_modality_snapshot,
+            "cleansing_status": cleansed_rows[0]["status"],
+        })
+
+    excluded_source = source_entries[FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID]
+    recovery_source = {
+        **source_contract,
+        "mode": "enrichment_sync_only",
+        "source_summary": source_summary,
+        "row_evidence": row_evidence,
+        "excluded_courses": [{
+            "course_id": FG2_POST272_RECOVERY_EXCLUDED_COURSE_ID,
+            "staging_id": str(excluded_source["staging_id"]).lower(),
+            "reason": "outside_approved_recovery_scope",
+        }],
+    }
+    institution_binding = {
+        "institution_id": FG2_POST272_RECOVERY_INSTITUTION_ID,
+        "profile_sha256": profile_sha256,
+        "seed_sha256": seed_sha256,
+        "http_requests": 0,
+        "unique_urls": 0,
+        "result": "resumed",
+    }
+    payload = {
+        "schema_version": 1,
+        "run_id": str(run_id),
+        "run_attempt": int(run_attempt),
+        "source_sha": source_sha.lower(),
+        "limits": dict(FG2_LIMITS),
+        "institutions": [institution_binding],
+        "origin_state": {},
+        "approved_lot_reference": approved_lot.reference,
+        "approved_lot_sha256": approved_lot.sha256,
+        "entries": [],
+        "discovery_rows": [],
+        "blocked_staging_rows": [],
+        "recovery_source": recovery_source,
+    }
+    for item in scopes:
+        course_id = item["snapshot"]["course_rows"][0]["id"]
+        _, old_entry, _old_discovery, _clean_row = entries_by_course[course_id]
+        raw_row = item["snapshot"]["staging_rows"][0]
+        clean_row = item["snapshot"]["cleansed_rows"][0]
+        payload["entries"].append({
+            "institution_id": FG2_POST272_RECOVERY_INSTITUTION_ID,
+            "staging_id": raw_row["id"],
+            "course_id": course_id,
+            "url_sha256": old_entry["url_sha256"],
+            "cleansed_url_sha256": url_sha256(clean_row["url"]),
+            "content_sha256": raw_row["content_hash"],
+            "kind": "refresh_existing",
+        })
+    FG2CohortManifest.from_payload(
+        payload,
+        expected_run_id=run_id,
+        expected_run_attempt=run_attempt,
+        expected_source_sha=source_sha,
+        expected_approved_lot_reference=approved_lot.reference,
+        expected_approved_lot_sha256=approved_lot.sha256,
+    )
     write_manifest_atomic(path, payload)
     return manifest_file_sha256(path)
 
@@ -2669,6 +4150,51 @@ def append_manifest_blocker(path: str | Path, blocker: dict[str, Any]) -> str:
     return manifest_file_sha256(target)
 
 
+def append_manifest_alias_resolution(path: str | Path, resolution: dict[str, Any]) -> str:
+    """Record a read-only, lineage-proven choice among same-owner URL aliases."""
+    target = Path(path)
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InvalidControlledRun("cannot read controlled cohort manifest") from exc
+    resolutions = payload.setdefault("resolved_staging_aliases", [])
+    if not isinstance(resolutions, list):
+        raise InvalidControlledRun("invalid resolved staging-alias list")
+    existing = next(
+        (
+            item for item in resolutions
+            if isinstance(item, dict)
+            and item.get("institution_id") == resolution.get("institution_id")
+            and item.get("url_sha256") == resolution.get("url_sha256")
+        ),
+        None,
+    )
+    if existing is not None:
+        if existing != resolution:
+            raise InvalidControlledRun("resolved staging-alias evidence changed after it was frozen")
+        return manifest_file_sha256(target)
+    resolutions.append(resolution)
+    FG2CohortManifest.from_payload(payload, allow_empty=True)
+    write_manifest_atomic(target, payload)
+    return manifest_file_sha256(target)
+
+
+def append_manifest_redirect_coverage(path: str | Path, coverage: dict[str, Any]) -> str:
+    """Bind a preserved source identity to an actually checked canonical course."""
+    target = Path(path)
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    records = payload.setdefault("redirect_course_coverage", [])
+    prior = next((x for x in records if x.get("source_staging_id") == coverage["source_staging_id"]), None)
+    if prior is not None:
+        if prior != coverage:
+            raise InvalidControlledRun("redirect course coverage drifted")
+        return manifest_file_sha256(target)
+    records.append(coverage)
+    FG2CohortManifest.from_payload(payload, allow_empty=True)
+    write_manifest_atomic(target, payload)
+    return manifest_file_sha256(target)
+
+
 def update_manifest_institution(
     path: str | Path,
     *,
@@ -2676,7 +4202,48 @@ def update_manifest_institution(
     http_requests: int,
     unique_urls: int,
     result: str,
+    result_reason: str | None = None,
+    stop_phase: str | None = None,
+    reason_code: str | None = None,
 ) -> str:
+    if (stop_phase is None) != (reason_code is None):
+        raise InvalidControlledRun("controlled stop diagnostic requires both phase and reason code")
+    allowed_result_reasons = {
+        "successful_fetch_no_new_course_rows",
+        "protected_staging_rows_only",
+        "identity_conflicts_without_actionable_rows",
+        "protected_or_ambiguous_rows_skipped",
+        "successful_refresh_content_unchanged",
+        "no_successful_discovery_evidence",
+    }
+    if result_reason is not None and result_reason not in allowed_result_reasons:
+        raise InvalidControlledRun("invalid institution result reason")
+    if result in {"complete", "no_op"} and (
+        isinstance(http_requests, bool)
+        or not isinstance(http_requests, int)
+        or http_requests < 1
+        or isinstance(unique_urls, bool)
+        or not isinstance(unique_urls, int)
+        or unique_urls < 1
+    ):
+        raise InvalidControlledRun(
+            "successful source outcome requires HTTP and URL progress"
+        )
+    if result == "no_op" and (
+        result_reason not in {
+            "successful_fetch_no_new_course_rows",
+            "successful_refresh_content_unchanged",
+        }
+    ):
+        raise InvalidControlledRun("NOOP must include a justified successful-fetch reason")
+    if stop_phase is not None and (
+        not isinstance(stop_phase, str)
+        or stop_phase not in FG2_STOP_PHASES
+        or not isinstance(reason_code, str)
+        or reason_code not in FG2_STOP_REASON_CODES
+        or result not in {"blocked", "deferred"}
+    ):
+        raise InvalidControlledRun("invalid controlled stop diagnostic")
     target = Path(path)
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
@@ -2693,6 +4260,14 @@ def update_manifest_institution(
         "unique_urls": int(unique_urls),
         "result": result,
     })
+    if result_reason is None:
+        matches[0].pop("result_reason", None)
+    else:
+        matches[0]["result_reason"] = result_reason
+    if stop_phase is not None:
+        matches[0]["stop"] = {"phase": stop_phase, "reason_code": reason_code}
+    else:
+        matches[0].pop("stop", None)
     FG2CohortManifest.from_payload(payload, allow_empty=True)
     write_manifest_atomic(target, payload)
     return manifest_file_sha256(target)

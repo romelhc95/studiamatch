@@ -41,7 +41,7 @@ Docker local prepara los runtimes de Python/Node y fixtures de prueba. GitHub Ac
 
 Fuente: `.github/workflows/fg1_inventory.yml`. Declara `schedule` mensual (`0 0 1 * *`) y `workflow_dispatch`. El job de control invoca `.github/scripts/production_control_preflight.sh FG1`; el job de inventario instala `requirements-fg1.txt`, vuelve a exigir el preflight con `--enforce` y ejecuta `scripts/core/discovery_institutions.py`. El productor/consumidor de datos se describe en [Pipeline](pipeline.md#gates-y-perfiles); el workflow no es un runner local de la documentación.
 
-Las pruebas `tests/test_fase09_10_pre_main_controls.py` y `tests/test_fase10_main_boundary.py` leen el YAML para verificar límites pre-main y configuración de los workflows FG1/FG2/FG3. `tests/test_supabase_credentials_contract.py` inventaría la identidad `supabase-ci` asociada al workflow. La existencia de esos casos no atribuye un resultado de ejecución actual ni prueba que el schedule esté activo.
+Las pruebas `tests/test_fase09_10_pre_main_controls.py` y `tests/test_fase10_main_boundary.py` leen el YAML para verificar límites pre-main y configuración de los workflows FG1/FG2/FG3. `tests/test_supabase_credentials_contract.py` inventaría la identidad `supabase-ci` asociada al workflow. El candidato local FG1 del 2026-12-02 no altera ese YAML: conserva el guard main, controles, Environment, concurrencia, reviewers y cron mensual `0 0 1 * *` UTC; el ensayo Docker solo ejecuta la orden Python contra un PostgREST/PG17 aislado. Esa ejecución no prueba estado remoto ni que el schedule esté activo.
 
 ### workflow-fg3-integrity
 
@@ -54,6 +54,27 @@ Los consumidores de prueba son `tests/test_fase09_10_pre_main_controls.py`, `tes
 Fuente: `.github/workflows/production_pipeline.yml`. Declara ventana diaria (`0 5 * * *`) y `workflow_dispatch`. Encadena preflight de control, harvesting mediante `scripts/core/master_orchestrator.py`, `cleansing_worker.py`, `enrichment_worker.py`, `sync_vector_worker.py` y una auditoría final. Los jobs Python instalan `requirements-pipeline.txt` con `--require-hashes`; cada estación vuelve a pasar su gate con `--enforce`. Los límites de estados, tablas y requeue están en [Pipeline](pipeline.md) y [Datos/Pipeline](datos_pipeline.md).
 
 `tests/test_fase09_10_pre_main_controls.py`, `tests/test_fase10_main_boundary.py` y `tests/test_supabase_credentials_contract.py` leen estos pasos para validar controles, ramas y origen de credenciales. La secuencia local no demuestra schedule activo, secrets provisionados, datos procesados o que una estación haya terminado correctamente en un run remoto.
+
+La recuperación puntual agrega `resume_enrichment_from_272` solo al
+`workflow_dispatch`, default `false`; no se activa en `schedule`. Exige `main`,
+rechaza combinarse con `bounded_first_run`, vuelve a validar pausa/automation y
+conserva la revisión del Environment `Production` en cada job escritor. El
+primer job consulta metadatos de #272 y descarga el artefacto fijado por run e
+ID; comprueba tanto el digest del artefacto como el del manifiesto interno.
+Después emite un manifiesto nuevo ligado al run actual. En esta ruta la
+estación de harvest solo valida y prepara esa identidad, Cleansing queda
+omitida y se ejecutan los entrypoints existentes de Enrichment, Sync y CA1 en
+sus jobs separados; cada runner revalida el digest del manifiesto. No se copia
+la identidad de run anterior ni se hace scraping para reponer filas.
+
+No hay cambio de schema ni instalación DDL en este delta. La ejecución
+productiva requiere un lote y snapshots nuevos, aprobación JIT del dispatch,
+proveedores y efectos, además de la pausa temporal y sus gates humanos; el JIT
+de #272 no es reutilizable. El E2E de Docker/PostgreSQL 17/PostgREST solo
+verifica código y RPC con fixtures sintéticos y red interna sin egress. No
+demuestra integración en GitHub, acceso/billing de providers, permisos de Pro,
+Admin visual ni estado de un Environment. La recuperación mantiene a los
+writers pausados hasta una decisión operativa explícita.
 
 #### Onboarding y ensayo completo — candidato local 2026-11-20
 
@@ -125,6 +146,28 @@ Compatibilidad: con la opción ausente o `false`, se conserva el flujo existente
 Rollback: revertir el delta por el flujo protegido; no se ha desplegado ni
 activado esta opción. La fase `contract` se mantiene pendiente hasta acreditar
 resultados funcionales y las ventanas de observación del plan.
+
+### workflow-fg2-fill-only-recovery
+
+Fuente: `.github/workflows/fg2-fill-only-recovery.yml`. Este workflow nuevo
+declara solo `workflow_dispatch`; no agrega un cron ni se importa desde
+`production_pipeline.yml`. `report` ejecuta el planner exacto de WP-REM-03 y el
+preflight read-only de manifest. `apply` está separado en el Environment
+`Production`, vuelve a cotejar SHA, manifest, autorización de DML, backup
+declarado y controles, y pasa solo IDs exactos al executor. `verify` es read-only
+y se ejecuta con writers pausados. El grupo de concurrencia coincide con
+FG2 ordinario y no cancela el run vigente. El YAML no se ha ejecutado en GitHub;
+la presencia de un Environment o sus reviewers no se infiere desde el source.
+
+La pausa y `AUTOMATION_ENABLED=false` son controles que debe revalidar el
+operador; el workflow no los cambia. `Apply` requiere autorización humana y un
+backup/PITR vigente comprobado justo antes, además de la revisión de Production.
+El verificador restaura/espera writers cerrados; no activa el scheduler ni
+programa una corrida natural. El [paquete local del 2026-11-29](../operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md)
+contiene un manifest exact-ID de modalidad construido desde lecturas Pro, un
+registro DML `PENDING_HUMAN_APPROVAL`, su clasificación exacta y un lote
+ordinario UTEC separado. No se ejecutó ningún writer/provider y el lote
+ordinario exige refrescar sus snapshots si cambia `main`.
 
 ### workflow-opencode
 

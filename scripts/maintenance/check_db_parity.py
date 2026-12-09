@@ -19,6 +19,7 @@ import re
 import sys
 from typing import Any
 from urllib.parse import urlparse
+from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
@@ -31,11 +32,17 @@ from shared.supabase_credentials import (
     require_distinct_environments,
 )
 from maintenance.pro_h3_migration_manifest import (
+    FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME,
+    FG2_FILL_ONLY_RECOVERY_MIGRATIONS,
+    FG2_MODALITY_PROVENANCE_MANIFEST_NAME,
+    FG2_MODALITY_PROVENANCE_MIGRATIONS,
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME,
     FG2_PROFILE_ONBOARDING_MIGRATIONS,
     H3_PRO_MANIFEST_NAME,
     H3_PRO_MIGRATIONS,
+    H2_EXPAND_MIGRATIONS,
     validate_h2_cohort_inputs,
+    validate_h2_verification_result,
 )
 
 
@@ -72,13 +79,7 @@ REQUIRED_MIGRATIONS = {
 
 H2_MANIFEST_MIGRATIONS = {
     "f10-8-atomic-cleansing-provenance": set(),
-    "h2-expand-compat": {
-        "20260827_h2_pro_expand_schema_compat",
-        "20260827_h2_pro_seed_editorial_field_definitions",
-        "20260827_h2_pro_backfill_editorial_state",
-        "20260827_h2_pro_capture_legacy_cohort",
-        "20260827_h2_pro_enable_legacy_cohort_rls",
-    },
+    "h2-expand-compat": set(H2_EXPAND_MIGRATIONS),
     "h2-contract-public-reader": {
         "20260827_h2_pro_contract_public_reader",
     },
@@ -482,12 +483,14 @@ def check_h2_manifest_contract(db_target: DatabaseClient, manifest: str | None):
     elif not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
         errors.append("H2_EXPECTED_COHORT_DIGEST debe tener formato sha256:<64 hex chars>")
     else:
+        view_ids: list[str] | None = None
+        view_digest: str | None = None
         try:
             view_ids = [row["id"] for row in rest_select_all(db_target, "courses_public_effective", "id", use_service_role=False) if row.get("id")]
             view_digest = ordered_ids_digest(view_ids)
-            if len(view_ids) < expected_count:
+            if manifest != "h2-expand-compat" and len(view_ids) < expected_count:
                 errors.append(f"courses_public_effective contiene menos filas que el baseline: {len(view_ids)} < {expected_count}")
-            if manifest in ("h2-expand-compat", "h2-contract-public-reader", "h2-contract-legacy-cohort", "h2-rollback-public-reader-contract") and view_digest != expected_digest:
+            if manifest in ("h2-contract-public-reader", "h2-contract-legacy-cohort", "h2-rollback-public-reader-contract") and view_digest != expected_digest:
                 errors.append(f"courses_public_effective digest mismatch: expected {expected_digest}, got {view_digest}")
         except Exception as e:
             errors.append(f"No se pudo verificar identidad publica H2: {e}")
@@ -506,6 +509,27 @@ def check_h2_manifest_contract(db_target: DatabaseClient, manifest: str | None):
                     "h2_verify_expand_compat fallo: "
                     f"{verify_res.status_code} {(verify_res.text or '')[:240]}"
                 )
+            else:
+                try:
+                    verify_result = verify_res.json() if verify_res.content else None
+                except ValueError:
+                    verify_result = None
+                contract_errors = validate_h2_verification_result(
+                    verify_result,
+                    expected_count,
+                    expected_digest,
+                    expected_direct_courses_public=True,
+                )
+                errors.extend(f"h2_verify_expand_compat: {error}" for error in contract_errors)
+                if not contract_errors and (
+                    view_ids is None
+                    or view_digest is None
+                    or len(view_ids) != verify_result.get("effective_count")
+                    or view_digest != verify_result.get("effective_digest")
+                ):
+                    errors.append(
+                        "courses_public_effective public ID set differs from the verified current effective set"
+                    )
 
     for field in ("editorial_status", "quality_status", "manual_overrides", "missing_fields"):
         private_field = public_get(
@@ -619,23 +643,35 @@ def check_h3_manifest_contract(db_target: DatabaseClient, manifest: str | None):
         )
     else:
         result = verify_res.json() if verify_res.content else None
-        expected_contract = {
-            "eligible_count": expected_count,
-            "cohort_count": expected_count,
-            "effective_count": expected_count,
-            "missing_count": 0,
-            "unexpected_count": 0,
-            "cohort_digest": expected_digest,
-            "public_column_count": 28,
-            "private_column_count": 0,
-            "security_invoker": True,
-            "rls_tables_count": 3,
-            "direct_courses_public": True,
-        }
-        if not isinstance(result, dict) or any(
-            result.get(key) != value for key, value in expected_contract.items()
-        ):
-            errors.append("h2_verify_expand_compat devolvió un contrato agregado distinto")
+        contract_errors = validate_h2_verification_result(
+            result,
+            expected_count,
+            expected_digest,
+            expected_direct_courses_public=True,
+        )
+        if contract_errors:
+            errors.extend(f"h2_verify_expand_compat: {error}" for error in contract_errors)
+        else:
+            try:
+                public_ids = [
+                    row["id"]
+                    for row in rest_select_all(
+                        db_target,
+                        "courses_public_effective",
+                        "id",
+                        use_service_role=False,
+                    )
+                    if row.get("id")
+                ]
+                if (
+                    len(public_ids) != result.get("effective_count")
+                    or ordered_ids_digest(public_ids) != result.get("effective_digest")
+                ):
+                    errors.append(
+                        "H2 public effective ID set differs from current verification RPC output"
+                    )
+            except Exception as exc:
+                errors.append(f"No se pudo verificar identidad publica H2 actual: {exc}")
 
     state_res = service_get(
         db_target,
@@ -785,6 +821,220 @@ def check_fg2_profile_onboarding_manifest_contract(db_target: DatabaseClient, ma
     if errors:
         return "ERROR", errors
     print("  OK: migration, seis columnas, cuatro constraints y RPC de verificación FG2")
+    return "OK", []
+
+
+def _expected_fg2_modality_function_source() -> str:
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "db"
+        / "migrations"
+        / f"{FG2_MODALITY_PROVENANCE_MIGRATIONS[0]}.sql"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"CREATE OR REPLACE FUNCTION public\.atomic_enrichment_promote\(.*?\)"
+        r"\s+RETURNS.*?\bAS\s+\$\$(.*?)\$\$;",
+        migration,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        raise ValueError("No se pudo localizar el cuerpo fijado de atomic_enrichment_promote")
+    return match.group(1).strip()
+
+
+def check_fg2_modality_provenance_manifest_contract(db_target: DatabaseClient, manifest: str | None):
+    if manifest is None:
+        return "OK", []
+    if manifest != FG2_MODALITY_PROVENANCE_MANIFEST_NAME:
+        return "ERROR", [f"Manifest FG2 de modalidad no permitido: {manifest}"]
+
+    print(f"\n[CHECK FG2] Modality provenance manifest contract: {manifest}")
+    errors: list[str] = []
+    migration_name = FG2_MODALITY_PROVENANCE_MIGRATIONS[0]
+    try:
+        target_migrations = service_select(db_target, "supabase_migrations", "name") or []
+        applied = {row.get("name") for row in target_migrations if row.get("name")}
+        if migration_name not in applied:
+            errors.append(f"Migración FG2 de modalidad faltante: {migration_name}")
+    except Exception as exc:
+        errors.append(f"No se pudo verificar supabase_migrations para modalidad FG2: {exc}")
+
+    schema_res = service_get(db_target, "rpc/fg2_modality_provenance_schema_contract")
+    if schema_res.status_code != 200:
+        errors.append(
+            "fg2_modality_provenance_schema_contract no está disponible al service role: "
+            f"HTTP {schema_res.status_code}"
+        )
+        contract = None
+    else:
+        try:
+            contract = schema_res.json()
+        except (TypeError, ValueError):
+            contract = None
+            errors.append("El contrato de modalidad FG2 no devolvió JSON válido")
+
+    if isinstance(contract, dict):
+        if contract.get("schema_version") != 1 or contract.get("function_count") != 1:
+            errors.append("La versión o firma de atomic_enrichment_promote no coincide")
+        function_contract = contract.get("function")
+        if not isinstance(function_contract, dict):
+            errors.append("El contrato FG2 no devolvió metadata de atomic_enrichment_promote")
+        else:
+            expected_function = {
+                "identity_arguments": "p_enriched_data jsonb, p_cleansed_id uuid",
+                "language": "plpgsql",
+                "volatility": "v",
+                "returns_set": True,
+                "security_definer": True,
+                "search_path": ["search_path=pg_catalog, public"],
+                "anon_can_execute": False,
+                "authenticated_can_execute": False,
+                "service_role_can_execute": True,
+            }
+            if any(function_contract.get(key) != value for key, value in expected_function.items()):
+                errors.append("La firma, seguridad, search_path o ACL de atomic_enrichment_promote difiere")
+            return_type = str(function_contract.get("return_type", "")).rsplit(" ", 1)[-1].split(".")[-1]
+            if return_type != "enriched_programs":
+                errors.append("atomic_enrichment_promote no retorna enriched_programs")
+            try:
+                expected_source = _expected_fg2_modality_function_source()
+            except (OSError, ValueError) as exc:
+                expected_source = None
+                errors.append(f"No se pudo validar el cuerpo esperado de la migración FG2: {exc}")
+            if expected_source is not None and function_contract.get("source", "").strip() != expected_source:
+                errors.append("El cuerpo desplegado de atomic_enrichment_promote difiere de la migración fijada")
+
+        expected_contract_acl = {
+            "contract_anon_can_execute": False,
+            "contract_authenticated_can_execute": False,
+            "contract_service_role_can_execute": True,
+        }
+        if any(contract.get(key) != value for key, value in expected_contract_acl.items()):
+            errors.append("El RPC de verificación de modalidad no conserva ACL exclusiva de service_role")
+
+    public_res = public_get(db_target, "rpc/fg2_modality_provenance_schema_contract")
+    if public_res.status_code not in (401, 403, 404):
+        errors.append(
+            "El contrato de modalidad FG2 no está restringido a service_role: "
+            f"HTTP {public_res.status_code}"
+        )
+
+    if errors:
+        return "ERROR", errors
+    print("  OK: migration, RPC de promoción, definición y ACL de verificación FG2")
+    return "OK", []
+
+
+def _expected_fg2_fill_only_function_source(function_name: str) -> str:
+    if function_name not in {
+        "fg2_claim_fill_only_recovery",
+        "fg2_apply_fill_only_recovery",
+        "fg2_fail_fill_only_recovery",
+        "fg2_read_fill_only_recovery",
+    }:
+        raise ValueError("FG2 fill-only function is outside its fixed contract")
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "db"
+        / "migrations"
+        / f"{FG2_FILL_ONLY_RECOVERY_MIGRATIONS[0]}.sql"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        rf"CREATE OR REPLACE FUNCTION public\.{function_name}\(.*?\)"
+        rf"\s+RETURNS.*?\bAS\s+\$\$(.*?)\$\$;",
+        migration,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        raise ValueError(f"No se pudo localizar el cuerpo fijado de {function_name}")
+    return match.group(1).strip()
+
+
+def check_fg2_fill_only_recovery_manifest_contract(db_target: DatabaseClient, manifest: str | None):
+    if manifest is None:
+        return "OK", []
+    if manifest != FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME:
+        return "ERROR", [f"Manifest FG2 de recuperación fill-only no permitido: {manifest}"]
+
+    print(f"\n[CHECK FG2] Fill-only recovery manifest contract: {manifest}")
+    errors: list[str] = []
+    migration_name = FG2_FILL_ONLY_RECOVERY_MIGRATIONS[0]
+    try:
+        target_migrations = service_select(db_target, "supabase_migrations", "name") or []
+        applied = {row.get("name") for row in target_migrations if row.get("name")}
+        if migration_name not in applied:
+            errors.append(f"Migración FG2 fill-only faltante: {migration_name}")
+    except Exception as exc:
+        errors.append(f"No se pudo verificar supabase_migrations para FG2 fill-only: {exc}")
+
+    schema_res = service_get(db_target, "rpc/fg2_fill_only_recovery_schema_contract")
+    if schema_res.status_code != 200:
+        errors.append(
+            "fg2_fill_only_recovery_schema_contract no está disponible al service role: "
+            f"HTTP {schema_res.status_code}"
+        )
+        contract = None
+    else:
+        try:
+            contract = schema_res.json()
+        except (TypeError, ValueError):
+            contract = None
+            errors.append("El contrato FG2 fill-only no devolvió JSON válido")
+
+    if isinstance(contract, dict):
+        required_true = (
+            "table_exists", "table_rls_enabled", "table_has_no_policies",
+            "table_no_direct_role_access", "claim_service_role_only",
+            "apply_service_role_only", "fail_service_role_only", "read_service_role_only",
+            "schema_contract_service_role_only", "helper_service_role_denied",
+            "quality_dependencies_present",
+        )
+        if contract.get("schema_version") != 1 or contract.get("function_count") != 4:
+            errors.append("La versión o cantidad de RPC del contrato FG2 fill-only difiere")
+        for key in required_true:
+            if contract.get(key) is not True:
+                errors.append(f"El contrato FG2 fill-only incumple {key}")
+        functions = contract.get("functions")
+        signatures = {
+            "fg2_claim_fill_only_recovery": "p_entry jsonb, p_manifest_sha256 text, p_candidate_sha text",
+            "fg2_apply_fill_only_recovery": "p_request_id text, p_manifest_sha256 text, p_provider_used text, p_course_fields jsonb, p_enriched_fields jsonb, p_modality_provenance jsonb, p_result_sha256 text",
+            "fg2_fail_fill_only_recovery": "p_request_id text, p_manifest_sha256 text, p_failure_code text",
+            "fg2_read_fill_only_recovery": "p_request_id text, p_manifest_sha256 text",
+        }
+        if not isinstance(functions, dict) or set(functions) != set(signatures):
+            errors.append("El contrato FG2 fill-only no devolvió las tres RPC esperadas")
+        else:
+            for name, expected_arguments in signatures.items():
+                actual = functions.get(name)
+                if not isinstance(actual, dict):
+                    errors.append(f"Falta metadata de {name}")
+                    continue
+                if any(actual.get(key) != value for key, value in {
+                    "identity_arguments": expected_arguments,
+                    "return_type": "jsonb",
+                    "language": "plpgsql",
+                    "volatility": "v",
+                    "security_definer": True,
+                    "search_path": ["search_path=pg_catalog"],
+                    "anon_can_execute": False,
+                    "authenticated_can_execute": False,
+                    "service_role_can_execute": True,
+                }.items()):
+                    errors.append(f"Firma, seguridad, search_path o ACL distintos en {name}")
+                try:
+                    expected_source = _expected_fg2_fill_only_function_source(name)
+                except (OSError, ValueError) as exc:
+                    errors.append(f"No se pudo validar el cuerpo esperado de {name}: {exc}")
+                else:
+                    if str(actual.get("source", "")).strip() != expected_source:
+                        errors.append(f"El cuerpo desplegado de {name} difiere del manifest SQL fijado")
+
+    public_res = public_get(db_target, "rpc/fg2_fill_only_recovery_schema_contract")
+    if public_res.status_code not in (401, 403, 404):
+        errors.append("El contrato FG2 fill-only no está restringido a service_role")
+    if errors:
+        return "ERROR", errors
+    print("  OK: migration, tabla RLS sin acceso directo, tres mutation RPC y una lectura exacta service_role")
     return "OK", []
 
 
@@ -976,11 +1226,21 @@ def main() -> None:
         choices=[FG2_PROFILE_ONBOARDING_MANIFEST_NAME],
         help="Valida solo el contrato de onboarding FG2; no implica prerrequisitos H2/H3.",
     )
+    parser.add_argument(
+        "--fg2-modality-manifest",
+        choices=[FG2_MODALITY_PROVENANCE_MANIFEST_NAME],
+        help="Valida la RPC de procedencia de modalidad FG2 y sus ACL; no implica prerrequisitos H2/H3.",
+    )
+    parser.add_argument(
+        "--fg2-fill-only-manifest",
+        choices=[FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME],
+        help="Valida el contrato de recuperación fill-only FG2 y sus RPC/ACL; no implica prerrequisitos H2/H3.",
+    )
     args = parser.parse_args()
 
-    selected_manifests = [args.h2_manifest, args.h3_manifest, args.fg2_manifest]
+    selected_manifests = [args.h2_manifest, args.h3_manifest, args.fg2_manifest, args.fg2_modality_manifest, args.fg2_fill_only_manifest]
     if sum(value is not None for value in selected_manifests) > 1:
-        parser.error("--h2-manifest, --h3-manifest y --fg2-manifest son mutuamente excluyentes")
+        parser.error("Los manifests H2, H3 y FG2 son mutuamente excluyentes")
 
     if args.target_only:
         load_environment(args.env)
@@ -988,7 +1248,7 @@ def main() -> None:
         db_target = DatabaseClient()
         legacy_public_required = (
             False
-            if args.fg2_manifest
+            if args.fg2_manifest or args.fg2_modality_manifest or args.fg2_fill_only_manifest
             else args.h2_manifest in (None, "f10-8-atomic-cleansing-provenance", "h2-expand-compat")
         )
         results = [
@@ -999,6 +1259,14 @@ def main() -> None:
             (
                 "fg2_profile_onboarding_manifest_contract",
                 check_fg2_profile_onboarding_manifest_contract(db_target, args.fg2_manifest),
+            ),
+            (
+                "fg2_modality_provenance_manifest_contract",
+                check_fg2_modality_provenance_manifest_contract(db_target, args.fg2_modality_manifest),
+            ),
+            (
+                "fg2_fill_only_recovery_manifest_contract",
+                check_fg2_fill_only_recovery_manifest_contract(db_target, args.fg2_fill_only_manifest),
             ),
         ]
         has_error = any(status == "ERROR" for _, (status, _) in results)

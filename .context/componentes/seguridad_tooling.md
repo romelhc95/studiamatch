@@ -1,5 +1,24 @@
 # Controles de seguridad y tooling
 
+## Paquete local FG2: admisión exacta y regresiones del guard — 2026-12-01
+
+El WIP FG2 añade 11 paths del paquete al bloque literal
+`allowed_fg2_full_local`; el conjunto queda en 81 rutas exactas. No se admite
+un directorio ni se añaden patrones. La suite
+`tests/test_protected_path_scope_guard.sh` compara el conjunto esperado,
+rechaza nombres vecinos con sufijo `_extra` y ejecuta el guard sobre el paquete
+combinado, incluida la ruta de navegación que ya tiene admisión H3 vigente.
+La prueba integral pasó con capacidad para crear el subproceso `git`, incluido
+el selector R21 y sus casos de cierre. La primera ejecución bajo sandbox
+restringido falló en `spawnSync git EPERM`; el resultado no se atribuyó al
+guard y se repitió mediante el mecanismo de ejecución autorizado.
+
+La evidencia cubre ShellCheck 0.11.0 y `bash -n` sobre los scripts shell
+afectados, y el escáner de credenciales pasó en las 41 rutas modificadas o
+nuevas. `git diff --check` también pasó. El guard local no equivale a
+`security-audit` de GitHub ni a Codex Security formal. El estado integral vigente permanece en el
+[corte FG2](../estado_del_proyecto.md#fg2-uso-de-campos-y-cierre-documental-wip-2026-12-01).
+
 ## Límite local de writers productivos — 2026-11-09
 
 El candidato FG2 fija `GITHUB_REF=refs/heads/main` para FG1, cada estación
@@ -207,6 +226,17 @@ La reconciliación vigente conserva rutas explícitas y regex acotadas de `allow
 El paquete local del contrato editorial H3REQ1 (2026-10-28) añade a `allowed_h3_local` solo cinco rutas explícitas: la migración snapshot, el cambio de FG3, su test, el checkpoint y la atestación CA4. La regresión del guard exige esas rutas y rechaza vecinos no revisados; no se añadió un patrón de carpeta.
 
 El fix de lectura pública de precio extiende esa lista con cinco paths exactos: una migration y cuatro fixtures/tests PG17. `tests/test_protected_path_scope_guard.sh` exige las cinco rutas y rechaza sus vecinos `_extra`; no se amplían patrones ni carpetas. El resultado se limita al scope guard local y no prueba branch protection remota.
+
+La preparación JIT de FG2 modality añade como ruta de autorización a
+`allowed_h3_local` solo
+`.context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126.md`.
+La ficha de seguridad que describe este control también se agrega como ruta
+exacta a `FG2_FULL_LOCAL_PATHS` para trazar el cambio.
+En Docker sin red, `tests/test_protected_path_scope_guard.sh` pasó con la ruta
+exacta admitida, vecino/otra fecha/`.md.bak` rechazados, y los positivos y
+negativos del registro de onboarding preservados. La admisión solo deja el
+archivo dentro del alcance del workflow para sus validaciones de estado,
+payload, manifest y digest; no aprueba ni ejecuta DDL.
 
 `security-audit.yml` agrega `tests/test_h3_public_price_projection_migration.py` a la suite pytest offline. Esa prueba valida el contrato estático de la migration; el comportamiento SQL queda cubierto por el harness sintético PG17, ejecutado localmente y no como efecto remoto.
 

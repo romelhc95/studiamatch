@@ -7,7 +7,6 @@ import shlex
 import shutil
 import sys
 import textwrap
-import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -247,7 +246,7 @@ def test_h2_main_gate_rejects_candidate_outside_pr_ancestry_and_h2_code_drift(tm
     assert "change after verified H2 candidate is not allowed" in drift.stderr + drift.stdout
 
 
-def test_h2_main_gate_rejects_altered_committed_evidence_and_artifact(tmp_path: Path) -> None:
+def test_h2_main_gate_requires_successful_sync_jobs(tmp_path: Path) -> None:
     gate = _h2_gate_source()
     schema_script = textwrap.dedent(
         gate.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
@@ -285,21 +284,25 @@ def test_h2_main_gate_rejects_altered_committed_evidence_and_artifact(tmp_path: 
         gate.rsplit("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
     )
     evidence_path.write_text(json.dumps(good), encoding="utf-8")
-    archive_path = repo / "artifact.zip"
-
-    def write_archive(value: dict) -> None:
-        with zipfile.ZipFile(archive_path, "w") as archive:
-            archive.writestr("h2-production-expand-verify-evidence.json", json.dumps(value))
-            archive.writestr("supabase-security-advisors.json", "{}")
-            archive.writestr("supabase-performance-advisors.json", "{}")
-
-    write_archive(good)
+    (repo / "jobs.json").write_text(
+        json.dumps({"jobs": [
+            {"name": "Apply pending migrations", "conclusion": "success"},
+            {"name": "Verify target schema", "conclusion": "success"},
+        ]}),
+        encoding="utf-8",
+    )
     matched = subprocess.run([sys.executable, "-"], cwd=repo, input=artifact_script, capture_output=True, text=True)
     assert matched.returncode == 0, matched.stderr
-    write_archive({**good, "run_id": 94})
+    (repo / "jobs.json").write_text(
+        json.dumps({"jobs": [
+            {"name": "Apply pending migrations", "conclusion": "success"},
+            {"name": "Verify target schema", "conclusion": "failure"},
+        ]}),
+        encoding="utf-8",
+    )
     mismatch = subprocess.run([sys.executable, "-"], cwd=repo, input=artifact_script, capture_output=True, text=True)
     assert mismatch.returncode != 0
-    assert "committed H2 expand evidence differs from DB Sync artifact" in mismatch.stderr
+    assert "missing successful DB Sync jobs" in mismatch.stderr
 
 
 def test_security_audit_allowlists_scanner_worktree_helper_and_pre_push():

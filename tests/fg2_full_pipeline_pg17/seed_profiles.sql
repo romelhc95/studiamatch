@@ -37,7 +37,7 @@ VALUES
     '["re:^/programas/"]'::jsonb, '[]'::jsonb, '[]'::jsonb,
     '["https://ecommerce.fg2.example/catalogo/?page={page}"]'::jsonb,
     2, 0, '.product-card a',
-    '{"price_status":"publicado"}'::jsonb,
+    '{"price_status":"publicado","mode":"Presencial"}'::jsonb,
     '{"Requisitos":"requirements","Objetivos":"objectives"}'::jsonb,
     'active', 'verified', false, false, false, 0
   ),
@@ -51,6 +51,12 @@ VALUES
     '{}'::jsonb,
     'active', 'verified', false, false, false, 0
   );
+
+-- Synthetic-only consumer check: Sync maps this section to course_type and
+-- the Admin queue must expose that value without publishing the course.
+UPDATE public.institution_site_profiles
+SET section_course_type_map = '{"/programas/":"Programa de catálogo (fixture)"}'::jsonb
+WHERE institution_id = '20000000-0000-0000-0000-000000000002';
 
 INSERT INTO auth.users (id, email)
 VALUES ('30000000-0000-0000-0000-000000000001', 'fixture-admin@fg2.invalid');

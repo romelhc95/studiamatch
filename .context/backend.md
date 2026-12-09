@@ -116,6 +116,23 @@ Cloudflare Pages enumeró un preview `desarrollo` con Pages Functions sobre SHA 
 
 Supabase listó `admin-invite` ACTIVE v12 en Free, cuyo proyecto figura INACTIVE, y no la listó en Pro; Pro listó solo `send-lead-emails` ACTIVE v8 y Free listó esta última v21. No se obtuvo config `verify_jwt`, template Auth, redirects, secrets ni resultado de ejecución. Las lecturas Auth no autenticadas fueron 401/timeout. Estos datos son inventario, no prueba de runtime o de envío. La [evidencia R15](evidencia/h3req1_g10_remote_preparation_2026-10-13_r15.md#supabase) separa esas observaciones; el [paquete de integración](evidencia/h3req1_development_integration_package_2026-10-13_r15.md) detalla los permisos requeridos para remediar.
 
+## FG2 contratos entre estaciones
+
+Harvester, Cleansing, Enrichment y Sync mantienen los mismos payloads/RPC y
+bindings de ambiente; este candidato acota la lectura de aliases de staging,
+los gates independientes y el uso de configuración de perfil. `pipeline_ready`
+solo mantiene la compatibilidad de `pipeline_enabled`; no suplanta
+`discovery_enabled` o `production_enabled`. La evidencia de campo/precedencia,
+presupuesto, estados, errores y pruebas está en
+[uso de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md) y
+[pipeline](componentes/pipeline.md#fg2-campos-identidad-y-compatibilidad-2026-12-01).
+
+El consumidor `section_course_type_map` es Sync: normaliza el URL solo para
+resolver el path/mapa y persiste el resultado en `courses.course_type`; no
+reescribe el URL fuente. La RPC existente de cola Admin expone `course_id` y
+estado, mientras que el detalle editorial consulta el tipo desde `courses`.
+PG17/PostgREST ejercita esa cadena sin ampliar RPC ni saltarse el gateway Admin.
+
 ## Consumidores, pruebas y límites
 
 Consumidores del BFF: web/src/lib/admin-auth.ts y rutas/componentes Admin. Consumidor del Edge: endpoint de invitaciones BFF. Consumidor del gateway HMAC: únicamente el canal directo Pages Functions BFF→PostgREST `admin_signed_rpc`; Edge usa RPC de invitación con service role y actor verificado, separado del gateway. Tests principales: tests/test_supabase_credentials_contract.py, test_admin_invite_edge_contract.py, tests H3 de BFF/invitación/MFA, h3_admin_bff_mock_uat.mjs, h3_invitation_uat.mjs, cuotas y harnesses PG17/PostgREST. [R178](evidencia/h3req1_g09_local_close_r178_2026-10-11.md) acredita ejecución local aislada, no la provisión remota.

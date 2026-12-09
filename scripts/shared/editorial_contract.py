@@ -126,10 +126,17 @@ def _present(value: Any) -> bool:
     if value is None:
         return False
     if isinstance(value, str):
-        return value.strip().lower() not in MISSING_PLACEHOLDERS
+        return not is_missing_value(value)
     if isinstance(value, (list, tuple, set, dict)):
         return bool(value)
     return True
+
+
+def is_missing_value(value: Any) -> bool:
+    """Use the h2-quality-v2 missing rule for required and fill-only fields."""
+    if value is None:
+        return True
+    return isinstance(value, str) and value.strip().lower() in MISSING_PLACEHOLDERS
 
 
 def _string_or_none(value: Any) -> str | None:

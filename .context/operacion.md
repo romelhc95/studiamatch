@@ -49,6 +49,21 @@ Dockerfile instala Chromium y lock Python con hashes. init-container.sh prepara 
 
 ## Pipeline y mantenimiento
 
+### FG2 después del merge — paquete preparado, no ejecutado
+
+Para el candidato local del 2026-12-01, la secuencia post-merge está separada
+por gates: lectura de `public.supabase_migrations` y estado del manifest;
+preflight de respaldo recuperable, bindings por presencia, pausa y concurrencia;
+JIT DML exacto solo si la fila UTEC conserva ID, institución, URL aliases,
+hash, estado y ausencia de downstream; luego lote `reviewed_exact` fresco y una
+solicitud de dispatch separada. Verify/postflight se revisa por IDs y Admin.
+La activación de `Production-Scheduled-FG2` requiere aceptación funcional y
+autorización distinta; no se cambia cron para simular la primera corrida
+natural. El registro íntegro de parámetros, SQL ensayado solo en PG17 y límites
+está en la [matriz de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md).
+No se ejecutó Pro, DML, dispatch, proveedor, cambio de flag ni scheduler en este
+ciclo. Las migraciones ya instaladas no se repiten.
+
 Los workflows tienen schedules YAML: FG1 el primer día de mes UTC, FG2 diariamente UTC y FG3 diariamente UTC. La existencia del cron no acredita que esté instalado/activo ni que una corrida haya ocurrido. Control preflight mira AUTOMATION_ENABLED y PRODUCTION_WRITERS_PAUSED; el write job solo continúa si allow_writer es true.
 
 Los scripts/core principales pueden leer y mutar datos de pipeline. scripts/maintenance contiene reportes read-only junto con writers, deletes, backfills, migraciones y cruces de ambiente; clasificar por cuerpo/callgraph antes de ejecutar. Ejemplos excepcionales detectados incluyen db_migrate.py, migrate_data_to_pro.py, migrate_rpcs_to_pro.py, sync_pro_to_free.py, batch_enrich_courses.py, preventive_cleanup.py, apply_noise_exclusions.py, force_harvest_up.py, seed_*.py y syncs específicos PUCP. No se ejecutaron.

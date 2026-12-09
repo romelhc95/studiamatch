@@ -6,6 +6,334 @@
 
 ## Corte vigente
 
+### FG2/H1REQ1 — continuación local de sitemap y estado del PR #607 — 2026-12-09
+
+La copia candidata sobre `c90544a011526a462361806b0caa4dd0e3c013fc` integra
+la continuación durable de sitemap entre ejecuciones y la recuperación del
+manifest tras una caída dentro del mismo run. En la ruta programada, una fila
+protegida o ambigua conserva su evidencia de bloqueo/alias y libera la reserva
+del transporte de detalle; no se convierte en cubierta ni se cambia su estado.
+Los motivos de fallo para deriva, lease ocupado, identidad completada divergente
+y detalle fuera del plan usan códigos allowlisted y no imprimen el texto crudo
+de excepción. La verificación correspondiente añadió cuatro casos y reutiliza
+las regresiones cerradas sin cambios.
+
+El replay estricto PG17/PostgREST del 2026-12-09 terminó
+`PASS_LOCAL_SYNTHETIC_ONLY`, dos pasadas naturales hasta Admin y cobertura
+completa del manifest sintético. Usó 69 respuestas archivadas, 26 inicios web
+locales y 25 respuestas OpenAI de loopback en la primera pasada; la segunda
+usó 15 inicios web y 15 respuestas OpenAI de loopback. Egress HTTP externo,
+proveedores reales, Cloudflare y escrituras Pro fueron cero. Se conservaron
+editorial, cero duplicados y cero autopublicación. La cobertura de fuentes
+reales sigue `NOT_PROVEN`; este replay no cierra C08. Log completo:
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261209T065519Z-b491a4a5`.
+
+C08 real permanece **FAIL parcial**: el ensayo previo de OpenAI fue rechazado
+con `429 rate_limit_exceeded` de tipo `tokens`; no se repitió tráfico real.
+Las capturas posteriores de Certus solo sirven para replay offline, no para
+afirmar dos pasadas reales. H2 también sigue bloqueado: el último check remoto
+falló porque expiró el artefacto `h2-production-expand-verify-17d2d9b...`.
+El contrato nativo v2 conserva revisión humana posterior ligada al ZIP,
+atestación, PR y HEAD; legacy v1 mantiene `APPROVED`. No se ejecutó Verify en
+Production ni se generó el artefacto vigente requerido. El mismo PR #607 sigue
+Draft y no hay GO para aprobación/merge mientras esos controles no estén
+verdes y C08 no cumpla su aceptación funcional.
+
+El candidato local suma los cuatro motivos allowlisted, la liberación segura de
+reserva y las regresiones, además de la validación H2 v2. Suites cerradas con
+inputs idénticos: selección Python de `security-audit` 945 PASS + 8 subtests;
+callback 40 PASS; H2 43 PASS + 32 subtests; replay PG17 estricto PASS local.
+Guard de alcance, escáner de credenciales y whitespace PASS para el snapshot
+local; documentación `DOC_GATE_PASS`. Estas cifras son validación local, no
+checks del nuevo HEAD remoto. Próximo paso: consolidar la huella completa en el
+mismo #607, ejecutar CI para ese HEAD y conservar como pendientes el Verify
+protegido de H2 y la aceptación real C08.
+
+### Delta local P1/P2 del PR #608 — 2026-12-09
+
+Sobre el HEAD publicado `425acf9852ef6a2d9ee588c0713074aa8d9e41c1`, el WIP
+local añade preflight sin efectos para el schema de continuidad sitemap antes
+del primer GET y admite en Sync solo rechazos terminales Cleansing ligados al
+manifest actual por ID, owner, URL/hash y motivo verificado. Las cuatro suites
+afectadas terminaron **579 PASS**; el guard completo, el escáner de credenciales
+y la admisión protegida contra `main@c0bf60c` y
+`certificacion@b5456a2b` pasaron sobre snapshot temporal que incluyó los siete
+archivos nuevos. El E2E PG17/PostgREST sintético de dos ventanas terminó PASS
+hasta Admin: 2 pendientes retomados sin repetición, 10 cursos `pending_review`,
+una exclusión terminal acreditada, duplicados=0 y publicación=0.
+
+El WIP no se ha publicado ni ejecutado en Pro. El preflight exige instalación
+previa de las dos migrations; no ejecuta DDL. C08 real permanece **FAIL/parcial**
+y #608 conserva los checks de su HEAD publicado hasta actualizar la rama y
+obtener resultados CI nuevos. Por tanto este avance local no es GO de aprobación
+ni merge.
+
+### FG2 uso de campos y cierre documental WIP 2026-12-01
+
+Se cerró el trabajo local del mismo WIP en
+`/tmp/fg2-mode-only-pilot-20261129`, rama
+`codex/fg2-html-tail-preservation-20261129`, con ancla HEAD
+`8d0ad76ce57dd894b3db44869e724802af200f8c`. La base remota revisada por Codex
+Apps es `main@2ddcfe13830e6d16252e35a03a8866587944e65e`; el checkout local está
+tres commits detrás y no se usa como autoridad. El diff sigue sin commit,
+push ni PR. El candidato cubre gates/límites de `institution_site_profiles`,
+duración, mapeo de tipo de curso, identidad/aliases, recuperación UTEC local,
+fixtures PG17 y documentación. La matriz de productores, consumidores,
+precedencia, compatibilidad y evidencia está en
+[uso de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md).
+
+La validación Docker sin red de las suites FG2 afectadas terminó **334 passed**
+con un warning de deprecación PyPDF2; los dos tests focales del mapeo normalizado
+también pasaron. `tests/fg2_full_pipeline_pg17/run.sh` terminó exit 0: recorrió
+recuperación local post-#272, modo manual `reviewed_exact` y ruta programada
+hasta Sync/Admin en PG17/PostgREST efímeros; modalidad/provenance/editorial se
+preservaron, cursos nuevos quedaron `pending_review` y `courses_public_effective`
+quedó vacío. HTTP y proveedor son sintéticos; no es ejecución Pro ni UAT visual
+Admin. Se reutilizan 83 pruebas H2/workflow/control con inputs idénticos.
+El cotejo completo temporal externo del checker documental dio **348 en base y
+348 en candidato, cero nuevos y cero resueltos**; los archivos completos de
+diagnósticos son byte-idénticos, SHA-256 común
+`dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`. La
+instrumentación imprimió todas las líneas en snapshots fuera de los árboles
+medidos: `/tmp/fg2-doc-compare-20261201-rr8jp750/base.diagnostics.full.txt` y
+`candidate.diagnostics.full.txt`, con logs completos stdout/stderr adyacentes.
+La cobertura del registro pasó de 802 a 805 fuentes, todas asignadas; la vista
+candidate-only se ajustó de 355 a 358. Tras añadir la documentación del guard,
+el checker final en Docker sin red terminó con `DOC_SELF_TEST_PASS`, 805/805
+fuentes asignadas, 9.641 enlaces y 4.911 anchors. La comparación de su lista
+completa contra la base vuelve a dar **348, cero nuevos y cero resueltos**;
+SHA-256 común `dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`.
+El proceso estándar sale 1 porque mantiene **FAIL348**; no se convierte en PASS
+ni se dispensa. Logs finales: `/tmp/fg2-doc-compare-20261201-rr8jp750/`.
+Codex Security formal sigue **NO EJECUTADO**.
+
+El guard de publicación también quedó integrado al alcance del WIP: se
+admiten 11 rutas adicionales del paquete FG2 mediante coincidencias literales,
+sin carpetas ni comodines; `allowed_fg2_full_local` contiene 81 rutas exactas.
+La regresión del guard exige esas rutas, rechaza vecinos con sufijo `_extra` y
+prueba el paquete combinado de 12 rutas. La ejecución completa del guard,
+incluido el selector R21, pasó con permisos de ejecución que permiten el
+subproceso `git`; también pasaron `bash -n` y ShellCheck 0.11.0 para los cuatro
+scripts shell afectados. Esta evidencia sustituye el intento restringido que
+había fallado al crear el subproceso, no el resultado funcional del E2E. El
+escáner de credenciales pasó sobre las 41 rutas modificadas/nuevas del paquete
+final; `git diff --check` también pasó. Los workflows no cambiaron y se conserva
+la evidencia actionlint aplicable. El escáner formal Codex Security no se
+ejecutó.
+
+La comparación de solo lectura del vault Windows encontró las fichas
+canónicas desfasadas y notas exclusivas que se conservaron intactas. El estado
+guardado de Obsidian no confirma una pestaña visible; el intento de lectura del
+proceso Windows falló con `UtilBindVsockAnyPort:317: socket failed 1`. No se
+escribió en el vault. La sincronización, publicación, instalación Pro,
+ejecución productiva y scheduler siguen siendo estados separados.
+
+### H1REQ1 — Corrección del incidente #283 en FG2 — 2026-11-27
+
+El run #283 terminó en verde, pero Cleansing promovió cero filas, Enrichment no
+seleccionó datos y Sync quedó en 0/0; no fue una prueba funcional completa.
+Base `1dcf9e02e05a739ef03df9428340d2ba73dcf662`; WIP local en
+`/tmp/fg2-283-cleansing-exclusion-fix-20261127`, rama
+`codex/fg2-cleansing-exclusion-20261127`. No hay commit, push ni PR.
+
+El cambio aísla exclusiones adicionales por `institution_id`; solo los defaults
+de política compartida son globales. Cleansing evalúa la exclusión con la
+identidad de staging `canonical_url → effective_url → url` antes de colapsar
+aliases, de modo que excluir un hermano UNMSM `/formacion-academica/admision`
+no descarta ni promueve por separado a su hermano válido. Perfiles con
+`exclusion_patterns` malformado, como el objeto de PUCP, quedan fail-closed sin
+bloquear otros dueños. Se mantienen las colisiones entre instituciones y las
+reglas propias/globales válidas. `reviewed_exact` no vacío exige progreso
+efectivo de cada estación; `rotation_prefix`, refresh sin cambios y Recovery
+#275 conservan sus no-ops.
+
+En la corrida anterior de las tres suites FG2 afectadas, Docker sin red terminó
+**288 passed** con dos warnings. Esa evidencia precede a un assert añadido al
+caso de eliminación del tercer perfil; la suite actualizada no se pudo repetir:
+`docker run ...` terminó con `permission denied while trying to connect to the
+docker API at unix:///var/run/docker.sock`. El Python del host no tiene pytest.
+Por tanto, el 288 no se presenta como validación completa de este WIP final.
+El guard reportó PASS para las rutas exactas FG2/H2 y rechazo de vecinos, pero
+su regresión R21 no completó: Node recibió `spawnSync git EPERM` en el sandbox.
+
+Con el snapshot Pro de solo lectura del 2026-11-27 18:56 UTC
+(`snapshot.json` SHA-256
+`39d1849ff4ae63a9a7b7f72c76d0f0b8ae27b8b7ce8f099379c89426a7ed761f`), el
+selector real en el adaptador aislado admitió Certus, Cibertec, New Horizons,
+Universidad de Lima y UTEC; las cinco pasaron el preflight de perfil. De 23
+perfiles activos de discovery/pipeline, omitió 18 por gates observados: cuatro
+sin semillas compatibles (SENATI, UNMSM, Universidad del Pacífico, USIL), tres
+por incompatibilidad SPA/seed (UPC, Smart Data, IDAT), ocho por política de
+evasión (CoderHouse, DMC, DataPath, Digital House, EducacionIT, Le Wagon,
+SoyHenry, TripleTen), PBS por origen de semilla, Colectivo23 por consulta de
+semillas hardcoded y PUCP por `exclusion_patterns` con tipo objeto. PUCP además
+tiene SPA y semillas hardcoded vacías; corregir solo el JSON no la habilita.
+El selector aplicó orden, circuit breaker, frescura, conteo y límite sin writes;
+es una reproducción local del snapshot, no lectura ni ejecución nueva en Pro.
+
+El E2E actualizado PG17/PostgREST no llegó a crear contenedores: el preflight
+`IMAGE_PIN_NOT_LOCAL` no pudo verificar imágenes porque el daemon devolvió el
+mismo `permission denied` del socket. `docker image ls --no-trunc` sí mostró
+los tres IDs fijados, pero no sustituye `docker image inspect` ni valida el
+recorrido completo. El E2E de código anterior no se atribuye a este runtime.
+La reparación de la fila UTEC `a1d10e6a-0058-4798-82ba-9cf86e0b5077` solo se
+ensayó en BD desechable, con rollback y `pro_write=0`; antes de cualquier DML
+Pro se debe releer identidad, motivo, hash, aliases y descendientes y solicitar
+autorización JIT específica.
+
+FAIL348 continúa **FAIL**. La comparación íntegra con instrumentación temporal
+externa —sin modificar el checker ni su payload— dio 348 diagnósticos en base y
+candidato, cero nuevos y cero resueltos; SHA-256 común de las listas completas
+ordenadas: `33a2d223a356afa217f629dfea307195a9d15be50821f8d56c2b3a0b503f435b`.
+Codex Security formal sigue **NO EJECUTADO**. No hay commit, push ni PR para esta
+huella; la disposición FAIL348 anterior no se transfiere. Tampoco hay permiso
+para escrituras Pro, dispatch o cambios de flags/schedule. La siguiente puerta
+es presentar la huella completa y pedir la disposición FAIL348 exacta y la
+autorización protegida de publicación; reparación JIT y prueba productiva siguen
+separadas. El scheduler permanece cerrado.
+
+### H1REQ1 — FG2 selección manual exacta por lote UTEC — 2026-11-27
+
+Se prepara en `/tmp/fg2-reviewed-exact-selection-20261127`, rama
+`codex/fg2-reviewed-exact-selection-20261127`, sobre
+`main@c7272d542875a5ed6fa4daa94f9712fe19315d76`, una excepción opt-in
+`reviewed_exact` para el `workflow_dispatch` manual en `main`. `rotation_prefix`
+sigue siendo el valor predeterminado y la selección obligatoria del scheduler;
+la recuperación #275 continúa limitada a Enrichment/Sync. El modo se fija en
+el manifiesto aprobado junto con referencia, digest y SHA de origen; cada
+institución debe tener URLs dentro del scope, y los modos no se pueden degradar
+entre workflow, orquestador, harvester y workers. Identidad, perfil, gates,
+circuito, frescura, origen, semillas, snapshots, URL/DNS, límites, SSRF,
+budgets, concurrencia, aprobación Production y controles de writer permanecen
+activos. No se añadió SQL ni dependencia.
+
+La evidencia anterior de #280 documenta que el runtime base rechazó UTEC antes
+de Harvesting por `outside_eligible_rotation_prefix`. El E2E local PG17/
+PostgREST reproduce ese rechazo con `rotation_prefix` y acepta la misma
+identidad/snapshot solo con `reviewed_exact`. Con red Docker interna sin egress
+y proveedor sintético recorrió Harvesting, Cleansing, Enrichment, Sync y Admin:
+contenido y modalidad `Híbrido` quedaron con identidad/provenance; Enrichment
+persistió modalidad `Remoto` con provenance sintética; Admin muestra una fila
+`pending_review`, `public_effective=0`, con overrides editoriales previos
+preservados. El refresh idéntico siguió con cohorte vacía y sin providers ni
+estaciones downstream. Es evidencia local sintética, no llamada a UTEC,
+proveedor pagado ni ejecución Pro.
+
+La compatibilidad incluye lote heredado sin `selection_mode` → rotación,
+rechazo de modo/hash/referencia/SHA discrepantes, schedule y Recovery exactos
+rechazados antes de DB, cobertura completa de URLs por institución antes de
+DB/workers y rechazo de perfil/circuito/frescura/origen/identidad inválidos.
+`FG2_SELECTION` emite solo modo permitido, resultado, conteos y categoría fija;
+omite URLs, IDs, referencias, bytes y excepciones privadas.
+
+En Docker sin red, las suites de run/orquestador/workflow/workers terminaron
+**327 passed**, con warning PyPDF2 y warning de cache read-only. El E2E
+PG17/PostgREST terminó PASS con las etapas UTEC y Admin descritas arriba.
+Actionlint, ShellCheck, `bash -n`, `git diff --check`, credential scan por
+paths cambiados y `tests/test_protected_path_scope_guard.sh` pasan. La revisión
+independiente estática cerró dos hallazgos concretos; no es Codex Security.
+El cotejo integral de diagnóstico documental se ejecutó sobre snapshots Git
+limpios de la base y del candidato con instrumentación temporal externa que
+evita truncar la lista; el checker versionado y el payload no se modificaron.
+Ambos conservaron FAIL348 y produjeron las mismas 348 entradas diagnósticas,
+byte por byte, cero nuevas y cero resueltas. SHA-256 común de las líneas
+normalizadas (sin el prefijo `DOC_GATE_FAIL `):
+`dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`.
+
+El candidato sigue pendiente de publicación; aún no tiene checks remotos. Para
+publicarlo se requiere la disposición humana exacta de FAIL348 para la base y
+huella de este candidato; no se transfiere ninguna dispensa anterior. FAIL348
+permanece FAIL y Codex Security formal permanece NO EJECUTADO. No hubo SQL/
+lectura Pro nueva, dispatch, gasto de proveedor, cambio de flags/schedule ni
+merge.
+
+### H1REQ1 — FG2 modalidad: preflight post-merge y ruta JIT local — 2026-11-26
+
+PR #595 fue integrado por `romelhc95`; main quedó en
+`f5b5deb6a49b84fab8e40c4dd9c026963f5a4f0d`, con el HEAD revisado
+`6543dbc6146fe7c9c671070b862902a4f233f41c`. En ese HEAD, CI terminó con
+17 PASS, 2 SKIPPED y 0 FAIL. No se repitieron esas pruebas cerradas.
+
+El preflight post-merge del TL fue de solo lectura sobre metadatos del proyecto
+Pro `xwhtiqmboljkshrtviyw`: la migration de modalidad aún no aparece en el
+ledger, el verificador no está instalado, el RPC de enrichment existe sin el
+mapping de provenance y no se leyeron filas de cursos ni secretos. Backup/PITR,
+flags y concurrencia quedaron sin comprobar. No se ejecutaron Report, Apply,
+Verify, pipeline ni escritores.
+
+Preparación local en `codex/fg2-modality-ddl-route-20261126`, base
+`f5b5deb6a49b84fab8e40c4dd9c026963f5a4f0d`: el scope guard admite una sola
+ruta nueva de registro, `.context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126.md`, y su regresión conserva el registro de onboarding, rechaza vecino/fecha distinta/`.bak`, y comprueba la admisión exacta. La ficha de seguridad, la ficha de migration y este estado documentan que la ruta solo abre las validaciones del workflow. En Docker sin red, `tests/test_protected_path_scope_guard.sh`, ShellCheck 0.11.0 y `bash -n` pasaron. El subtest documental emitió `DOC_SELF_TEST_PASS`, pero el comando integral terminó en FAIL por las rutas históricas ausentes; se conserva FAIL348 y no se afirma que este delta haya cambiado o resuelto ese conjunto.
+
+El SQL `db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql`
+permanece en SHA-256 `66061202f44ecb429caf93b41303215adb02ded0c04e7bbcae2c4a27fb0d1db2`;
+el manifest sigue siendo `fg2-modality-provenance`. Ambos están sin cambios.
+El registro DDL de modalidad todavía no existe ni está aprobado. Publicación,
+commit/push, aprobación DDL, workflow Report→Apply→Verify, comprobación
+productiva y cualquier activación siguen siendo gates separados. FAIL348 se
+conserva como FAIL y Codex Security formal como NO EJECUTADO.
+
+### H1REQ1 — FG2 PR 595: desbloqueo local de canonical/effective y contrato H2 — 2026-11-25
+
+**Corte histórico supersedido, previo al merge:** en ese momento el PR 595 permanecía abierto y bloqueado en `7e0761d493641e0fef0db003ab31f8f7a27f768f`, con base `25d013778e89fd2cb4df4fd249100ecfd804476c` y 15 PASS, 2 FAIL y 2 SKIPPED. La dispensa de entonces cubría solo esa huella. El bloqueo local bwrap se documenta como incidente histórico; no describe el estado operativo actual.
+
+En el mismo checkout se corrige localmente la revalidación de procedencia: lee `canonical_url` y `effective_url`, aplica la precedencia y normalización de Cleansing, conserva aliases de detalle y comprueba por separado URL original, contenido, institución y estado. Dieciocho casos nuevos cubren las tres precedencias y drift; con el runtime anterior reprodujeron cinco fallos y trece PASS. El contrato H2 reemplaza dos aserciones textuales retiradas por cuatro casos conductuales de modalidad ausente/ambigua, conservando sus prohibiciones de inventar duración o modalidad. No hay cambio SQL ni workflow.
+
+Docker sin red: focal 197 PASS; conjunto pytest offline del job CI 674 PASS y 8 subtests PASS, con una advertencia histórica PyPDF2. Logs locales `/tmp/fg2-tl-unblock-red-20261125.log`, `/tmp/fg2-tl-unblock-focal-20261125.log` y `/tmp/fg2-tl-unblock-ci-offline-20261125.log`. E2E PG17/PostgREST renovado PASS: seis cursos iniciales sintéticos, cinco refresh de recuperación, fuera de alcance excluido, dos sin cambios, editoriales preservadas, cola Admin verificada y cero públicos. Proveedor loopback sintético, red interna sin egress; no acredita Pro ni harvesting institucional real. Log `/tmp/fg2-tl-unblock-e2e-20261125.log`. Self-test documental PASS; integral conserva exactamente los 348 diagnósticos previos, cero nuevos/resueltos, comparados sin truncar la salida en un checker temporal externo. La revisión de este delta es TL, no una nueva revisión independiente ni un scan formal.
+
+La edición autorizada del contrato H2 requiere admitir su ruta exacta `tests/test_h2_pipeline_contract.py` en el guard FG2. Se agrega solo esa ruta, sin comodines ni desactivar controles, y se amplían las regresiones para admitirla y rechazar `tests/test_h2_pipeline_contract_extra.py`. Esas regresiones reprodujeron FAIL antes de la admisión y terminaron PASS después; ShellCheck 0.11.0 y `bash -n` de ambos scripts también PASS en Docker. Logs `/tmp/fg2-tl-unblock-scope-final-20261125.log` y `/tmp/fg2-tl-unblock-shellcheck-20261125.log`. El guard sigue pendiente de CI remoto para la nueva huella.
+
+En ese corte, las correcciones permanecían sin commit/push y el FAIL348 seguía FAIL; Codex Security formal seguía NO EJECUTADO. No hubo SQL Pro, dispatch, gasto de proveedor, flags ni schedule. Ese estado fue supersedido por la integración descrita arriba; la migration Pro, su JIT, la comprobación productiva y las activaciones posteriores continúan pendientes.
+
+### H1REQ1 — FG2 modalidad: procedencia y revalidación de identidad — 2026-11-25 15:31 America/Lima
+
+El paquete local permanece aislado en `codex/fg2-modality-propagation-20261125`, base `main@25d013778e89fd2cb4df4fd249100ecfd804476c`. La revisión independiente del snapshot previo (`622ea12d6234a934e5645ec0b2e981f7fa2f4ea8fc52e6d38c8148c375494e9b`) encontró P1: la recuperación adjuntaba `_fg2_manifest_course_id`, pero el guard no lo aplicaba a las llamadas de Enrichment con proveedor válido. Se corrigió `_verify_fg2_manifest_url_identity`: deriva ese ID del manifiesto, exige su URL binding y vuelve a comprobar curso, institución y URL tanto antes del proveedor como inmediatamente antes de RPC/upsert. Conflicto de binding, identidad ausente o drift detienen la ejecución antes de escribir.
+
+La modalidad válida del proveedor sigue teniendo prioridad. Para fallback legacy sin `metadata.modality_evidence`, solo se admite el snapshot explícito del approved lot ligado a digest e identidad exacta; el hash de URL no sirve como procedencia. Sin respaldo suficiente la modalidad permanece NULL y no queda verificada. La migración aditiva `20261125152449_fg2_enrichment_modality_provenance.sql` permanece incluida y no está aplicada remotamente.
+
+La regresión nueva pasa por el preflight inicial, devuelve modalidad válida desde el proveedor simulado, y cambia después la institución o URL del mismo `course_id` antes de la revalidación prewrite. Ambas variantes se rechazan sin RPC/escrituras. En el código anterior la primera forma reproducida terminó en `DID NOT RAISE`; la corrección mínima hizo fallar cerrado el caso. En Docker sin red, `tests/test_fg2_bounded_workers.py` y `tests/test_fg2_bounded_run.py`: **134 passed**, una advertencia de deprecación PyPDF2. El E2E PG17/PostgREST se ejecutó contra el código final de runtime y terminó PASS; el cambio posterior fue solo fortalecer la regresión, por lo que se reutiliza. Recuperación sintética: cinco refresh Enrichment→Sync, cleansing/harvesting no repetidos; exclusión de un ID fuera de alcance y dos sin cambios; fallo de proveedor/escritura y replay rechazados; editoriales preservadas, cola Admin consultada y cero públicos. DB, proveedor y datos son sintéticos; no acreditan Pro, scraping, costo API, permisos ni UI visual.
+
+La revisión independiente del snapshot `51575721a2a6177a0aebc5137559ba3af02cbf06023f8433a167e3f70a8a4bd1` terminó **GO sin hallazgos materiales**. El revisor confirmó que la regresión fuerza el drift después del preflight y de una modalidad válida del proveedor, y que falla antes de RPC en cambios de institución y URL. Después de esa revisión solo se actualizan estas notas de estado/changelog para registrar su resultado; el código y las pruebas no cambian. El guard de rutas y el escáner de credenciales pasaron sobre el snapshot final en Docker; `git diff --check` también pasó. Actionlint y ShellCheck se reutilizan porque sus archivos e inputs no cambiaron desde sus PASS anteriores. El self-test documental terminó con `DOC_SELF_TEST_PASS`. En snapshots limpios base/candidato el gate integral conserva **FAIL con 348 diagnósticos históricos idénticos**, cero nuevos y cero resueltos; digest común `dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`. La base reporta 793 fuentes/9.540 enlaces/4.843 anchors; el candidato, 794 fuentes asignadas/9.548 enlaces/4.850 anchors. El texto histórico se conserva; no se convierte el FAIL en PASS. La última repetición posterior a esta nota: self-test `/tmp/fg2-modality-identity-doc-selftest-final2-20261125.log` SHA-256 `cee472eaed659186fdfc930496a9e936059eaec14c0c940b347f7f9b222a60ac`; logs integrales base/candidato `/tmp/fg2-modality-doc-base-final-20261125.log` y `/tmp/fg2-modality-doc-candidate-final2-20261125.log`. Comparación de 348 líneas en `/tmp/fg2-modality-doc-base-issues-final-20261125.txt` y `/tmp/fg2-modality-doc-candidate-issues-final2-20261125.txt`, digest idéntico. El escáner formal Codex Security permanece **NO EJECUTADO**, sin scanId; no se atribuye PASS. No hubo flags, schedules, DDL/DML remoto, llamada pagada, scraping institucional, commit, push, PR ni merge.
+
+Evidencia: focal `/tmp/fg2-modality-identity-focal-20261125.log` SHA-256 `c7fda61174339748ce022901778af2a7b9ed833be1bd6f1c8275439621a03c87`; E2E `/tmp/fg2-modality-identity-e2e-20261125.log` SHA-256 `0de00a882d03b93dcd74b43ab9606ee92ca3c8553e53f126370954fb1d74d9c4`. El E2E confirma `post272_refresh_synced=5`, `out_of_scope_excluded=1`, `unchanged=2`, `editorial_preserved=true`, `public_effective=0`, `provider_boundary=synthetic_loopback_openai`, `harvest_cleansing_replayed=false`.
+
+La ruta autorizada sigue siendo un hotfix protegido directo a main; sincronizar después Desarrollo/Certificación no bloquea la verificación productiva. No se transfiere autorización entre huellas. Antes de pedir publicación se debe cerrar la revisión independiente y revalidar los gates documentales del snapshot final. Tras integración, aplicar/verificar la migración por JIT DDL separado; luego preparar comprobación productiva acotada y autorización separada de programación FG2. El JIT consumido por #275 no se reutiliza.
+
+### Corte anterior supersedido — FG2 modalidad — 2026-11-25 13:44 America/Lima
+
+Revalidación del candidato aislado sobre `main@25d013778e89fd2cb4df4fd249100ecfd804476c`; no cambió el código desde la revisión independiente ni desde las pruebas focales/E2E. La corrección mantiene modalidad válida del proveedor; el fallback desde cleansing exige identidad, hash de contenido/URL y procedencia revalidados. Si ambas fuentes son ausentes o inválidas, modalidad y calidad permanecen pendientes. Sync no inventa defaults ante cualquier registro de procedencia y conserva la equivalencia de `Híbrido` con el CHECK (`Hibrido`).
+
+Validación local terminal: suites focales de workers y controles H2, **87 passed** con una advertencia deprecada; E2E PG17/PostgREST **PASS**, log `/tmp/fg2-modality-e2e-final2.log` (SHA-256 `89e16eca2f3e5cfa75f50be754d506a760d5e26dc4e4f5cdc371a97939822c22`). El E2E demuestra fixtures sintéticos, handoff real de workers/RPC, cinco refresh, exclusión de un ID fuera de alcance, dos sin cambio, editoriales preservadas, cola Admin consultada y cero públicos del fixture; no demuestra scraping, proveedor pagado, permisos/escrituras Pro ni interfaz Admin productiva.
+
+Gates afectados: ShellCheck 0.11.0, Actionlint 1.7.12, `bash -n`, escáner de credenciales del delta y regresiones del guard de rutas **PASS** en Docker sin red. Self-test documental **PASS**; gate integral conserva **FAIL** con 348 diagnósticos heredados idénticos al baseline, cero nuevos y cero resueltos; SHA-256 de ambas listas completas `738e442d6b13b3f604376a3f274747b8208f389fa3c2712e535d5fa015527a92`. Revisión independiente del delta: sin hallazgos materiales. El escáner formal Codex Security no produjo scanId y permanece **NO EJECUTADO**; no se repitió el launcher.
+
+El material existente de #275 no contiene duración verificable de Administración (`duration_text`, `duration_months` ni evidencia por ID); sigue pendiente sin valor inventado ni relajación de calidad. No hubo lectura o escritura nueva de Pro, DDL aplicado, coste de proveedor, commit, push, PR, merge, dispatch ni cambios de flags/schedule. La programación FG2 no se activó.
+
+Siguiente operación: solicitar publicación protegida de la huella final y una disposición documental temporal limitada a esa huella/destino si el gate de Desarrollo exige conservar los 348 diagnósticos. Tras merge, el caller requiere aplicar y verificar por JIT la migración `20261125152449_fg2_enrichment_modality_provenance.sql` (SHA-256 `66061202f44ecb429caf93b41303215adb02ded0c04e7bbcae2c4a27fb0d1db2`) antes de ejecutarse. Luego hacer postflight read-only de las cinco identidades y cola Admin; solo si la modalidad sigue ausente, presentar JIT nuevo para enrichment acotado. El JIT consumido por #275 no es reutilizable. Activar Production-Scheduled-FG2 y observar su primera corrida requiere autorización separada.
+
+### H1REQ1 — FG2: propagación segura de modalidad — 2026-11-25 12:43 America/Lima
+
+Candidato local aislado desde `main@25d013778e89fd2cb4df4fd249100ecfd804476c` (tree `97e5a02c3793e667b9b90b563b29f052907a68da`), en `/tmp/fg2-modality-propagation-20261125`, rama `codex/fg2-modality-propagation-20261125`. El TL confirmó en Pro que cinco filas tenían modalidad válida en `cleansed_programs`, pero `enriched_programs.modality` y `courses.mode` nulos; no se modificó Pro ni se activó el schedule.
+
+La corrección normaliza solo Remoto, Presencial e Híbrido. La modalidad válida del proveedor prevalece; si falta o es inválida, el worker usa el valor de cleansing únicamente con identidad y procedencia verificadas y revalidadas antes de escribir. Sin ambas fuentes válidas queda nula y la calidad continúa pendiente. Sync aplica la misma normalización, respeta el CHECK de base de datos (`Híbrido` → `Hibrido`) y no completa campos de modalidad explícitamente no disponibles. Los overrides editoriales y los demás campos no se reemplazan por esta corrección.
+
+El RPC existente no persistía `metadata` del worker. El paquete agrega la migración aditiva `db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql`, que conserva firma, SECURITY DEFINER, `search_path` y EXECUTE exclusivo de `service_role`, y persiste `field_provenance` sin tabla, columna, backfill ni DML de aplicación. **No está aplicada remotamente**: debe verificarse y aplicarse con JIT en el ambiente destino antes de activar este caller; rollback queda limitado a restaurar la definición RPC anterior mediante operación JIT, después de confirmar ausencia de dependencia del caller nuevo.
+
+Docker focal sin red: **50 passed, 1 warning de deprecación**. E2E PG17/PostgREST terminal PASS: flujo inicial de seis cursos sintéticos por las cuatro estaciones; refresh de recuperación de cinco filas por Enrichment → Sync, con cleansing/harvesting no repetidos; exclusión de un registro fuera de alcance y dos sin cambio; editoriales preservadas, cero filas públicas y cola Admin consultada por RPC. El proveedor fue un mock sintético de loopback, no una llamada pagada. Esto acredita contrato local y SQL/RPC de fixture, no permisos ni comportamiento de Pro o UI Admin.
+
+El archivo sanitizado local del lote v2 se verificó por digest `db88440bf5fee02b80538668729ac302891017f01b5b5c8078c20c56f021b5c9`: contiene cinco snapshots pero el campo `cleansed.modality` está nulo en los cinco; no aporta los valores válidos reportados por el TL y no se presenta como prueba con datos reales. El E2E usa modalidades sintéticas y conserva la estructura de identidad/procedencia. La evidencia disponible de logs de #275 contiene menciones a Administración, pero no `duration_text`, `duration_months` ni postflight por identidad; su duración sigue sin demostrarse. No hubo nuevo scraping.
+
+Gates locales: ShellCheck 0.11 PASS en los tres shell scripts modificados; guard de rutas PASS; escaneo de credenciales del árbol y la migración nueva PASS; self-test documental PASS. El gate documental integral conserva **FAIL con 348 diagnósticos históricos idénticos** al `main` limpio, cero nuevos y cero resueltos; hashes de ambas listas completas `e739d874045f360b218d5590fcd0b60cb46c6c248c337cddcce308ff9e1edaa0`. La revisión estática del implementador no encontró defecto material en los paths repasados, pero no es independiente. El inspector y launcher Codex Security no iniciaron scan: el primero respondió `argument.toWellFormed is not a function`; el primer start rechazó por falta de `diffTarget`, y el start corregido devolvió el mismo error de runtime antes de crear `scanId`. No se reintentó; no se declara scanner formal PASS. Revisión independiente sigue pendiente.
+
+No hubo commit, push, PR, merge, DDL/DML o lectura nueva de Pro, proveedor pagado, dispatch, modificación de flags ni cambio de schedule. FG2 schedule sigue sin activarse. La siguiente operación es una autorización exacta para publicar este candidato, con disposición documental separada para esta huella; después de merge y antes del caller productivo se requiere JIT para aplicar/verificar la migración. La comprobación funcional posterior debe ser una lectura mínima de las cinco identidades y su cola Admin, sin repetir el enriquecimiento pagado si los valores ya se propagaron; duración de Administración y cualquier corrección de contenido siguen separadas.
+
+
+### H1REQ1 — FG2 #274: corrección local de ruta del artefacto — 2026-11-25 02:00 America/Lima
+
+`main` vigente al iniciar el hotfix: `7611696e0a61285af8b8c3a1295771f9a9fd39b1`, tree `94856e735610c555cac1ca1842ec8728f88f1198`. El run #274 validó el ZIP del artefacto #272, pero `actions/download-artifact` lo extrajo en `fg2-bounded-cohort-45342980592-1/`; el verificador buscó el manifiesto en la raíz y lo rechazó. Enrichment, Sync y CA1 quedaron omitidos; #274 no acredita recuperación funcional. La pausa de Production se verificó `true`; `AUTOMATION_ENABLED=false`.
+
+Corrección local aislada en `/tmp/fg2-recovery-manifest-path-hotfix-20261125`, rama `codex/fg2-274-artifact-path-20261125`: el único artefacto fijado se aplana con `merge-multiple: true`; verificador y orquestador consumen el mismo path raíz; archivo ausente y digest incorrecto producen motivos distintos. No se modifica el artefacto, su procedencia, hash, lote, proveedor ni configuración. La regresión focal Docker terminó **2 passed, 54 deselected**. `actionlint` pasó para `production_pipeline.yml`. El guard de rutas pasó en un snapshot temporal de validación comparado con main; no es un commit del candidato publicable. Credential scan de árbol y cinco rutas del delta: PASS. El checker imprimió `DOC_SELF_TEST_PASS`; el gate integral conserva **FAIL** con 348 diagnósticos históricos idénticos entre main/candidato, cero nuevos y cero resueltos; SHA-256 de las listas `738e442d6b13b3f604376a3f274747b8208f389fa3c2712e535d5fa015527a92`. La revisión manual del desarrollador no halló defecto adicional en el diff, pero no es independiente. `start_codex_security_prompt_only_scan` devolvió `argument.toWellFormed is not a function` antes de crear scan ID; no se reintentó ni se declara scanner PASS. No hubo nuevo dispatch ni writes Pro. Decisión pendiente para cerrar revisión: restaurar disponibilidad del MCP formal o aceptar explícitamente una alternativa de revisión manual. Después se podrá solicitar la autorización exacta de publicación a `main`. Una nueva ejecución requiere JIT propio; no se reutiliza #274.
+
 ### H1REQ1 — Guard fail-closed y prueba FG2 local — 2026-11-23 08:24 America/Lima
 
 La aprobación humana del gate Enrichment llegó después del estado terminal registrado de [FG2 #269](https://github.com/romelhc95/studiamatch/actions/runs/45116019063): `Cancelled`. No se reanudó ni se repitió. El último postflight disponible sigue indicando diez filas enriched pendientes con proveedor `mock`, Sync sin ejecutar, `PRODUCTION_WRITERS_PAUSED=true` y `AUTOMATION_ENABLED=false`; no hubo lectura remota posterior.
@@ -3635,6 +3963,502 @@ No hubo llamadas pagadas, configuración de secreto, commit, push, PR, merge, pr
 
 La huella de código revisada antes de este asiento fue `f0146d2829df2d97ade8166902c20f33eb8d8518d57d26ce644eb1b09bc689f7`, sobre Desarrollo `7741ff51585212c19cadd7d3a4bfc4d37a197e41`. Selección completa renovada en Docker sin red: **582 passed, 8 subtests, 1 warning deprecado**, más selección de callbacks **40 passed**; H2 writer scan, credenciales y guard/selector de rutas PASS. E2E PG17/PostgREST: PASS con seis cursos sintéticos, cinco pendientes por RPC Admin y cero públicos; incluye cuatro estaciones, refresh, recuperación y NO-OP idéntico sin escrituras/proveedor. Sus sitios, datos y providers son fixtures; no demuestra API real, permisos Pro ni UI Admin.
 
-El gate documental acotado PASS informa 790/790 asignaciones y 123/123 documentos activos alcanzables. El estándar integral conserva **FAIL heredado** con 348 diagnósticos históricos idénticos al baseline, cero nuevos y cero resueltos; digest de las listas normalizadas `33a2d223a356afa217f629dfea307195a9d15be50821f8d56c2b3a0b503f435b`. La revisión manual independiente encontró cero hallazgos HIGH/CRITICAL en la huella de código citada. Queda un riesgo LOW: el deadline local de lectura de cuerpo de 30 segundos no es un deadline duro del request completo antes de recibir headers. El responsable acepta volumen y costo variables por corrida sin un cap agregado de filas; el despacho manual sin manifiesto puede seleccionar la cola global pendiente. No es un presupuesto garantizado. Codex Security formal no se ejecutó y no se declara PASS.
+El gate documental acotado PASS informa 790/790 asignaciones y 123/123 documentos activos alcanzables. El estándar integral conserva **FAIL heredado** con 348 diagnósticos históricos idénticos al baseline, cero nuevos y cero resueltos; digest de las listas normalizadas `33a2d223a356afa217f629dfea307195a9d15be50821f8d56c2b3a0b503f435b`. La revisión independiente que encontró cero HIGH/CRITICAL cubrió la huella anterior `f0146d2829df2d97ade8166902c20f33eb8d8518d57d26ce644eb1b09bc689f7`; no se transfiere a la corrección local posterior de #271 ni a la regresión #265. La revisión independiente del patch final sigue pendiente. Queda documentado como riesgo heredado LOW que el deadline local de lectura de cuerpo de 30 segundos no es un deadline duro del request completo antes de recibir headers. El responsable acepta volumen y costo variables por corrida sin un cap agregado de filas; el despacho manual sin manifiesto puede seleccionar la cola global pendiente. No es un presupuesto garantizado. Codex Security formal no se ejecutó y no se declara PASS.
 
-El siguiente cambio en esta nota solo actualiza el registro factual de resultados; no modifica código funcional. La estimación publicada para OpenAI sigue siendo ilustrativa y el fallback Cloudflare tiene costo separado. No se configuró `OPENAI_API_KEY`, no se hizo llamada pagada ni operación remota. El candidato continúa **NO-GO productivo**; publicación y cada gate de secreto, smoke real, dispatch y habilitación programada siguen separados.
+En el corte anterior, la nota solo registró resultados y no modificó código funcional. La estimación publicada para OpenAI sigue siendo ilustrativa y el fallback Cloudflare tiene costo separado. En un mensaje posterior Romel informó que agregó `OPENAI_API_KEY` a `Production-Scheduled-FG2`; este registro no vuelve a verificar ese entorno y no confirma la configuración de `Production` manual. No se hizo llamada pagada ni operación remota. El candidato continúa **NO-GO productivo**; publicación, smoke real, dispatch y habilitación programada conservan sus gates.
+
+### FG2 #271: causa del lote vacío y corrección local — 2026-11-23 21:35 America/Lima
+
+Run [#271](https://github.com/romelhc95/studiamatch/actions/runs/45306581418), SHA `b0894ea0088be3756b0375af7d094e0989535d6b`, terminó `FAILURE`. El preflight pasó; el subprocess harvester terminó exit 0 con cero HTTP, cero URLs únicas y manifiesto sin entradas. La postcondición de cohorte vacía detuvo el flujo correctamente: cleansing, enrichment, sync y CA1 quedaron `SKIPPED`. No hubo llamada OpenAI ni evidencia de enriquecimiento productivo. La pausa quedó restaurada/verificada como `PRODUCTION_WRITERS_PAUSED=true`; `AUTOMATION_ENABLED=false`. Postflight por IDs confirmó sin cambios las ocho filas refresh existentes y ninguna nueva fila para las dos fuentes; no se revirtieron estados.
+
+La causa se reprodujo sin red usando el snapshot sanitizado del preflight y blobs GitHub del SHA de main. Las dos páginas semilla de catálogo se transformaron en `new_discovery` de detalle: la política de semilla las admite como `catalog_source`, pero la ruta de runtime las evaluaba como `course_detail` y ambas resultaban `not_allowed_by_profile`. Las ocho entradas `refresh_existing` estaban en `processed`; `_load_existing_urls()` las quitaba de las URLs ya conocidas, pero el flujo `sitemap_bfs` manual no las incorporaba al conjunto a procesar. El lote mezclaba fuentes y detalles en un mismo alcance, y el manifiesto además exigía incluir semillas de origen dentro del alcance de cursos.
+
+En `/tmp/fg2-run271-local-fix-20261123` se preparó una corrección local aislada desde el snapshot de main. El manifiesto liga las semillas al perfil, pero el `scope` contiene únicamente URLs de detalle exactas; el harvester valida esas URLs con la política de curso y consume solo ese alcance. Así se reencolan los refresh `processed` tras verificar identidad y estado, y un catálogo incluido por error como `new_discovery` se rechaza antes de HTTP o escritura. Docker `--network none`: E2E de entrypoints y handoffs, **3 passed** (hardcoded compatible, `sitemap_bfs` con fuente separada, lote con fuente mal clasificada rechazado sin HTTP ni escrituras); módulos afectados `test_fg2_bounded_run.py`, `test_fg2_bounded_orchestration.py`, `test_fg2_bounded_workers.py` y `test_fg2_bounded_workflow.py`: **228 passed, 1 warning deprecado**. Los resultados son fixtures; no prueban disponibilidad institucional, OpenAI real, gasto, permisos Pro ni ejecución productiva.
+
+El E2E PG17/PostgREST de este arreglo terminó PASS antes de añadir la regresión específica de #265; el cambio posterior solo toca una prueba y este registro, por lo que el código de los entrypoints y el harness no cambió. Reutilizo esa evidencia para el mismo comportamiento, sin atribuirla al proveedor OpenAI real, a permisos Pro ni al run productivo. Para otro piloto hace falta un manifiesto fresco ligado al SHA integrado que separe fuentes de candidatos de detalle, sin convertir páginas fuente en cursos. No se autorizó otro dispatch; la autorización de #271 está consumida. FG2 sigue **NO-GO funcional en producción** hasta una corrida nueva autorizada que llegue correctamente a cleansing y enrichment con resultados reales; no se declara cierre H1.
+
+### Comparación causal de FG2 #265 y #271 — 2026-11-23 21:49 America/Lima
+
+El TL pidió no equiparar los dos lotes vacíos por compartir `no_op`. Ambos runs terminaron sin trabajo: #265 corrió en `b306c990087fd9d3a6eeb55c600d0d9595fddf16`, institución ULima, y #271 en `b0894ea0088be3756b0375af7d094e0989535d6b`, institución Certus. Para #265 se reutilizaron el log sanitizado SHA-256 `4bbe05d06ec0757120617b126fc8aa3a7ffc893915aecc1946e3eeea8a606883` y el artefacto ID `14590821539`, SHA-256 `48ac6deec0eae685e8936faf509aefcbce70603cd0e729f2832cb79e2d7fb726`; el artefacto confirma `entries=0`, `discovery_rows=0`, `blocked_staging_rows=0`. El TL confirmó sobre el preflight de #265 que sus diez semillas hardcoded caían bajo `/pregrado/`, excluido por el perfil. El subprocess devolvió exit 0, cero requests; el guard de cohorte vacía detuvo correctamente las estaciones siguientes. No fue una respuesta HTTP de bloqueo ni una falla de OpenAI.
+
+La causa de #265 fue divergencia entre preflight y runtime en el código de `b306…`: `FG2ApprovedLotManifest`/`validate_controlled_profile()` validaba las semillas por forma, origen y pertenencia al perfil, pero aún no aplicaba la política compartida de exclusiones a la selección aprobada; el selector de `master_orchestrator.py` pasaba esa selección exacta al preflight. Después, `universal_harvester.py::_is_valid_crawl_url()` sí aplicaba `exclusion_patterns`, descartaba todas las URLs y dejaba que la postcondición rechazara la cohorte vacía. En la base `b089…` del candidato actual, la misma política ya valida cada semilla hardcoded seleccionada y falla antes de iniciar I/O cuando el lote completo está excluido. La regresión nueva `test_fg2_265_approved_ten_seed_lot_is_rejected_when_profile_excludes_all_details` reproduce las diez semillas sintéticas y comprueba tanto la selección automática como la selección del lote aprobado.
+
+La causa de #271 es distinta: dos semillas de catálogo se confundían con páginas de detalle en el camino manual `sitemap_bfs`, y ocho entradas `refresh_existing` con staging `processed` no se reincorporaban al conjunto a cosechar. El fix local separa `seed_urls` de `scope` de detalle y revalida/reencola los refresh con identidad y hash previos. La regresión de workflow ejecuta el caso de fuente mal clasificada y lo rechaza antes de HTTP/escrituras; el caso válido pasa el refresh por las estaciones. No se cambiaron exclusiones para forzar candidatos ni se mutaron estados productivos.
+
+Validación incremental en Docker sin red: la regresión específica #265 pasó **1/1**; el módulo completo `tests/test_fg2_bounded_run.py` pasó **79/79** (incluye la nueva regresión; una advertencia deprecada de PyPDF2). Se reutilizan los otros módulos del corte anterior, **228 pruebas PASS**, porque sus archivos e inputs no cambiaron; el acumulado incremental de los módulos afectados es **229 PASS**. También se reutiliza el E2E PG17/PostgREST ya completado sobre el mismo código funcional y harness, incluida la recuperación de refresh `processed`, la estación de enrichment sintética y la consulta RPC de cola Admin. Ese E2E no demuestra tráfico institucional, proveedor OpenAI pagado, permisos de escritura Pro ni interacción visual Admin. No hubo nueva lectura/escritura Pro, requests institucionales, llamada a proveedores, DML, retry ni dispatch.
+
+El gate documental acotado vigente volvió a pasar `DOC_SELF_TEST_PASS`/`DOC_GATE_PASS` con 790/790 fuentes asignadas y 123/123 documentos activos alcanzables. El estándar integral se ejecutó en el snapshot base y en el candidato: ambos conservaron **FAIL con 348 diagnósticos**, listas ordenadas idénticas, cero nuevos/cero resueltos; SHA-256 común `e739d874045f360b218d5590fcd0b60cb46c6c248c337cddcce308ff9e1edaa0`. Solo se amplió a 10.000 el límite de impresión en copias temporales del checker para comparar la lista completa; el checker versionado se restauró byte a byte en ambos snapshots. No se afirma PASS integral.
+
+La revisión independiente de solo lectura del diff `b800a822…` → `c301f335…` inspeccionó el workflow manual, la validación del artefacto #272, la identidad del manifiesto nuevo, los cinco IDs, la exclusión ambigua y las revalidaciones previas a Enrichment/Sync; no encontró hallazgos materiales. Desde ese review solo se corrige esta frase documental, sin cambios de código. El scanner formal Codex Security no se ejecutó: `inspect_codex_security_setup` y el launcher devolvieron `argument.toWellFormed is not a function` antes de crear un `scanId`; no se marca PASS. La huella queda preparada localmente, sujeta a que los gates del último registro terminen y a autorización de publicación.
+
+### FG2 #272 — recuperación local de Enrichment → Sync — 2026-11-24
+
+- Candidato aislado `/tmp/fg2-recovery-git-main-b800`, rama `codex/fg2-recovery-enrichment-20261124`, base `main@b800a82225496be9b098024c7f30020da70e8584`; el worktree/WIP original se conserva. La ruta agrega un modo manual opt-in que valida el artefacto inmutable #272 (run `45342980592`, intento 1, SHA histórico `9dd7962ae50822d5bc1bbf56b375fa199209f3ff`, artefacto `14896234555`) y crea un manifiesto nuevo ligado a cada dispatch actual. No vuelve a ejecutar HTTP ni cleansing; ejecutaría los workers existentes Enrichment, Sync y CA1 en jobs separados. Rechaza mezclarlo con una cosecha nueva, no se activa en schedule y revalida antes de producir el manifiesto el perfil, lote, snapshots, aliases, hashes y referencias downstream.
+- El lote de cinco IDs sigue siendo **propuesta**, no autorización vigente. La sexta identidad ambigua se excluye y requiere decisión/conciliación; dos cursos sin cambios quedan fuera. No hay reset, DML, migration nueva ni cambios Pro. El run #272 y su autorización no se reutilizan para una ejecución productiva.
+- Docker: selección Python de CI **596 passed, 8 subtests passed**; prueba focal de workflow **33 passed**; compilación Python y pruebas de credenciales/escritores sin hallazgos. E2E PG17/PostgREST terminal **PASS** (`/tmp/fg2-recovery-validation-20261124/e2e-pg17-postgrest-final.log`): cinco refresh sintéticos atraviesan Enrichment→Sync, una identidad ambigua permanece intacta, dos sin cambios se excluyen, la cola Admin contiene los cinco pendientes, overrides editoriales se conservan y `courses_public_effective=0`. También conserva el E2E de cuatro estaciones y fallos/recuperación anteriores. Proveedor OpenAI es solo una frontera HTTP sintética loopback; el ensayo completo usa datos sintéticos, red interna sin egress y PostgreSQL efímero. No acredita Pro, gasto, proveedor real, scraping institucional ni UI Admin.
+- La última ejecución de fixture corrigió dos defectos del harness demostrados por sus fallos previos: el bucle de enrichment trata correctamente el límite `None` del scope exacto y una aserción SQL cierra el bloque `DO`. Los fallos previos fueron locales y quedan supersedidos por el E2E terminal PASS; no se interpretan como fallos productivos.
+- Este trabajo no hizo commit, push, PR, merge, dispatch, lectura/escritura Pro, scraping institucional, llamada de proveedor real ni cambio de flags. FG2 continúa sin aceptación funcional productiva y H1 no está cerrado. La próxima operación productiva requiere promoción autorizada y un JIT nuevo ligado al SHA real de `main`, perfil y snapshots frescos, lote definitivo, presupuesto de proveedor, concurrencia, efectos, gates Production, parada, postflight por ID y restauración de pausa.
+
+### FG2 #272 — reconciliación del artefacto diferido y corrección local — 2026-11-24 21:16 America/Lima
+
+La lectura del ZIP auténtico de #272 (run `45342980592`, intento 1, SHA de origen `9dd7962ae50822d5bc1bbf56b375fa199209f3ff`, artifact `14896234555`, ZIP SHA-256 `a313fbcbcece66f61e66a91d174126051a26e4d8461327514912243b16ee4864`) confirmó manifiesto SHA-256 `5bb5f594b3e49c1369cd50d233db72b852e1ca3d48d8451a4a523ca7c50c0450`: resultado institucional `deferred`, 7 solicitudes, 7 URLs únicas, 6 entries y 8 discovery rows. El builder integrado rechazaba este caso porque exigía `complete` y 8/8; la regresión Docker RED reprodujo ese rechazo antes de corregirlo.
+
+La corrección acepta la condición institucional `deferred` solo para este artefacto fijado y exige continuidad por fila. Los hashes no son intercambiables: `discovery_rows.content_sha256` es el contenido previo al harvesting; `entries.content_sha256` es el contenido crudo persistido después; el snapshot fresco actual debe seguir igual al hash del entry. El hash de URL de discovery refleja la solicitud; el de entry refleja la URL almacenada, y pueden diferir por alias/canonicalización. `cleansed_url_sha256` identifica la URL del registro cleansed, no su contenido. No hay digest histórico del contenido cleansed; la continuidad se prueba por ID, staging FK, institución, URL canónica, estado y relación a enriched. Si falta una relación o el contenido actual diverge, la fila se rechaza. El entry sexto se marca fuera del nuevo scope; las dos discovery-only no se convierten en cursos ni se recuperan.
+
+Candidato aislado `/tmp/fg2-deferred-recovery-20261124`, base/main `467406edcb1ea70ada36036c73d024110ed4a5a5`, sin commit ni refs remotas. El E2E terminal en Docker PG17/PostgREST usa la misma forma diferida con datos sintéticos, crea identidad de run/SHA nueva y comprueba cinco refresh por Enrichment→Sync, una entrada fuera del scope, dos discovery-only sin cambios, 12 bindings/proveniencias inválidos rechazados, fallo de proveedor sin persistencia y fallo de escritura sin efectos confirmados. Postflight local: editoriales preservadas, 0 públicos, cola Admin verificada; el proveedor es mock HTTP loopback. No acredita Pro, API real, coste, scraping, UI Admin ni ejecución funcional productiva.
+
+La selección Python vigente de CI terminó **618 passed, 8 subtests passed**, más la ejecución adicional del workflow de callbacks **40 passed**; incluye compilación Python, scan de writers/credenciales y protected-path regressions. En el primer intento de esa selección, el guard encontró que el contenedor aislado no veía un blob histórico R19 por el montaje parcial de Git; al montar el almacén histórico en solo lectura, el guard pasó y la repetición completa terminó satisfactoria. La primera selección tras corregir el fallback local del SHA detectó una expectativa antigua (`b800…`); se actualizó a la base actual (`467406…`) y la repetición completa pasó. Se conserva el log final en `/tmp/fg2-deferred-recovery-20261124/python-ci-current.log` y el fallo de expectativa obsoleta como evidencia histórica local.
+
+No se leyó el perfil privado ni se calculó un digest de Pro. La consulta de metadatos no encontró una función agregada de hash permitida. Para fijar el JIT, TL debe entregar solo el digest desde una vía autorizada o aprobar el diseño de una lectura agregada que no exponga campos privados; no se hace fallback a una selección completa. El lote de cinco sigue siendo propuesta, sin snapshots actuales ligados a un nuevo SHA/run, sin coste máximo agregado de proveedor y sin autorización de otro dispatch. FG3 #135 está terminal; no requiere cancelación y su concurrencia se verificará solo al preparar el JIT. FG1/FG3 y la limpieza de workflows no se modifican.
+
+### FG2 #272 — corte final local de recuperación diferida — 2026-11-24 21:56 America/Lima
+
+El E2E terminal actual (`/tmp/fg2-deferred-recovery-e2e-final-20261124-r1.log`, exit 0) usa un artefacto sintético con la forma autenticada/sanitizada de #272: institución `deferred`, 7 solicitudes/7 URLs únicas, seis entries y ocho discovery rows. El artefacto original permanece inmutable. La nueva ejecución sintética `9000005` sobre `main@467406edcb1ea70ada36036c73d024110ed4a5a5` recibió manifiesto SHA-256 `95fd5025b2a9d5bae2770e05cbe9d7ce5ce50ccb6624436ec492ab35e9b95174`, sin HTTP ni cleansing; las cinco identidades recuperables pasaron Enrichment→Sync, una quedó fuera del lote y dos discovery-only no se procesaron. Postflight PG17: cinco sincronizadas, overrides/estado editorial preservados, cola Admin verificada y cero cursos públicos. Los errores de proveedor y escritura, bindings alterados, replay, Sync mock y cambios de identidad/hash/estado se rechazaron sin efectos confirmados.
+
+La regresión ahora diferencia el discovery histórico del manifiesto de recuperación: los ocho discovery rows y sus hashes solo se conservan dentro de `recovery_source.row_evidence`; el manifiesto nuevo tiene cero discovery rows porque esta ejecución no descubre. Para las seis filas origen se comprobó por pares la diferencia entre hash de contenido previo de discovery y hash crudo post-harvest del entry; seis aliases de URL también producen distintos digests de solicitud/URL almacenada. El snapshot actual debe conservar el hash del entry y las relaciones por ID; no se afirma hash de contenido cleansed porque ese digest no existe en el contrato. Una ruta con discovery nuevo fabricado se rechaza.
+
+La selección Python completa de `security-audit.yml` en Docker (`--network none`, caché bytecode temporal, almacén histórico Git en solo lectura) terminó **618 passed, 8 subtests passed** y la selección de callbacks **40 passed**. Compilación, writer scan, credential regressions y protected-path guard pasaron. ShellCheck 0.11 sobre `tests/fg2_full_pipeline_pg17/run.sh`: PASS. Pytest reportó la advertencia conocida de deprecación PyPDF2 y una advertencia de caché no escribible por montar el repo de solo lectura; ninguna prueba falló. Los intentos iniciales de infraestructura (shell inexistente, caché pyc read-only y objeto histórico no montado) no llegaron a completar la suite; el resultado terminal anterior corresponde al comando corregido.
+
+Este E2E usa PostgreSQL 17/PostgREST efímeros, webs y proveedor loopback sintéticos, red Docker interna sin egress y no escribe Pro. No prueba disponibilidad de Certus, acceso/permisos/coste del proveedor real, snapshots vigentes ni UI visual Admin. No se leyó el perfil privado. No existe ruta agregada autorizada verificada que devuelva solo su digest; TL debe entregar el hash por canal autorizado o aprobar una solución agregada que no exponga campos. Sin ese digest y snapshots frescos no se puede fijar el lote JIT. Codex Security diff scan y comparación documental integral para este corte siguen pendientes; no se atribuye PASS. No hubo commit, push, PR, merge, SQL, dispatch, scraping institucional, proveedor pagado, flags ni DML Pro. FG2 sigue sin GO funcional productivo.
+
+### FG2 #272 — cierre de gates locales y revisión del corte — 2026-11-24 22:13 America/Lima
+
+Base `main@467406edcb1ea70ada36036c73d024110ed4a5a5`; el candidato continúa en checkout aislado y contiene 11 rutas rastreadas, sin archivos no rastreados no ignorados. La selección completa Python de `security-audit.yml` se ejecutó en Docker con `/bin/bash`, `PYTHONPYCACHEPREFIX` temporal escribible, red externa deshabilitada y almacén Git histórico de solo lectura: **618 passed, 8 subtests passed** y selección adicional de callbacks **40 passed**. El mismo log muestra compilación Python, H2 writer scan, regresiones de credenciales y protected-path guard en PASS. Hash de `/tmp/fg2-deferred-recovery-python-ci-final-20261124.log`: `57562031a0d822013018fbfbf6c256678ef153ac44934903a790b345027434c8`. Advertencias: deprecación PyPDF2 y pytest cache del checkout de solo lectura; no hubo fallos. Los intentos previos que terminaron antes de arrancar o completar pytest no cuentan como resultados del candidato.
+
+Se conserva el E2E terminal PASS del mismo contenido y sin repetirlo: `/tmp/fg2-deferred-recovery-e2e-final-20261124-r1.log`, SHA-256 `743b3c016578ffa8ebda6dc7b427d3278e426f283c779ad1b064fb6731a20409`. Su límite sigue siendo DB PG17/PostgREST, webs y proveedor loopback sintéticos, sin egress; no prueba proveedor real, permisos/coste Pro, scraping institucional ni la UI visual Admin. ShellCheck 0.11 para `tests/fg2_full_pipeline_pg17/run.sh` PASS porque su entrada no cambió desde la validación aceptada.
+
+El test de estado/documentación en Docker terminó **8 passed**. El gate documental acotado `--self-test --candidate-manifest` sigue PASS (`DOC_SELF_TEST_PASS`, `DOC_GATE_PASS`): 793/793 fuentes asignadas, 123/123 documentos activos alcanzables y seis comprobaciones remotas pendientes. El estándar integral conserva **FAIL** en snapshots Git limpios de base y candidato: 348 diagnósticos concretos cada uno, listas ordenadas idénticas, cero nuevos y cero resueltos; SHA-256 común de listas `33a2d223a356afa217f629dfea307195a9d15be50821f8d56c2b3a0b503f435b`. El intento anterior sobre el worktree con `.pytest_cache` ignorado dio cinco filas menos por artefactos locales y se descarta; esos archivos no pertenecen al patch. Para listar todos los diagnósticos se usaron copias temporales del checker con root explícito y límite de impresión elevado; la lógica de detección del checker del repositorio no cambió. Los logs base/candidato están en `/tmp/fg2-doc-comparison-out-20261124/`.
+
+La revisión estática independiente del diff fue completada por un revisor `security-auditor` separado, contra esta base y sin ejecutar suites: **sin hallazgos materiales**. Revisó procedencia diferida `7/7`, evidencia individual, significados de hashes, relaciones/estados y gates Enrichment→Sync→CA1. Limitación: no volvió a leer/recalcular el ZIP original; su digest y estructura se conservan de la comprobación autenticada anterior del TL. El escáner formal Codex Security sigue **NO EJECUTADO**: la inspección del target devolvió `Transport closed` antes de crear scan ID, y no se atribuye PASS ni se repite el launcher. Esta limitación formal queda visible; no invalida la revisión independiente registrada.
+
+Resultado **GO local para solicitar revisión/publicación protegida**, no GO productivo: hash del lote futuro, snapshots, digest de perfil, coste real y autorización JIT siguen pendientes y deben recalcularse tras llegar el código a main. No hubo commit, push, PR, merge, SQL, dispatch, scraping institucional, proveedor pagado ni cambio de flags o datos Pro.
+
+## FG2 #291 — postflight y replay completo local — 2026-12-04
+
+El run natural #291 permanece **FAIL**; no se repitió. Se corrigió localmente
+el postflight para comparar por ID los siete bindings protegidos antes y
+después y permitir solo las transiciones `processed→pending` respaldadas por
+la entrada exacta del manifest/CAS. Los rechazos de cambio de ID, dueño, URL,
+hash, estado o alias, duplicados y lineage ausente tienen regresiones propias.
+Las capturas de respuesta ahora usan namespace por fase, fuente e invocación,
+para evitar colisiones entre procesos con contador reiniciado; los artefactos
+se crean privados y el ledger no incluye secretos ni cuerpos.
+
+El replay Docker con PostgreSQL 17/PostgREST aislados terminó dos pasadas de
+Harvesting→Cleansing→Enrichment→Sync→Admin, además del probe de fallback. La
+primera pasada procesó 19 entradas y la segunda 10; la primera creó un curso
+`pending_review`, y la segunda no duplicó cursos. Los overrides editoriales
+se conservaron y `public_created=0`. El fallback loopback ejercitó un fallo
+OpenAI sintético seguido de una respuesta Cloudflare sintética, una vez y sin
+persistencia. No hubo HTTP externo, proveedor real ni escrituras Pro. Los
+logs y capturas de solo lectura están en
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T042240Z-aa08bce2`
+(63 archivos, todos modo 0600). Los IDs internos del replay son
+`291123001`/`291123002`; los manifests tienen SHA-256
+`f01b818b0339d45c972d7706f94e58ca4623fb0e2bd465ff773e7b90d3ffd290` y
+`57a97309f8a28e148c2e019782cadb97cd7d25ff2d6d7f0bda98e12779c1ded4`; los
+snapshots de ambas pasadas tienen SHA-256
+`9347fdc918b7360b98e088c91a334fef1284e73e1315f645c6ac9e3df3e6e357` y
+`2fc32d7e77d7e30226c4f07875b9e9b2150666cf5aa657cc5d7e7e51c4b538fe`.
+
+El snapshot local ligado a main `c0bf60cb66cae83718c4e8463dae12e90d82cf56`
+seleccionó cuatro fuentes. Cibertec y UTEC completaron sus entradas sintéticas;
+New Horizons quedó bloqueada por cinco filas históricas `processing` y Lima
+quedó parcial por una identidad ambigua. Por eso `complete_cohort=false` y
+`real_source_coverage=NOT_PROVEN`: el replay no se presenta como cierre
+funcional ni como prueba de sitios/proveedores reales.
+
+Validación Docker del conjunto FG2 afectado: **694 passed, 8 subtests passed**,
+una advertencia de deprecación PyPDF2; la revalidación focal posterior a la
+edición documental pasó **78/78**. El protected-path guard admitió el set FG2
+exacto y rechazó vecinos; el selector documental R21 pasó en 853/853 fuentes
+asignadas y 129/129 documentos activos alcanzables. El checker documental
+integral sigue **FAIL348**: comparación limpia base/WIP, listas completas
+idénticas, cero nuevos/resueltos; SHA-256 normalizado
+`dfa59500cc19e03fc28cc3406dcbe8e40b4372d7ff2336341ff80ab9f48cc6ea`. El
+scanner Codex Security formal sigue **NO EJECUTADO**.
+
+El paquete queda local y sin commit/push/PR. Falta revisión TL del candidato y
+una nueva autorización de tráfico exacta, porque la invocación real anterior
+469f ya se consumió y no se transfiere al WIP nuevo. No hay autorización de
+merge, Pro/SQL/DML, dispatch, gasto, flags o scheduler; la primera ejecución
+natural corregida sigue pendiente.
+
+Para la solicitud nueva de egreso se redujeron los límites a los mínimos
+respaldados por la evidencia existente: 25 GET/10 por host en la primera
+pasada, 16 GET/10 por host en la segunda, hasta 19 llamadas por proveedor en
+la primera Enrichment y 10 por proveedor en la segunda, más un único probe
+Cloudflare aislado. La política y el ledger verifier rechazan topes mayores;
+la estimación variable es USD 0,225128 con supuestos conservadores de tokens,
+sin techo monetario duro. El freeze de identidad y los siete digests se guarda
+fuera del repositorio para no alterar la huella que calcula; su loader valida
+presencia/permisos y no imprime valores de bindings.
+
+Al ajustar esas cotas, la suite focal de política de egreso, readiness,
+resumen de manifest y presupuesto de segunda pasada terminó **75 passed** en
+Docker (una advertencia de deprecación PyPDF2). Incluye rechazo por código
+estable al exceder el total/per-host HTTP y las llamadas por proveedor; no
+hubo tráfico externo. La ejecución anterior de 694 tests y el replay de dos
+pasadas siguen siendo evidencia del código runtime sin cambios; el efecto
+nuevo se valida focalmente. La comparación documental integral se volvió a
+ejecutar en snapshots limpios tras actualizar las notas y la matriz: base y
+candidato conservan **FAIL348**, con listas completas idénticas y cero
+diagnósticos nuevos o resueltos. Los logs y su hash normalizado están
+registrados en la ficha canónica del pipeline.
+
+ShellCheck 0.11.0 verificó `run_current_snapshot_selector.sh` con los tres
+includes seguidos, incluido `real_service_rehearsal.inc.sh`; terminó exit 0
+sin suprimir SC2034. Esto acredita el uso de `egress_net_id` por el cleanup
+del wrapper, no una ejecución de la vía con tráfico real.
+
+El preflight local de variables del schedule terminó exit 0 en PG17/PostgREST
+aislados. Extrajo el workflow versionado y produjo una primera matriz de
+1.149 filas; esa versión quedó sustituida al integrar la regresión agregada y
+la trazabilidad final. La matriz vigente contiene 1.157 filas, 76 entradas de
+entorno y cero variables sin resolver; separa los valores
+efectivos locales de las diferencias frente a Actions y marca los bindings
+secretos por presencia sin guardar sus valores. La simulación usó
+`rotation_prefix`, `main`, IDs locales distintos `291000100`/`291000200`, flags
+de schedule y workers reales con la base local; no fingió un evento de
+GitHub. Los guards rechazaron variables ausentes/incorrectas, pausa, ref/evento
+incorrectos, recuperación manual, `reviewed_exact`, destino Pro, drift de
+árbol/hosts/digests y consentimiento faltante antes de red. La matriz está en
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/local-schedule-variable-rehearsal-20261204T044500886929621/schedule-variable-matrix.json`
+(modo 0600). El runner terminó `PARTIAL_NOT_GO`: el selector leyó el snapshot,
+pero el transporte de harvesting simulado se denegó antes de abrir socket y
+ambos manifiestos quedaron vacíos. Cleansing, Enrichment, Sync y CA1 validaron
+sus gates y recibieron esos manifiestos vacíos, por lo que sus resultados son
+NOOP y no procesamiento funcional. No hubo HTTP, llamadas de proveedor,
+escrituras Pro ni cambios de estado local; este preflight no reemplaza el E2E
+sintético con entradas descrito arriba ni el siguiente ensayo real autorizado.
+
+## Revisión incremental del presupuesto agregado y replay — 2026-12-04
+
+La política local de egreso reserva cada GET, POST de proveedor y escritura de fixture en un estado compartido por proceso y fase. Los workers reciben el mismo archivo privado montado desde el runner; `flock` serializa la reserva, que queda persistida y sincronizada antes de entregar el permiso al emisor. La identidad liga el digest de efectos y la fase. Un reinicio no reinicia ni devuelve cupos, y un estado corrupto, cambiado o con límites distintos falla cerrado. La prueba `test_shared_budget_is_consumed_by_two_processes_and_overflow_never_reaches_sender` inicia dos procesos concurrentes contra un presupuesto GET de dos: ambos reservan y alcanzan un emisor falso sin red. Un tercer proceso nuevo rechaza con `web_request_budget_exhausted`; el registro del emisor conserva exactamente dos líneas. El mismo mecanismo se usa para HTTP por host, OpenAI, Cloudflare y escrituras locales; los verificadores de postflight comparan los contadores persistidos con el tope de cada fase.
+
+La reproducción PG17/PostgREST más reciente está en `/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T071054Z-1ca08c67`. El ensayo previo de variables scheduled dejó timestamps `last_harvest_at` en la base PG17 descartable antes del replay; por eso la segunda ejecución vio una exclusión de frescura distinta. El runner ahora restaura la fixture completa desde el snapshot combinado inmutable antes del E2E, vuelve a comprobar siete bindings protegidos y deja intacto Pro.
+
+El selector sigue mostrando bloqueos reales del snapshot, sin limpiar ni forzar estados: primera pasada, cuatro fuentes y 19 entradas; New Horizons queda bloqueada por cinco filas protegidas `processing` y cero HTTP, mientras Lima es parcial por dos identidades URL ambiguas. Segunda pasada, el selector natural vuelve a evaluarse y selecciona tres fuentes/10 entradas; Lima y Certus quedan fuera por frescura (>50 filas recientes). Las otras exclusiones se enumeran una a una en `first-current-state-capture.log` y `second-current-state-capture.log`; no se infieren como éxitos. La salida Admin conserva revisión editorial manual, crea un curso `pending_review` en la primera pasada, cero cursos públicos y no duplica en la segunda; los siete bindings protegidos permanecen iguales.
+
+La matriz workflow exacta guardada en `evidence-preflight/schedule-variable-matrix.json` contiene 1.157 filas y 76 variables de entorno, con cero variables sin resolver; sus valores de schedule son simulados localmente y no prueban Settings remotos. La regresión `test_shared_openai_budget_serializes_processes_before_provider_sender` inicia dos procesos concurrentes con un límite compartido de una llamada: uno alcanza el emisor falso y el otro recibe `openai_call_budget_exhausted` antes de enviar; no abre sockets. El caso web separado permite exactamente dos GET entre dos procesos y rechaza el tercero antes del emisor. El test OpenAI focal terminó 1 PASS y el conjunto afectado 717 PASS, una advertencia PyPDF2.
+
+El replay de dos pasadas usa respuestas loopback sintéticas, cero HTTP externo, cero llamadas reales a proveedor y cero escrituras Pro; `complete_cohort=false` y `real_source_coverage=NOT_PROVEN`. El preflight del entrypoint scheduled queda `PARTIAL_NOT_GO`: ambos manifiestos vacíos y estaciones posteriores NOOP. La suite afectada del WIP terminó 717 PASS y una advertencia deprecada de PyPDF2. Esta evidencia es local/sintética, no constituye GO funcional ni aceptación del run #291.
+## FG2 — estado local del cierre #292 (2026-12-04)
+
+La corrección local de #292 preserva la grafía original de URL al construir el
+CAS de `staging_raw`; se distinguió del incidente #291 de cola/identidad. La
+regresión reproduce el rechazo con el selector anterior y la promoción exacta
+con el candidato. En la copia local, la ambigüedad de dos aliases de Lima solo
+se resuelve cuando una única fila tiene lineage completa; un tercer alias o
+cualquier drift bloquea sin escritura. Las cinco filas New Horizons
+`processing` siguen protegidas en Pro. El SQL status-only preparado fue
+ensayado exclusivamente en PG17 desechable, con marcador local redactado para
+representar los payloads que el snapshot saneado omite; idempotencia y
+preservación de columnas pasaron. Falta autorización DML para cualquier cambio
+Pro.
+
+El replay PG17 sintético posterior a esa transición local completó dos
+rotaciones, todas sus fuentes/estaciones y Admin; el resumen por subprocess
+confirmó `complete_cohort=true` en ambas pasadas, cotejando IDs y progreso.
+Se generaron cursos pendientes de revisión editorial, sin publicación automática.
+La corrida no usó tráfico ni proveedores reales, no escribió en Pro y no sustituye
+el ensayo real autorizado anteriormente consumido. El request nuevo debe ligar candidato/snapshot,
+selector, hosts, límites y siete digests recalculados luego de resolver la
+operación DML pendiente. La afirmación anterior de que FG2–FG3 requiere una
+lease DB fail-fast/fencing queda rectificada por la evaluación de concurrencia
+documentada en la ficha de pipeline: el grupo compartido de Actions ya excluye
+los workflows participantes; el gate de environment limita la espera a 30 días,
+aunque puede bloquear operativamente al otro flujo. No se separan grupos ni se
+añade una lease en este WIP. No declarar GO funcional ni GO integral. FAIL348 permanece FAIL;
+Codex Security formal NO EJECUTADO.
+
+## FG2 — actualización de replay y cobertura honesta — 2026-12-04
+
+El replay más reciente, renovado tras corregir la clasificación del postflight,
+está en `/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T183234Z-d41590f9`.
+En PG17 desechable, primera pasada: 4 fuentes, 25 entradas y 6 cursos
+`pending_review`; segunda selección natural: 3 fuentes, 15 entradas y cero
+duplicados nuevos. Cleansing, Enrichment, Sync y Admin pasaron; cero cursos
+públicos, el estado editorial manual quedó preservado y los bindings protegidos
+no se alteraron. Todo el tráfico web y ambos proveedores fueron loopback
+sintéticos; fallback: una respuesta Cloudflare sintética, cero OpenAI, cero
+HTTP externo, cero llamadas reales a proveedor y cero escrituras Pro.
+
+Admin ahora registra `selected_source_manifest_coverage=PASS` separado de
+`real_source_coverage=NOT_PROVEN` para `synthetic_loopback`. La suite Docker de
+los 12 archivos afectados terminó **533 PASS**, con una advertencia deprecada
+de PyPDF2; el subconjunto de verificadores Admin/política de egreso terminó
+**117 PASS**. Las ocho regresiones focales de #292, estados `processing` y
+alias también están incluidas en el total y terminaron **8 PASS** al aislarse.
+La salida sintética no se llama cobertura real. El preflight distinto del
+entrypoint scheduled continúa **PARTIAL_NOT_GO**: falló antes del socket,
+manifiestos vacíos y etapas posteriores NOOP; no se convierte en éxito porque
+el replay PG17 usa fixtures.
+
+El fallo real #292 fue reconstruido como rechazo de staging durante el CAS: el
+selector previo sustituía la URL persistida con barra final por su alias
+normalizado y el filtro exacto no encontraba la fila. La regresión demuestra
+el rechazo de la implementación anterior y la promoción única con el
+candidato, preservando URL, canonical/effective y owner. Es distinto del
+bloqueo #291 por filas protegidas/identidad.
+
+La reparación status-only de cinco filas New Horizons se ensayó solo en PG17,
+con SQL SHA-256
+`789f175fa330c193f7af137e86cf837da474e62aa75effb8bf2d706923ddc5c6`:
+5/5 `processing→discovered`, los demás campos iguales, cero descendientes, alias
+ignorado protegido y retry de 0 cambios. En Pro siguen protegidas; no se
+infiere stale ownership solo por `created_at`. El owner de Lima tiene una
+única lineage completa y el candidato conserva el alias adicional sin
+escribirlo; tres aliases, drift, owner incorrecto o lineage parcial/duplicada
+se rechazan sin truncar consultas ni escribir.
+
+La reserva agregada de egress ya está implementada en el WIP: `flock` protege
+el contador compartido persistido, identidad por digest/fase, y la reserva se
+fsync antes del sender. Dos procesos consumen el presupuesto GET=2; un tercero
+rechaza antes del sender. Con OpenAI=1, dos procesos producen un solo envío y
+un rechazo previo al sender. Reinicio no devuelve cuota; corrupción/deriva
+falla cerrado. No hubo red en estas regresiones.
+
+FG2 y FG3 aún comparten el concurrency group GitHub
+`studiamatch-fg2-${{ github.ref }}` con `cancel-in-progress=false`. La solución
+propuesta y no instalada está en
+[`pipeline.md`](componentes/pipeline.md#fg2fg3-concurrencia-y-aprobacion):
+grupos GitHub separados, más lease atómica común después del gate Production,
+fail-fast, fencing validado dentro de toda escritura, expiración/renovación y
+release; requiere DDL/JIT y validar los writers/RPC/PATCH completos. La
+disposición documental sigue **FAIL348** y el scanner Codex Security formal
+sigue **NO EJECUTADO**. No hay GO integral: falta autorización para la
+corrección DML exacta, relectura del snapshot y un nuevo ensayo real de dos
+pasadas/fallback; la autorización/llamada real anterior está consumida y no se
+transfiere.
+
+La comparación integral final, después de corregir el enlace anterior, se
+ejecutó sobre la base `c0bf60cb66cae83718c4e8463dae12e90d82cf56` y el árbol
+WIP: ambos lados terminaron FAIL con 348 diagnósticos; la salida completa de
+diagnósticos fue idéntica, SHA-256
+`738e442d6b13b3f604376a3f274747b8208f389fa3c2712e535d5fa015527a92`, cero
+nuevos y cero resueltos. La instrumentación fue temporal y solo amplió la
+salida truncada del checker y seleccionó la raíz de lectura; no modificó sus
+reglas. La cobertura resumida sí refleja las 39 fuentes nuevas: `816→855`
+asignadas, `369→408` candidate-only y `447→447` proyectadas.
+
+## FG2 — cierre local del siguiente corte, 2026-12-04
+
+Se corrigió el vínculo del selector para que use el snapshot original y no
+confunda su digest con la copia local de ensayo. La copia derivada declara la
+huella del snapshot fuente y solo se acepta con la marca exacta de reparación
+PG17: SQL `789f175fa330c193f7af137e86cf837da474e62aa75effb8bf2d706923ddc5c6`,
+scope `disposable_pg17_only`, columna `status` y los cinco IDs revisados. Un
+hash fuente, main, SQL, conjunto de IDs o marca diferente falla cerrado.
+
+El preflight actual de lectura pasó en PG17/PostgREST Docker. Base
+`c0bf60cb66cae83718c4e8463dae12e90d82cf56`; snapshot
+`3ac7b3f2cff1c58d5093d924eb10b7da4dd208efa326cc4cebbeee6895d5a159`; schema
+Pro `0801cf90e6b677c2485ffb8732755486e7cb12492c8123765f8c5be37de9d09a`;
+workflow `15d1d23e81d186afde48b74e852d9422d4aa4c358943cd43baedfacd0fec8fdd`.
+El selector seleccionó naturalmente Cibertec (5), New Horizons (5), Lima (10)
+y UTEC (5), con 24 exclusiones explícitas; Certus quedó fuera por frescura y
+PUCP por `exclusion_patterns` con forma inválida. El readiness dio
+`safe_to_attempt=true`, `complete_cohort=true`, 4/4 sources, 25 semillas,
+cero bloqueos/parciales y cero HTTP/proveedores/Pro.
+
+Las cinco filas `processing` de New Horizons se mantuvieron intactas en el
+snapshot Pro. En PG17 aislado se representó la presencia del payload saneado
+con un marcador local, se aplicó la transición status-only 5/5 a `discovered`,
+se comprobó que las demás columnas y descendientes no cambiaran y el retry
+reportó cero cambios. En Pro continúa pendiente la operación exacta del SQL
+anterior; `created_at` no demuestra abandono y el snapshot saneado no contiene
+el payload. La ejecución DML requiere la pausa, backup aceptado, relectura
+inmediata de IDs/hashes/URL/payload/descendientes, sin writers activos y
+autorización DML independiente.
+
+La identidad URL de Lima se resolvió solo para acción con dos aliases del mismo
+owner y lineage única/completa. El candidato eligió una fila y preservó la
+segunda sin PATCH; tercer alias, owner ajeno, drift o lineage ausente/parcial/
+duplicada siguen bloqueados sin consulta truncada ni escritura.
+
+El fallo #292 no se equiparó al #291. La evidencia sanitizada del run real
+`47276481993` mostró el rechazo en `harvester/staging_write`; la reconstrucción
+correlacionada señala el CAS exacto que buscaba la URL normalizada en lugar de
+la grafía persistida con slash final. El log no expone una excepción completa,
+por lo que esa causa se atribuye a reproducción, no a una traza visible. La
+regresión fuerza el comportamiento anterior y obtiene el rechazo sin writes;
+el candidato usa URL persistida para el CAS, escribe una vez y mantiene URL,
+canonical/effective y owner.
+
+La regresión Docker afectada terminó **541 passed**, una advertencia de
+deprecación PyPDF2. El replay PG17/PostgREST del corte
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T200624Z-c16828ed`
+completó dos pasadas con selección natural: primera 4 sources/25 entries;
+segunda 3 sources/15 entries. Harvesting, Cleansing, Enrichment, Sync y Admin
+pasaron en ambas; la primera dejó 6 cursos nuevos `pending_review`, la segunda
+0 nuevos, 0 públicos, overrides editoriales y filas protegidas conservados.
+Fallback sintético: una llamada Cloudflare loopback, cero OpenAI en fallback.
+Fue todo sintético/local: cero HTTP externo, cero proveedores reales y cero
+Pro writes. La ruta de Admin valida NOOP solo cuando los sources están
+justificados como `no_op` con progreso de requests/URLs; `blocked`, `deferred`,
+`partial` o estado desconocido siguen fallando. El replay de este corte procesó
+entradas en ambas pasadas; el branch NOOP se cubre en pruebas focales, no se
+atribuye a esa integración.
+
+La reserva agregada concurrente quedó cubierta por procesos separados: dos
+consumen un presupuesto único y el excedente se rechaza antes del sender; el
+mismo principio está probado para OpenAI. No hubo red. La evaluación mínima de
+FG2–FG3 conserva el grupo compartido y la revisión humana. El límite de 30 días
+de GitHub evita una espera técnicamente ilimitada, pero permite un bloqueo
+operativo largo. Separar grupos quitaría la exclusión entre los dos workflows;
+`queue: max` conserva hasta 100 pendientes y no reduce la demora. No se modifica
+la configuración, no se instala watchdog y no se presenta lease/fencing como
+corrección. Si el SLA exige menos de 30 días, la decisión pendiente es definir
+una alerta/operación de caducidad para gates `Waiting`; no hace falta DDL para
+mantener la exclusión actual de los workflows Actions.
+
+Este corte completa el preflight local y el E2E sintético, pero **no el ensayo
+real**: la única autorización de egress previa ya se consumió para otro
+candidato. Debe emitirse una autorización nueva después de congelar candidato,
+snapshot, selector, trial-state y los siete effect digests. Hasta completar las
+dos pasadas con web/proveedores reales y postflight hasta Admin, no hay GO
+integral/funcional ni publicación. FAIL348 permanece FAIL; Codex Security
+formal sigue NO EJECUTADO. La huella final del paquete se fija fuera de esta
+nota después de cerrarla para evitar hashes autorreferentes.
+
+## FG2 — retoma de alias y presupuesto del ensayo 25/15 — 2026-12-04
+
+El inventario programado de `staging_raw` consulta globalmente `url`,
+`effective_url` y `canonical_url`, y deduplica las filas por ID antes de
+clasificar identidad y propietario. Una tercera fila, drift de identidad o
+propietario ajeno bloquea antes de cualquier write. La regresión incluye el
+caso en que la tercera fila está `discovered`: no se fuerza al manifest a
+aceptar ese estado como blocker protegido; se registran solo las filas
+protegidas admisibles y se rechaza la identidad ambigua. Pruebas focales:
+**328 PASS**, una advertencia de deprecación de PyPDF2.
+
+El E2E se renovó en PG17/PostgREST desechable, con red Docker interna,
+respuestas loopback y sin HTTP público/proveedores reales/Pro. Evidencia:
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261204T210932Z-7cdad388`.
+La primera rotación completó Cibertec (5), New Horizons (5), Lima (10) y UTEC
+(5): 25 entradas; la segunda, Cibertec (5), New Horizons (5) y UTEC (5): 15.
+Las dos recorrieron Harvesting → Cleansing → Enrichment → Sync → Admin. Admin
+confirmó seis cursos nuevos `pending_review` en la primera pasada, cero cursos
+nuevos en la segunda, cero públicos y preservación editorial. El probe aislado
+usó un fallo loopback y una respuesta Cloudflare loopback, con cero escrituras.
+Ambas pasadas son sintéticas; `real_source_coverage=NOT_PROVEN`, y el run #291
+sigue FAIL.
+
+La política, el runner, el freeze y el ledger verifier comparten topes de la
+secuencia 25/15: hasta 20 inicios HTTP por institución por pasada (reintentos y
+redirects incluidos), HTTP 80 total/20 por host y proveedores 25 OpenAI + 25
+fallback Cloudflare en la primera; 60 total/20 por host y 15 + 15 en la
+segunda; más un probe Cloudflare aislado. El runner lee estos límites del
+freeze, también para la segunda Enrichment (15/15), no de literales locales.
+Las ocho insuficiencias (total/per-host HTTP y cada proveedor en ambas
+pasadas) se rechazan antes del primer sender simulado de su fase. El segundo
+preflight ocurre antes del primer request de la segunda pasada. Este resultado
+no afirma que una insuficiencia dinámica posterior pueda conocerse antes de
+ejecutar la primera pasada.
+
+Estimación máxima: 40 OpenAI + 41 Cloudflare (40 fallbacks y probe), input
+24.000 bytes/salida 2.048 tokens, aprox. USD 0,260551 a tarifas Standard. Es
+gasto variable y el runtime no impone un techo monetario duro. Requiere una
+nueva autorización de egress ligada al freeze final; la autorización 469f está
+consumida. Las claves solo se validan/cargan desde archivos privados y no se
+imprimen.
+
+La copia original del snapshot Pro permanece en
+`/tmp/fg2-291-pro-inputs-20261203/current-combined-snapshot.json`, SHA-256
+`3ac7b3f2cff1c58d5093d924eb10b7da4dd208efa326cc4cebbeee6895d5a159`. La
+transición status-only `processing→discovered` se aplicó únicamente a la base
+PG17 desechable con el artefacto local de hash
+`789f175fa330c193f7af137e86cf837da474e62aa75effb8bf2d706923ddc5c6`; las
+columnas restantes y descendientes quedaron iguales y el reintento cambió cero
+filas. La operación Pro pendiente sigue siendo exactamente el archivo
+`/tmp/fg2-291-processing-repair-proposal-20261204.md`, mismo SHA. No fue ejecutada; requiere revalidar IDs, estado, alias, payload, hashes, descendientes, pausa, respaldo y ausencia de writers y obtener autorización DML separada.
+
+FG2 y FG3 conservan el grupo de concurrencia compartido de Actions con
+`cancel-in-progress=false`; los workflows participantes no escriben a la vez,
+pero el grupo puede retener al otro flujo mientras espera aprobación. El gate
+de environment vence/falla a los 30 días; con la cola default un pending nuevo
+puede reemplazar al anterior. `queue: max` conservaría hasta 100 pendientes,
+pero no reduce la demora. No se cambió el workflow, no se instaló watchdog ni
+lease, y no se extiende el claim a writers fuera de Actions. Referencia:
+[documentación oficial de concurrencia](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+y [gates de environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/control-deployments).
+
+La comparación integral, con el mismo límite ampliado solo en copias temporales
+del checker, terminó FAIL en base y WIP con 348 diagnósticos idénticos: SHA-256
+de ambas listas completas `738e442d6b13b3f604376a3f274747b8208f389fa3c2712e535d5fa015527a92`, cero nuevos y cero resueltos. `DOC_SELF_TEST_PASS` en ambos; el checker versionado no se modificó. El enlace al SQL, la asignación de la fuente del verificador y la proyección documental quedaron corregidos. La matriz schedule-variable debe regenerarse y la comparación documental debe repetirse después de cualquier cambio final del WIP. El gate permanece FAIL348, no PASS integral. Codex Security formal sigue NO EJECUTADO.
+
+## FG2 — cierre de hallazgos del dictamen B4FDD362 — 2026-12-04
+
+La revisión independiente encontró que el freeze de 17:11 Lima y la matriz
+previa estaban ligados a una versión anterior del selector/candidato. No se
+usaron esos digests para pedir autorización. Después de la revisión se añadió
+una regresión específica donde la tercera identidad aparece en `discovered`;
+el inventario la rechaza igual que las otras identidades, sin promoción ni
+escritura de datos. El registro de bloqueo en el manifest local es evidencia de
+rechazo, no un write en Pro/Postgres. Con un propietario ajeno también se
+rechaza antes de cualquier write de datos.
+
+Las ocho negativas de presupuesto —GET total, límite por host, OpenAI y
+Cloudflare en ambas pasadas— fallan antes de crear el marcador del primer
+emisor. El freeze, la política y el runner fijan 25/15 entradas: 80/20 GET y
+25 OpenAI + 25 Cloudflare potencial en la primera; 60/20 GET y 15 + 15 en la
+segunda; 20 inicios HTTP por fuente/pasada, redirects y retries incluidos; un
+probe Cloudflare aparte. El preflight de la segunda pasada vuelve a validar
+antes de su primer request. Los topes son límites, no garantía de completar la
+cohorte ni límite monetario.
+
+El cálculo de máximo variable asume 40 llamadas OpenAI y hasta 41 Cloudflare
+(40 fallback más el probe), cada una con 24.000 bytes de entrada y 2.048 tokens
+de salida. La aproximación conservadora de un token por byte y los precios
+Standard de 2026-12-04 arrojan USD 0,2605504 (redondeado USD 0,260551):
+[OpenAI GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
+USD 0,10/M input, USD 0,50/M output; [Cloudflare Gemma 4](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/)
+USD 0,10/M input, USD 0,30/M output. El coste real puede ser menor y el runtime
+no fuerza un techo total de gasto.
+
+El snapshot Pro original se conserva con SHA-256
+`3ac7b3f2cff1c58d5093d924eb10b7da4dd208efa326cc4cebbeee6895d5a159`. La copia
+de prueba con transición status-only de cinco filas `processing→discovered`
+solo existe en PG17 desechable; comparación de columnas/descendientes e
+idempotencia pasaron. La operación DML de Pro sigue en el archivo externo
+`/tmp/fg2-291-processing-repair-proposal-20261204.md` y no se ejecutó.
+
+FG2 y FG3 mantienen el grupo de concurrencia Actions compartido y la revisión
+humana. El grupo previene ejecución simultánea entre esos workflows; el gate
+puede retenerlo hasta 30 días y después GitHub falla el deployment. La opción
+mínima es conservar ese control y atender el gate: no separar grupos, no
+instalar lease/watchdog y no afirmar coordinación con writers externos. Si se
+requiere SLA menor, queda pendiente decidir una alerta/caducidad operativa;
+`queue: max` evitaría reemplazar un pending pero permitiría hasta 100 en cola y
+no acortaría la espera. Las reglas aplican al flujo Actions, no alteran controles
+remotos en este WIP.
+
+La matriz de variables describe ejecución local simulada de los jobs: sus
+lecturas no equivalen a Settings remotos. En el preflight simulado, los guards
+por estación y handoffs de manifests pasaron, pero harvesting fue bloqueado
+antes del socket; ambas pasadas quedaron con manifests vacíos y Cleansing,
+Enrichment, Sync y CA1 fueron NOOP sin llamadas ni writes. Resultado
+`PARTIAL_NOT_GO`, no GO funcional. El E2E separado PG17/PostgREST de 25/15
+entradas es sintético/loopback y conserva Admin editorial; `real_source_coverage`
+continúa `NOT_PROVEN`.
+
+La última comparación documental completa disponible al corte del WIP usó
+snapshots base/candidato limpios: ambos terminaron FAIL con 348 diagnósticos;
+listas idénticas, cero nuevos/resueltos, SHA-256 común
+`e739d874045f360b218d5590fcd0b60cb46c6c248c337cddcce308ff9e1edaa0`.
+Self-test PASS en ambos; el checker versionado no se modificó. Evidencia:
+`/tmp/fg2-doc-final-compare-20261204-r7/`. Esta comparación se repetirá tras
+corregir esta referencia y regenerar la matriz/freeze final.
+
+El alias focal terminó **17 PASS**, una advertencia PyPDF2, incluidos tercera
+identidad `discovered` en cada una de las tres columnas, deduplicación del mismo
+ID, owner ajeno y `requested==resolved`, sin writes en base. El conjunto de
+política/readiness de **111 PASS** se reutiliza porque runtime y política no
+cambiaron tras esa ejecución. La matriz variable se regenera con el candidato
+vigente excluyendo únicamente su propio JSON para evitar autorreferencia; el
+freeze de efectos incluye la matriz ya generada y fija el árbol completo. La
+comparación integral de documentación se ejecuta después de esos artefactos y
+no se editan archivos tras su revisión. FAIL348 sigue FAIL, scanner Codex
+Security formal NO EJECUTADO; no hay GO integral ni autorización de
+tráfico/proveedores reales.

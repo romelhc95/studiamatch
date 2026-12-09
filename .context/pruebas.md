@@ -1,5 +1,23 @@
 # Pruebas y evidencia
 
+## FG2 candidato local integral — 2026-12-01
+
+En `/tmp/fg2-mode-only-pilot-20261129`, las suites afectadas
+`test_fg2_bounded_run.py`, `test_fg2_bounded_workers.py` y
+`test_fg2_bounded_orchestration.py` terminaron en Docker sin red con **334
+passed** y un warning deprecado de PyPDF2. Los dos casos focales de path
+normalizado para `section_course_type_map` pasaron. Se reutilizaron 83 pruebas
+H2/workflow/control porque sus inputs no cambiaron.
+
+`timeout 600s bash tests/fg2_full_pipeline_pg17/run.sh` terminó exit 0. El E2E
+PG17/PostgREST recorrió recuperación local post-#272, `reviewed_exact` manual y
+una ruta programada representativa hasta Admin; modalidad/provenance y datos
+editoriales se preservaron, filas nuevas quedaron pendientes y la vista pública
+permaneció vacía. Fixtures HTTP/proveedor son sintéticos y la red de prueba no
+tiene egress. No acredita Pro, proveedor real nuevo ni UI Admin visual. Los
+resultados se identifican en el corte vigente y en la
+[matriz de campos/casos](evidencia/fg2_field_use_review_2026-12-01.md).
+
 ## Estado H3REQ1 — 2026-10-29
 
 E1–E6 local permanecen aceptados **6/6**; Development R1–R4 **4/4** y el
@@ -44,6 +62,18 @@ posterior 6/6 arriba lo supersede. E1–E4 se ejercitaron en PostgreSQL 17
 desechable con fixtures sintéticos; E5 en pruebas unitarias Docker de FG3. Los
 logs e intentos/fixes se resumen allí; no se reescriben como si hubieran estado
 disponibles en el corte inicial.
+
+## FG2 fill-only general — candidato local 2026-11-28
+
+La matriz y los comandos del candidato local se registran en
+[FG2 recuperación general fill-only](evidencia/fg2_fill_only_general_recovery_local_2026-11-28.md).
+El [borrador del piloto general](operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md) fija límites y gates futuros sin autorizar su ejecución.
+El caso amplía el runner PG17/PostgREST con una migration y un fixture sintético
+para la RPC de fill-only; el runner usa red interna sin egress e imágenes por
+digest. El runner PG17 terminó exit 0; el focal fill-only + controles Pro
+reportó 129 passed; el scope guard, actionlint y el set offline (711 passed,
+8 subtests) pasaron. La comparación documental completa debe repetirse
+después de actualizar esta evidencia. FAIL348 no se eleva a PASS.
 
 ## Correspondencia suite → componente → entorno → resultado
 

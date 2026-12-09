@@ -16,9 +16,15 @@ from shared.db_client import DatabaseAPIError, get_db_client
 from shared.utils import setup_lima_logging
 from scripts.core.fg2_bounded_run import (
     FG2ApprovedLotManifest,
+    FG2_APPROVED_LOT_SELECTION_MODES,
     FG2_LIMITS,
     FG2CohortManifest,
+    FG2ScheduledAliasDecisionManifest,
+    FG2_POST272_RECOVERY_INSTITUTION_ID,
+    FG2_STOP_PHASES,
+    FG2_STOP_REASON_CODES,
     InvalidControlledRun,
+    build_post272_enrichment_recovery_manifest,
     initialize_manifest,
     stable_json_sha256,
     validate_controlled_profile,
@@ -73,6 +79,39 @@ FG2_DIAGNOSTIC_TABLES = frozenset({
     "cleansed_programs",
     "enriched_programs",
 })
+FG2_DIAGNOSTIC_CODES = frozenset({
+    "cas_exact_one_zero_rows",
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "os_error",
+    "pending_promotion_payload_mismatch",
+    "scheduled_staging_identity_ambiguous",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
+})
+FG2_CAUSE_CODES = frozenset({
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "none",
+    "os_error",
+    "scheduled_staging_identity_ambiguous",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
+})
 
 
 def _is_f10_production_canary():
@@ -119,6 +158,46 @@ def _approved_lot_preflight_error_label(error):
     return f"verification_failed: {type(error).__name__}"
 
 
+def _approved_selection_counts(approved_lot):
+    """Return bounded counts only; never expose lot identities or URLs in logs."""
+    if approved_lot is None:
+        return 0, 0
+    institution_count = len(approved_lot.institution_ids)
+    url_count = sum(
+        len(approved_lot.scope_for_institution(institution_id))
+        for institution_id in approved_lot.institution_ids
+    )
+    return institution_count, url_count
+
+
+def _selection_rejection_category(error):
+    """Map selection failures to stable, non-sensitive operational categories."""
+    if isinstance(error, DatabaseAPIError):
+        return "database_read_failed"
+    if isinstance(error, InvalidControlledRun):
+        if "eligible rotation prefix" in str(error):
+            return "outside_eligible_rotation_prefix"
+        return "controlled_lot_rejected"
+    return "selection_failed"
+
+
+def _log_selection_result(
+    *, mode, outcome, approved_lot=None, selected_institutions=0, category="none"
+):
+    mode_label = mode if mode in {"rotation_prefix", "reviewed_exact"} else "unknown"
+    institution_count, url_count = _approved_selection_counts(approved_lot)
+    logger.info(
+        "FG2_SELECTION mode=%s outcome=%s approved_institutions=%d "
+        "approved_urls=%d selected_institutions=%d category=%s",
+        mode_label,
+        outcome,
+        institution_count,
+        url_count,
+        selected_institutions,
+        category,
+    )
+
+
 # StudIAMatch-Docs: .context/componentes/pipeline.md#concurrencia-idempotencia-requeue-y-errores
 def _safe_stage_label(script_path):
     """Map child paths to a fixed operational label for sensitive logs."""
@@ -132,7 +211,18 @@ def _safe_stage_label(script_path):
 
 
 def _parse_child_diagnostic(stdout, stderr):
-    """Accept only the worker's versioned, fixed-vocabulary failure event."""
+    """Validate both complete streams before applying deterministic precedence.
+
+    Invalid controlled diagnostics fail closed; otherwise confirmed failures win
+    over conflicting/valid stops, and legacy v1 diagnostics remain a fallback.
+    When a class contains multiple events, a stable key makes the result
+    independent of stdout/stderr ordering.
+    """
+    fallbacks = []
+    confirmed_failures = []
+    stop_events = []
+    invalid_stop_event = False
+    invalid_failure_phases = set()
     for stream in (stderr, stdout):
         if not isinstance(stream, str):
             continue
@@ -156,13 +246,118 @@ def _parse_child_diagnostic(stdout, stderr):
             ):
                 continue
             diagnostic = {"phase": phase, "category": category}
+            for field, allowed_values in (
+                ("diagnostic_code", FG2_DIAGNOSTIC_CODES),
+                ("cause_code", FG2_CAUSE_CODES),
+            ):
+                if field not in payload:
+                    continue
+                value = payload.get(field)
+                if not isinstance(value, str) or value not in allowed_values:
+                    invalid_failure_phases.add(phase)
+                    continue
+                diagnostic[field] = value
             table = payload.get("table")
             if isinstance(table, str) and table in FG2_DIAGNOSTIC_TABLES:
                 diagnostic["table"] = table
             status = payload.get("http_status")
             if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
                 diagnostic["http_status"] = status
-            return diagnostic
+            stop_fields = {
+                "outcome",
+                "reason_code",
+                "http_requests",
+                "unique_urls",
+                "run_id",
+                "source_sha",
+            }
+            if any(field in payload for field in stop_fields):
+                outcome = payload.get("outcome")
+                reason_code = payload.get("reason_code")
+                http_requests = payload.get("http_requests")
+                unique_urls = payload.get("unique_urls")
+                run_id = payload.get("run_id")
+                source_sha = payload.get("source_sha")
+                if (
+                    phase not in FG2_STOP_PHASES
+                    or category != "source_request_error"
+                    or not isinstance(outcome, str)
+                    or outcome not in {"blocked", "deferred"}
+                    or not isinstance(reason_code, str)
+                    or reason_code not in FG2_STOP_REASON_CODES
+                    or isinstance(http_requests, bool)
+                    or not isinstance(http_requests, int)
+                    or not 0 <= http_requests <= FG2_LIMITS["max_http_requests_per_institution"]
+                    or isinstance(unique_urls, bool)
+                    or not isinstance(unique_urls, int)
+                    or not 0 <= unique_urls <= FG2_LIMITS["max_urls_per_institution"]
+                    or not isinstance(run_id, str)
+                    or not run_id.isdigit()
+                    or len(run_id) > 20
+                    or not isinstance(source_sha, str)
+                    or len(source_sha) != 40
+                    or any(character not in "0123456789abcdef" for character in source_sha)
+                ):
+                    invalid_stop_event = True
+                    continue
+                diagnostic.update({
+                    "outcome": outcome,
+                    "reason_code": reason_code,
+                    "http_requests": http_requests,
+                    "unique_urls": unique_urls,
+                    "run_id": run_id,
+                    "source_sha": source_sha,
+                })
+                stop_events.append(diagnostic)
+                continue
+            fallbacks.append(diagnostic)
+            if "diagnostic_code" in diagnostic or "cause_code" in diagnostic:
+                confirmed_failures.append({**diagnostic, "confirmed_failure": True})
+    if invalid_stop_event:
+        return {
+            "phase": "source_discovery",
+            "category": "invalid_controlled_stop_diagnostic",
+            "invalid": True,
+        }
+    if invalid_failure_phases:
+        return {
+            "phase": min(invalid_failure_phases),
+            "category": "invalid_controlled_child_diagnostic",
+            "invalid": True,
+        }
+    if confirmed_failures:
+        return min(
+            confirmed_failures,
+            key=lambda event: (
+                event.get("phase", ""),
+                event.get("category", ""),
+                event.get("diagnostic_code", ""),
+                event.get("cause_code", ""),
+                event.get("table", ""),
+                event.get("http_status", 0),
+            ),
+        )
+    if stop_events:
+        first_stop = stop_events[0]
+        if any(event != first_stop for event in stop_events[1:]):
+            return {
+                "phase": "source_discovery",
+                "category": "conflicting_controlled_stop_diagnostics",
+                "invalid": True,
+            }
+        return first_stop
+    if fallbacks:
+        return min(
+            fallbacks,
+            key=lambda event: (
+                event.get("phase", ""),
+                event.get("category", ""),
+                event.get("diagnostic_code", ""),
+                event.get("cause_code", ""),
+                event.get("table", ""),
+                event.get("http_status", 0),
+            ),
+        )
     return None
 
 
@@ -171,6 +366,121 @@ def _get_db():
     if db is None:
         db = get_db_client()
     return db
+
+
+# StudIAMatch-Docs: .context/componentes/pipeline.md#recuperacion-fg2-acotada-enrichment-y-sync-2026-11-24
+def _prepare_post272_enrichment_recovery(args) -> int:
+    """Revalidate a pinned #272 artifact and emit a new run-scoped manifest.
+
+    This path performs reads only. It deliberately does not select a general
+    institution rotation, start harvesting, or run the cleansing worker.
+    """
+    run_id = os.getenv("GITHUB_RUN_ID", "")
+    run_attempt = os.getenv("GITHUB_RUN_ATTEMPT", "")
+    source_sha = os.getenv("GITHUB_SHA", "").lower()
+    if (
+        os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch"
+        or os.getenv("GITHUB_REF") != "refs/heads/main"
+        or not run_id.isdigit()
+        or not run_attempt.isdigit()
+        or not source_sha
+    ):
+        logger.error("FG2 recovery requires a new manual run on main with exact run metadata.")
+        return 1
+    if not args.source_cohort_manifest or not args.cohort_manifest or not args.approved_lot_manifest:
+        logger.error("FG2 recovery requires source, approved-lot, and new cohort manifest paths.")
+        return 1
+    if not args.approved_lot_reference or not args.approved_lot_sha256:
+        logger.error("FG2 recovery requires a fresh reviewed-lot binding.")
+        return 1
+    try:
+        approved_lot_b64 = os.environ.pop("FG2_APPROVED_LOT_MANIFEST_B64", "")
+        approved_lot = FG2ApprovedLotManifest.from_base64(
+            approved_lot_b64,
+            path=args.approved_lot_manifest,
+            expected_sha256=args.approved_lot_sha256,
+            expected_reference=args.approved_lot_reference,
+            expected_source_sha=source_sha,
+            expected_selection_mode="rotation_prefix",
+        )
+        institution_rows = _get_db().select_service_raise(
+            "institutions",
+            filters=f"id=eq.{quote(FG2_POST272_RECOVERY_INSTITUTION_ID, safe='')}",
+            columns="id,slug,website_url",
+            limit=2,
+        )
+        profile_rows = _get_db().select_pipeline_raise(
+            "institution_site_profiles",
+            filters=f"institution_id=eq.{quote(FG2_POST272_RECOVERY_INSTITUTION_ID, safe='')}",
+            columns="*",
+            limit=2,
+        )
+        if (
+            not isinstance(institution_rows, list)
+            or len(institution_rows) != 1
+            or not isinstance(profile_rows, list)
+            or len(profile_rows) != 1
+        ):
+            raise InvalidControlledRun("recovery institution or profile is missing or ambiguous")
+        institution = institution_rows[0]
+        profile = profile_rows[0]
+        lot_institution = approved_lot.institution(FG2_POST272_RECOVERY_INSTITUTION_ID)
+        profile_check = validate_controlled_profile(
+            institution,
+            profile,
+            selected_seed_urls=lot_institution["seed_urls"],
+        )
+        approved_lot.assert_institution_origin(
+            FG2_POST272_RECOVERY_INSTITUTION_ID,
+            str(institution.get("website_url") or ""),
+        )
+        current_institution_sha = stable_json_sha256({
+            "id": FG2_POST272_RECOVERY_INSTITUTION_ID,
+            "slug": institution.get("slug"),
+            "website_url": institution.get("website_url"),
+        })
+        if (
+            current_institution_sha != lot_institution["institution_sha256"]
+            or profile_check["profile_sha256"] != lot_institution["profile_sha256"]
+            or profile_check["seed_sha256"] != lot_institution["seed_sha256"]
+            or profile_check["seed_urls"] != lot_institution["seed_urls"]
+        ):
+            raise InvalidControlledRun("recovery institution, profile, or seeds drifted")
+
+        # Snapshot verification is read-only. It checks URL aliases, exact row
+        # IDs, hashes, statuses, and staging→cleansed→enriched relationships.
+        verify_approved_lot_scope(_get_db(), approved_lot)
+        digest = build_post272_enrichment_recovery_manifest(
+            args.cohort_manifest,
+            source_manifest_path=args.source_cohort_manifest,
+            approved_lot=approved_lot,
+            run_id=run_id,
+            run_attempt=int(run_attempt),
+            source_sha=source_sha,
+            profile_sha256=profile_check["profile_sha256"],
+            seed_sha256=profile_check["seed_sha256"],
+        )
+        FG2CohortManifest.load(
+            args.cohort_manifest,
+            expected_sha256=digest,
+            expected_run_id=run_id,
+            expected_run_attempt=int(run_attempt),
+            expected_source_sha=source_sha,
+            expected_approved_lot_reference=approved_lot.reference,
+            expected_approved_lot_sha256=approved_lot.sha256,
+        )
+    except (InvalidControlledRun, DatabaseAPIError, OSError, TypeError, ValueError) as exc:
+        logger.error("FG2 recovery manifest rejected before enrichment: %s", _approved_lot_preflight_error_label(exc))
+        return 1
+    logger.info(
+        "FG2_RECOVERY_MANIFEST result=PASS mode=enrichment_sync_only entries=5 "
+        "excluded_out_of_scope=1 discovery_only_not_recovered=2 "
+        "source_run=45342980592 current_run=%s current_source_sha=%s manifest_sha256=%s",
+        run_id,
+        source_sha,
+        digest,
+    )
+    return 0
 
 
 def run_profile_onboarding(*, source_sha=None):
@@ -319,6 +629,54 @@ def run_script(script_path, args=None, timeout=None):
             logger.warning("[STAGE STDERR REDACTED] stage=%s lines=%s", safe_stage, len(result.stderr.splitlines()))
 
     if result.returncode == 0:
+        diagnostic = _parse_child_diagnostic(result.stdout, result.stderr) if sensitive else None
+        if diagnostic and diagnostic.get("invalid") is True:
+            logger.error(
+                "[STAGE FAILURE] stage=%s phase=%s failure_class=%s",
+                safe_stage,
+                diagnostic["phase"],
+                diagnostic["category"],
+            )
+            return False
+        if diagnostic and diagnostic.get("confirmed_failure") is True:
+            logger.error(
+                "[STAGE FAILURE] stage=%s phase=%s failure_class=%s "
+                "diagnostic_code=%s cause_code=%s table=%s http_status=%s exit_code=0",
+                safe_stage,
+                diagnostic["phase"],
+                diagnostic["category"],
+                diagnostic.get("diagnostic_code", "unknown"),
+                diagnostic.get("cause_code", "unknown"),
+                diagnostic.get("table", "unknown"),
+                diagnostic.get("http_status", "unknown"),
+            )
+            return False
+        if diagnostic and "outcome" in diagnostic:
+            expected_run_id = os.getenv("GITHUB_RUN_ID", "")
+            expected_source_sha = os.getenv("GITHUB_SHA", "").lower()
+            if (
+                diagnostic["run_id"] != expected_run_id
+                or diagnostic["source_sha"] != expected_source_sha
+            ):
+                logger.error(
+                    "[STAGE FAILURE] stage=%s phase=%s failure_class=diagnostic_context_mismatch",
+                    safe_stage,
+                    diagnostic["phase"],
+                )
+                return False
+            logger.warning(
+                "[STAGE RESULT] stage=%s outcome=%s phase=%s reason_code=%s "
+                "http_requests=%s unique_urls=%s run_id=%s source_sha=%s",
+                safe_stage,
+                diagnostic["outcome"],
+                diagnostic["phase"],
+                diagnostic["reason_code"],
+                diagnostic["http_requests"],
+                diagnostic["unique_urls"],
+                diagnostic["run_id"],
+                diagnostic["source_sha"],
+            )
+            return True
         if sensitive:
             logger.info("[STAGE SUCCESS] stage=%s", safe_stage)
         else:
@@ -338,14 +696,32 @@ def run_script(script_path, args=None, timeout=None):
             failure_class = diagnostic["category"] if diagnostic else "child_process_exit"
             table = diagnostic.get("table", "unknown") if diagnostic else "unknown"
             http_status = diagnostic.get("http_status", "unknown") if diagnostic else "unknown"
+            diagnostic_code = diagnostic.get("diagnostic_code", "unknown") if diagnostic else "unknown"
+            cause_code = diagnostic.get("cause_code", "unknown") if diagnostic else "unknown"
+            outcome = diagnostic.get("outcome", "unknown") if diagnostic else "unknown"
+            reason_code = diagnostic.get("reason_code", "unknown") if diagnostic else "unknown"
+            http_requests = diagnostic.get("http_requests", "unknown") if diagnostic else "unknown"
+            unique_urls = diagnostic.get("unique_urls", "unknown") if diagnostic else "unknown"
+            run_id = diagnostic.get("run_id", "unknown") if diagnostic else "unknown"
+            source_sha = diagnostic.get("source_sha", "unknown") if diagnostic else "unknown"
             logger.error(
                 "[STAGE FAILURE] stage=%s phase=%s failure_class=%s table=%s http_status=%s "
+                "diagnostic_code=%s cause_code=%s "
+                "outcome=%s reason_code=%s http_requests=%s unique_urls=%s run_id=%s source_sha=%s "
                 "exit_code=%s stdout_lines=%s stderr_lines=%s",
                 safe_stage,
                 phase,
                 failure_class,
                 table,
                 http_status,
+                diagnostic_code,
+                cause_code,
+                outcome,
+                reason_code,
+                http_requests,
+                unique_urls,
+                run_id,
+                source_sha,
                 exit_code,
                 stdout_lines,
                 stderr_lines,
@@ -362,6 +738,8 @@ def get_institutions(
     controlled=False,
     approved_lot=None,
     scheduled_cohort=False,
+    approved_lot_selection="rotation_prefix",
+    scheduled_alias_decisions=None,
 ):
     """Return eligible institutions after all gates, then apply the limit."""
     if limit <= 0:
@@ -391,25 +769,34 @@ def get_institutions(
     if approved_lot is not None:
         if not controlled or excluded or selected_slug:
             raise InvalidControlledRun("approved FG2 lot cannot be combined with selection overrides")
+        if approved_lot_selection != approved_lot.selection_mode:
+            raise InvalidControlledRun("approved FG2 lot selection mode does not match the dispatch")
+        if approved_lot_selection not in {"rotation_prefix", "reviewed_exact"}:
+            raise InvalidControlledRun("approved FG2 lot selection mode is unsupported")
         if limit < len(approved_lot.institution_ids):
             raise InvalidControlledRun("approved FG2 lot exceeds the selected institution limit")
-        institutions_by_id = {
-            str(institution.get("id", "")).lower(): institution
-            for institution in all_insts
-            if institution.get("id")
-        }
-        if len(institutions_by_id) != len(all_insts):
-            raise InvalidControlledRun("current institution catalog contains duplicate or invalid IDs")
         expected_ids = approved_lot.institution_ids
-        if any(institution_id not in institutions_by_id for institution_id in expected_ids):
-            raise InvalidControlledRun("an approved FG2 lot institution is no longer present")
-        rotated_ids = tuple(
-            str(institution.get("id", "")).lower()
-            for institution in all_insts
-            if str(institution.get("id", "")).lower() in set(expected_ids)
-        )
-        if rotated_ids != expected_ids:
-            raise InvalidControlledRun("approved FG2 lot no longer matches the rotation order")
+        institutions_by_id = {}
+        for institution_id in expected_ids:
+            matches = [
+                institution for institution in all_insts
+                if str(institution.get("id", "")).lower() == institution_id
+            ]
+            if len(matches) != 1:
+                raise InvalidControlledRun("an approved FG2 lot institution is missing or duplicated")
+            institutions_by_id[institution_id] = matches[0]
+        if approved_lot_selection == "rotation_prefix":
+            if any(not institution.get("id") for institution in all_insts) or len({
+                str(institution.get("id", "")).lower() for institution in all_insts
+            }) != len(all_insts):
+                raise InvalidControlledRun("current institution catalog contains duplicate or invalid IDs")
+            rotated_ids = tuple(
+                str(institution.get("id", "")).lower()
+                for institution in all_insts
+                if str(institution.get("id", "")).lower() in set(expected_ids)
+            )
+            if rotated_ids != expected_ids:
+                raise InvalidControlledRun("approved FG2 lot no longer matches the rotation order")
 
         profile_counts: dict[str, int] = {}
         for profile in profiles:
@@ -419,48 +806,54 @@ def get_institutions(
         if any(profile_counts.get(institution_id, 0) != 1 for institution_id in expected_ids):
             raise InvalidControlledRun("an approved FG2 lot institution profile is missing or duplicated")
 
-        last_expected_index = next(
-            index
-            for index, institution in enumerate(all_insts)
-            if str(institution.get("id", "")).lower() == expected_ids[-1]
-        )
-        eligible_prefix = []
-        for institution in all_insts[: last_expected_index + 1]:
-            institution_id = str(institution.get("id", "")).lower()
-            if profile_counts.get(institution_id, 0) > 1:
-                raise InvalidControlledRun("institution rotation prefix contains duplicate site profiles")
-            profile = profile_by_institution.get(institution_id)
-            if not profile or not profile.get("discovery_enabled"):
-                continue
-            if profile.get("circuit_open"):
-                try:
-                    opened_at = _parse_timestamp(profile.get("circuit_opened_at"))
-                except (TypeError, ValueError):
-                    opened_at = None
-                if opened_at is None or current_time - opened_at < CIRCUIT_COOLDOWN:
+        if approved_lot_selection == "rotation_prefix":
+            last_expected_index = next(
+                index
+                for index, institution in enumerate(all_insts)
+                if str(institution.get("id", "")).lower() == expected_ids[-1]
+            )
+            eligible_prefix = []
+            for institution in all_insts[: last_expected_index + 1]:
+                institution_id = str(institution.get("id", "")).lower()
+                if profile_counts.get(institution_id, 0) > 1:
+                    raise InvalidControlledRun("institution rotation prefix contains duplicate site profiles")
+                profile = profile_by_institution.get(institution_id)
+                if not profile or not profile.get("discovery_enabled"):
                     continue
-            last_harvest = _parse_timestamp(institution.get("last_harvest_at"))
-            if (
-                last_harvest
-                and current_time - last_harvest < timedelta(days=3)
-                and client.count_pipeline_raise(
-                    "staging_raw",
-                    filters=f"institution_id=eq.{quote(institution_id, safe='')}",
-                ) > 50
-            ):
-                continue
-            try:
-                validate_controlled_profile(
-                    institution,
-                    profile,
-                    now=current_time,
-                    scheduled_cohort=scheduled_cohort,
-                )
-            except InvalidControlledRun:
-                continue
-            eligible_prefix.append(institution_id)
-        if tuple(eligible_prefix[: len(expected_ids)]) != expected_ids:
-            raise InvalidControlledRun("approved FG2 lot no longer matches the eligible rotation prefix")
+                if profile.get("circuit_open"):
+                    try:
+                        opened_at = _parse_timestamp(profile.get("circuit_opened_at"))
+                    except (TypeError, ValueError):
+                        opened_at = None
+                    if opened_at is None or current_time - opened_at < CIRCUIT_COOLDOWN:
+                        continue
+                last_harvest = _parse_timestamp(institution.get("last_harvest_at"))
+                if (
+                    last_harvest
+                    and current_time - last_harvest < timedelta(days=3)
+                    and client.count_pipeline_raise(
+                        "staging_raw",
+                        filters=f"institution_id=eq.{quote(institution_id, safe='')}",
+                    ) > 50
+                ):
+                    continue
+                try:
+                    validate_controlled_profile(
+                        institution,
+                        profile,
+                        now=current_time,
+                        scheduled_cohort=scheduled_cohort,
+                        scheduled_alias_decisions_sha256=(
+                            scheduled_alias_decisions.sha256
+                            if scheduled_cohort and scheduled_alias_decisions is not None
+                            else None
+                        ),
+                    )
+                except InvalidControlledRun:
+                    continue
+                eligible_prefix.append(institution_id)
+            if tuple(eligible_prefix[: len(expected_ids)]) != expected_ids:
+                raise InvalidControlledRun("approved FG2 lot no longer matches the eligible rotation prefix")
 
         selected = []
         for institution_id in expected_ids:
@@ -495,6 +888,11 @@ def get_institutions(
                 now=current_time,
                 selected_seed_urls=expected["seed_urls"],
                 scheduled_cohort=scheduled_cohort,
+                scheduled_alias_decisions_sha256=(
+                    scheduled_alias_decisions.sha256
+                    if scheduled_cohort and scheduled_alias_decisions is not None
+                    else None
+                ),
             )
             approved_lot.assert_institution_origin(
                 institution_id,
@@ -518,6 +916,8 @@ def get_institutions(
             selected_institution["_controlled_profile_sha256"] = preflight["profile_sha256"]
             selected_institution["_controlled_seed_sha256"] = preflight["seed_sha256"]
             selected_institution["_controlled_seed_urls"] = preflight["seed_urls"]
+            if scheduled_cohort and scheduled_alias_decisions is not None:
+                selected_institution["_fg2_scheduled_alias_decisions_sha256"] = scheduled_alias_decisions.sha256
             selected.append(selected_institution)
         return selected
 
@@ -564,6 +964,11 @@ def get_institutions(
                     profile,
                     now=current_time,
                     scheduled_cohort=scheduled_cohort,
+                    scheduled_alias_decisions_sha256=(
+                        scheduled_alias_decisions.sha256
+                        if scheduled_cohort and scheduled_alias_decisions is not None
+                        else None
+                    ),
                 )
             except InvalidControlledRun as exc:
                 logger.info(
@@ -576,6 +981,8 @@ def get_institutions(
             institution["_controlled_profile_sha256"] = preflight["profile_sha256"]
             institution["_controlled_seed_sha256"] = preflight["seed_sha256"]
             institution["_controlled_seed_urls"] = preflight["seed_urls"]
+            if scheduled_cohort and scheduled_alias_decisions is not None:
+                institution["_fg2_scheduled_alias_decisions_sha256"] = scheduled_alias_decisions.sha256
 
         eligible.append(institution)
         if len(eligible) >= limit:
@@ -610,8 +1017,40 @@ def main(argv=None):
     parser.add_argument("--approved-lot-manifest", help="Private path for the reviewed FG2 lot payload")
     parser.add_argument("--approved-lot-reference", help="Human review reference bound to the approved lot")
     parser.add_argument("--approved-lot-sha256", help="SHA-256 of the exact approved FG2 lot bytes")
+    parser.add_argument(
+        "--approved-lot-selection",
+        default=os.getenv("FG2_APPROVED_LOT_SELECTION", "").strip() or "rotation_prefix",
+        choices=sorted(FG2_APPROVED_LOT_SELECTION_MODES),
+        help="Selection rule bound to the reviewed lot; reviewed_exact is manual-dispatch only",
+    )
+    parser.add_argument(
+        "--prepare-post272-enrichment-recovery",
+        action="store_true",
+        help="Verify the pinned #272 artifact and current lot, then emit a new-run Enrichment/Sync manifest",
+    )
+    parser.add_argument("--source-cohort-manifest", help="Immutable source artifact manifest for the pinned recovery")
     parser.add_argument("--skip-cleansing", action="store_true", help="Skip the cleansing phase (Station 1.5)")
     args = parser.parse_args(argv)
+
+    if args.prepare_post272_enrichment_recovery:
+        if (
+            args.controlled_first_run
+            or args.scheduled_cohort
+            or not args.skip_cleansing
+            or args.limit != 5
+            or args.max_urls is not None
+            or args.institution_slug
+            or args.exclude
+            or args.approved_lot_selection != "rotation_prefix"
+        ):
+            logger.error("FG2 recovery only prepares the approved downstream handoff; it cannot harvest or cleanse.")
+            return 1
+        return _prepare_post272_enrichment_recovery(args)
+
+    if args.source_cohort_manifest:
+        logger.error("Source recovery artifacts are accepted only by the pinned recovery mode.")
+        return 1
+
     approved_lot = None
     cohort_scoped = args.controlled_first_run or args.scheduled_cohort
 
@@ -639,7 +1078,16 @@ def main(argv=None):
         run_attempt = os.getenv("GITHUB_RUN_ATTEMPT", "")
         source_sha = os.getenv("GITHUB_SHA", "")
         github_ref = os.getenv("GITHUB_REF", "")
-        if not run_id.isdigit() or not run_attempt.isdigit() or not source_sha or github_ref != "refs/heads/main":
+        if (
+            not run_id.isdigit()
+            or not run_attempt.isdigit()
+            or not source_sha
+            or github_ref != "refs/heads/main"
+            or (
+                args.approved_lot_selection == "reviewed_exact"
+                and os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch"
+            )
+        ):
             logger.error("Controlled first-run requires main and the exact GitHub run ID, attempt, and source SHA.")
             return 1
         try:
@@ -650,8 +1098,14 @@ def main(argv=None):
                 expected_sha256=args.approved_lot_sha256,
                 expected_reference=args.approved_lot_reference,
                 expected_source_sha=source_sha,
+                expected_selection_mode=args.approved_lot_selection,
             )
         except (InvalidControlledRun, TypeError, ValueError) as exc:
+            _log_selection_result(
+                mode=args.approved_lot_selection,
+                outcome="rejected",
+                category="approved_lot_rejected",
+            )
             logger.error("Approved FG2 lot rejected before database selection: %s", _safe_error_label(exc))
             return 1
     elif args.scheduled_cohort:
@@ -659,6 +1113,7 @@ def main(argv=None):
             not args.skip_cleansing
             or not args.cohort_manifest
             or any((args.approved_lot_manifest, args.approved_lot_reference, args.approved_lot_sha256))
+            or args.approved_lot_selection != "rotation_prefix"
         ):
             logger.error("Scheduled FG2 requires only a cohort manifest and delegated cleansing.")
             return 1
@@ -682,12 +1137,30 @@ def main(argv=None):
         logger.error("Approved FG2 lot inputs are only accepted for a controlled first run")
         return 1
 
+    scheduled_alias_decisions = None
+    if args.scheduled_cohort:
+        decision_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "config",
+            "fg2_scheduled_alias_decisions.json",
+        )
+        try:
+            scheduled_alias_decisions = FG2ScheduledAliasDecisionManifest.load(decision_path)
+        except InvalidControlledRun as exc:
+            logger.error("Scheduled alias decision manifest rejected before selection: %s", _safe_error_label(exc))
+            return 1
+    elif not args.controlled_first_run and args.approved_lot_selection != "rotation_prefix":
+        logger.error("Reviewed-exact FG2 lot selection requires a controlled manual first run")
+        return 1
+
     excluded_slugs = {
         slug.strip() for slug in args.exclude.split(',') if slug.strip()
     } if args.exclude else set()
     failures = []
     newly_diagnosed_slugs = set()
-    if os.getenv("FG2_PROFILE_DIAGNOSTICS_ENABLED", "").strip().lower() == "true":
+    if args.approved_lot_selection == "reviewed_exact":
+        logger.info("Manual reviewed-exact selection suppresses profile onboarding and diagnostics outside the approved lot.")
+    elif os.getenv("FG2_PROFILE_DIAGNOSTICS_ENABLED", "").strip().lower() == "true":
         try:
             newly_diagnosed_slugs = run_profile_onboarding(source_sha=os.getenv("GITHUB_SHA"))
         except Exception as exc:
@@ -708,6 +1181,8 @@ def main(argv=None):
                     controlled=cohort_scoped,
                     approved_lot=approved_lot,
                     scheduled_cohort=args.scheduled_cohort,
+                    approved_lot_selection=args.approved_lot_selection,
+                    scheduled_alias_decisions=scheduled_alias_decisions,
                 )
         else:
             institutions = get_institutions(
@@ -717,8 +1192,17 @@ def main(argv=None):
                 controlled=cohort_scoped,
                 approved_lot=approved_lot,
                 scheduled_cohort=args.scheduled_cohort,
+                approved_lot_selection=args.approved_lot_selection,
+                scheduled_alias_decisions=scheduled_alias_decisions,
             )
     except Exception as exc:
+        if cohort_scoped:
+            _log_selection_result(
+                mode=args.approved_lot_selection,
+                outcome="rejected",
+                approved_lot=approved_lot,
+                category=_selection_rejection_category(exc),
+            )
         logger.error(f"Failed to select eligible institutions: {_safe_error_label(exc)}")
         return 1
 
@@ -730,11 +1214,26 @@ def main(argv=None):
         try:
             verify_approved_lot_scope(_get_db(), approved_lot)
         except Exception as exc:
+            _log_selection_result(
+                mode=args.approved_lot_selection,
+                outcome="rejected",
+                approved_lot=approved_lot,
+                selected_institutions=len(institutions),
+                category="approved_lot_snapshot_rejected",
+            )
             logger.error(
                 "Approved FG2 lot verification failed before harvester launch: %s",
                 _approved_lot_preflight_error_label(exc),
             )
             return 1
+
+    if cohort_scoped:
+        _log_selection_result(
+            mode=args.approved_lot_selection,
+            outcome="accepted",
+            approved_lot=approved_lot,
+            selected_institutions=len(institutions),
+        )
 
     logger.info(f"Found {len(institutions)} institutions to harvest after exclusions.")
 
@@ -761,6 +1260,10 @@ def main(argv=None):
             institutions=initial_institutions,
             approved_lot_reference=approved_lot.reference if approved_lot else None,
             approved_lot_sha256=approved_lot.sha256 if approved_lot else None,
+            approved_lot_selection=(approved_lot.selection_mode if approved_lot else "rotation_prefix"),
+            scheduled_alias_decisions_sha256=(
+                scheduled_alias_decisions.sha256 if scheduled_alias_decisions is not None else None
+            ),
         )
 
     for inst in institutions:
@@ -777,6 +1280,10 @@ def main(argv=None):
         if cohort_scoped:
             child_institution["_controlled_profile_sha256"] = inst["_controlled_profile_sha256"]
             child_institution["_controlled_seed_sha256"] = inst["_controlled_seed_sha256"]
+            if args.scheduled_cohort:
+                child_institution["_fg2_scheduled_alias_decisions_sha256"] = (
+                    scheduled_alias_decisions.sha256 if scheduled_alias_decisions is not None else None
+                )
         inst_json = json.dumps(child_institution)
         harvester_args = [inst_json, "--global-start", str(global_start)]
         if cohort_scoped:
@@ -792,6 +1299,7 @@ def main(argv=None):
                     "--approved-lot-manifest", args.approved_lot_manifest,
                     "--approved-lot-reference", args.approved_lot_reference,
                     "--approved-lot-sha256", args.approved_lot_sha256,
+                    "--approved-lot-selection", args.approved_lot_selection,
                 ])
         elif args.max_urls is not None:
             harvester_args.extend(["--max-urls", str(args.max_urls)])
@@ -813,6 +1321,7 @@ def main(argv=None):
                 expected_run_id=os.getenv("GITHUB_RUN_ID", ""),
                 expected_run_attempt=int(os.getenv("GITHUB_RUN_ATTEMPT", "")),
                 expected_source_sha=os.getenv("GITHUB_SHA", ""),
+                expected_approved_lot_selection=args.approved_lot_selection,
                 allow_empty=True,
             )
         except (InvalidControlledRun, TypeError, ValueError) as exc:

@@ -25,6 +25,8 @@ on:
           - h2-rollback-public-reader-contract
           - h3-editorial-expand
           - fg2-profile-onboarding
+          - fg2-modality-provenance
+          - fg2-fill-only-recovery
       candidate_sha:
         description: "Immutable certificacion/main evidence commit approved for Production DB operation"
         required: true
@@ -48,7 +50,7 @@ on:
         required: false
         type: string
       h2_expected_eligible_count:
-        description: "Expected H2 Pro eligible/cohort/effective count for h2-expand-compat"
+        description: "Frozen historical H2 cohort count; current eligibility and public visibility are verified separately"
         required: false
         default: "224"
         type: string
@@ -57,7 +59,7 @@ on:
         required: false
         type: string
       h2_advisors_reviewed:
-        description: "Security and Performance Advisors reviewed after H2 verify; no new HIGH/CRITICAL H2 findings"
+        description: "Legacy input retained for dispatch compatibility; v2 review occurs after artifact creation"
         required: true
         default: false
         type: boolean
@@ -115,6 +117,12 @@ jobs:
               test "${GITHUB_REF_NAME}" = "main"
               ;;
             fg2-profile-onboarding)
+              test "${GITHUB_REF_NAME}" = "main"
+              ;;
+            fg2-modality-provenance)
+              test "${GITHUB_REF_NAME}" = "main"
+              ;;
+            fg2-fill-only-recovery)
               test "${GITHUB_REF_NAME}" = "main"
               ;;
           esac
@@ -214,7 +222,7 @@ jobs:
           MIGRATION_MANIFEST: ${{ inputs.migration_manifest }}
         run: |
           set -euo pipefail
-          printf '%s' "$MIGRATION_MANIFEST" | grep -Eq '^(f10-8-atomic-cleansing-provenance|h2-expand-compat|h2-contract-public-reader|h2-contract-legacy-cohort|h2-rollback-public-reader-contract|h3-editorial-expand|fg2-profile-onboarding)$'
+          printf '%s' "$MIGRATION_MANIFEST" | grep -Eq '^(f10-8-atomic-cleansing-provenance|h2-expand-compat|h2-contract-public-reader|h2-contract-legacy-cohort|h2-rollback-public-reader-contract|h3-editorial-expand|fg2-profile-onboarding|fg2-modality-provenance|fg2-fill-only-recovery)$'
           python3 - <<'PY'
           import os
           import pathlib
@@ -226,7 +234,12 @@ jobs:
               PRO_MIGRATION_MANIFESTS,
               H3_PRO_MANIFEST_NAME,
               H3_PRO_MIGRATIONS,
+              FG2_MODALITY_PROVENANCE_MANIFEST_NAME,
+              FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME,
               FG2_PROFILE_ONBOARDING_MANIFEST_NAME,
+              validate_h2_current_observation_manifest_tree,
+              validate_fg2_modality_provenance_manifest_tree,
+              validate_fg2_fill_only_recovery_manifest_tree,
               validate_h3_manifest_tree,
               validate_fg2_profile_onboarding_manifest_tree,
           )
@@ -238,6 +251,8 @@ jobs:
               "h2-rollback-public-reader-contract",
               "h3-editorial-expand",
               "fg2-profile-onboarding",
+              "fg2-modality-provenance",
+              "fg2-fill-only-recovery",
           }
           if set(PRO_MIGRATION_MANIFESTS) != required:
               raise SystemExit("Pro manifest registry differs from the closed workflow contract")
@@ -252,8 +267,14 @@ jobs:
               raise SystemExit("H3 manifest registry differs from the pinned inventory")
           if selected == H3_PRO_MANIFEST_NAME:
               validate_h3_manifest_tree("db/migrations")
+          if selected == "h2-expand-compat":
+              validate_h2_current_observation_manifest_tree("db/migrations")
           if selected == FG2_PROFILE_ONBOARDING_MANIFEST_NAME:
               validate_fg2_profile_onboarding_manifest_tree("db/migrations")
+          if selected == FG2_MODALITY_PROVENANCE_MANIFEST_NAME:
+              validate_fg2_modality_provenance_manifest_tree("db/migrations")
+          if selected == FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME:
+              validate_fg2_fill_only_recovery_manifest_tree("db/migrations")
           PY
 
   report:
@@ -395,6 +416,26 @@ jobs:
           PY
           )"
             grep -Fx "Authorized FG2 migration SHA256: ${fg2_migration_sha}" "$auth_file"
+          fi
+          if [ "$MIGRATION_MANIFEST" = "fg2-modality-provenance" ]; then
+            fg2_modality_migration_sha="$(python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "scripts")
+          from maintenance.pro_h3_migration_manifest import FG2_MODALITY_PROVENANCE_MIGRATION_SHA256
+          print("sha256:" + FG2_MODALITY_PROVENANCE_MIGRATION_SHA256)
+          PY
+          )"
+            grep -Fx "Authorized FG2 modality migration SHA256: ${fg2_modality_migration_sha}" "$auth_file"
+          fi
+          if [ "$MIGRATION_MANIFEST" = "fg2-fill-only-recovery" ]; then
+            fg2_fill_only_migration_sha="$(python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "scripts")
+          from maintenance.pro_h3_migration_manifest import FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256
+          print("sha256:" + FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256)
+          PY
+          )"
+            grep -Fx "Authorized FG2 fill-only migration SHA256: ${fg2_fill_only_migration_sha}" "$auth_file"
           fi
           if [ "$MIGRATION_MANIFEST" = "h2-expand-compat" ] || [ "$MIGRATION_MANIFEST" = "h3-editorial-expand" ]; then
             printf '%s' "$H2_EXPECTED_ELIGIBLE_COUNT" | grep -Eq '^[1-9][0-9]*$'
@@ -560,6 +601,10 @@ jobs:
             python3 scripts/maintenance/check_db_parity.py --env pro --target-only --h3-manifest "$MIGRATION_MANIFEST"
           elif [ "$MIGRATION_MANIFEST" = "fg2-profile-onboarding" ]; then
             python3 scripts/maintenance/check_db_parity.py --env pro --target-only --fg2-manifest "$MIGRATION_MANIFEST"
+          elif [ "$MIGRATION_MANIFEST" = "fg2-modality-provenance" ]; then
+            python3 scripts/maintenance/check_db_parity.py --env pro --target-only --fg2-modality-manifest "$MIGRATION_MANIFEST"
+          elif [ "$MIGRATION_MANIFEST" = "fg2-fill-only-recovery" ]; then
+            python3 scripts/maintenance/check_db_parity.py --env pro --target-only --fg2-fill-only-manifest "$MIGRATION_MANIFEST"
           else
             python3 scripts/maintenance/check_db_parity.py --env pro --target-only --h2-manifest "$MIGRATION_MANIFEST"
           fi
@@ -572,23 +617,31 @@ jobs:
           fi
           echo "Target schema check PASSED"
       - name: Write H2 production expand verify evidence
-        if: inputs.migration_manifest == 'h2-expand-compat'
+        if: inputs.migration_manifest == 'h2-expand-compat' && inputs.operation == 'verify'
         env:
+          OPERATION: ${{ inputs.operation }}
+          EVENT_NAME: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+          BRANCH_HEAD_SHA: ${{ github.sha }}
           CANDIDATE_SHA: ${{ needs.detect-db-changes.outputs.candidate_sha }}
-          PAYLOAD_SHA: ${{ inputs.payload_sha }}
+          PAYLOAD_SHA: "17d2d9b57fe9e5f32430a83ec843a3c3df9baa3b"
           RUN_ID: ${{ github.run_id }}
           H2_EXPECTED_ELIGIBLE_COUNT: ${{ inputs.h2_expected_eligible_count }}
           H2_EXPECTED_COHORT_DIGEST: ${{ inputs.h2_expected_cohort_digest }}
-          H2_ADVISORS_REVIEWED: ${{ inputs.h2_advisors_reviewed }}
+          REPORT_JOB_CONCLUSION: ${{ needs.report.result }}
+          REPORT_PENDING_COUNT: ${{ needs.report.outputs.pending_count }}
+          APPLY_JOB_CONCLUSION: ${{ needs.apply.result }}
+          VERIFY_CONTRACT_CONCLUSION: ${{ steps.parity.outcome }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
           SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
         run: |
           set -euo pipefail
-          test "$H2_ADVISORS_REVIEWED" = "true"
+          umask 077
+          test "$OPERATION" = verify
+          test "$APPLY_JOB_CONCLUSION" = success
           test -n "$SUPABASE_ACCESS_TOKEN"
-          test -n "$SUPABASE_PROJECT_REF"
-          test "$SUPABASE_PROJECT_REF" = "xwhtiqmboljkshrtviyw"
+          test "$SUPABASE_PROJECT_REF" = xwhtiqmboljkshrtviyw
           python3 - <<'PY'
           import os
           from urllib.parse import urlparse
@@ -604,64 +657,28 @@ jobs:
           ):
               raise SystemExit(f"SUPABASE_URL must point to canonical Pro project {expected_host}")
           PY
-          mkdir -p h2-production-expand-evidence
-          curl -fsSL -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H "Accept: application/json" \
-            "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_REF}/advisors/security" \
-            > h2-production-expand-evidence/supabase-security-advisors.json
-          curl -fsSL -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H "Accept: application/json" \
-            "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_REF}/advisors/performance" \
-            > h2-production-expand-evidence/supabase-performance-advisors.json
-          python3 - <<'PY'
-          import json
-          import os
-          import pathlib
-
-          def has_blocking_advisor(value):
-              if isinstance(value, dict):
-                  severity = str(value.get("severity", value.get("level", ""))).lower()
-                  status = str(value.get("status", "")).lower()
-                  if severity in {"critical", "high", "error"} and status not in {"passing", "ok", "resolved"}:
-                      return True
-                  return any(has_blocking_advisor(item) for item in value.values())
-              if isinstance(value, list):
-                  return any(has_blocking_advisor(item) for item in value)
-              return False
-
-          evidence_dir = pathlib.Path("h2-production-expand-evidence")
-          for advisor_file in ("supabase-security-advisors.json", "supabase-performance-advisors.json"):
-              payload_raw = json.loads((evidence_dir / advisor_file).read_text(encoding="utf-8"))
-              if has_blocking_advisor(payload_raw):
-                  raise SystemExit(f"blocking Supabase advisor findings in {advisor_file}")
-
-          payload = {
-              "schema": "h2-main-production-expand-evidence-v1",
-              "workflow_name": "DB Sync to Production",
-              "run_id": int(os.environ["RUN_ID"]),
-              "branch": "certificacion",
-              "operation": "apply",
-              "manifest": "h2-expand-compat",
-              "verify_result": "success",
-              "candidate_sha": os.environ["CANDIDATE_SHA"],
-              "payload_sha": os.environ["PAYLOAD_SHA"],
-              "h2_expected_eligible_count": int(os.environ["H2_EXPECTED_ELIGIBLE_COUNT"]),
-              "h2_expected_cohort_digest": os.environ["H2_EXPECTED_COHORT_DIGEST"],
-              "h2_advisors_reviewed": os.environ["H2_ADVISORS_REVIEWED"] == "true",
-              "h2_advisors_result": "no_new_high_or_critical_h2_findings",
-              "h2_advisors_artifact": True,
-          }
-          (evidence_dir / "h2-production-expand-verify-evidence.json").write_text(
-              json.dumps(payload, ensure_ascii=True, sort_keys=True, indent=2) + "\n",
-              encoding="utf-8",
-          )
-          PY
-      - name: Upload H2 production expand verify evidence
-        if: inputs.migration_manifest == 'h2-expand-compat'
+          private_dir="$(mktemp -d "$RUNNER_TEMP/h2-advisors.XXXXXXXX")"
+          trap 'rm -f -- "$private_dir/security.json" "$private_dir/performance.json"; rmdir -- "$private_dir"' EXIT
+          for advisor in security performance; do
+            curl -fsS --proto '=https' --connect-timeout 10 --max-time 30 \
+              -H "Authorization: Bearer ${SUPABASE_ACCESS_TOKEN}" -H "Accept: application/json" \
+              "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_REF}/advisors/${advisor}" \
+              > "$private_dir/$advisor.json"
+          done
+          # The gate independently verifies these step conclusions against the run API.
+          APPLY_NOOP_STEP_CONCLUSION=success APPLY_MIGRATION_STEP_CONCLUSION=skipped \
+            python3 scripts/security/build_h2_verify_v2_payload.py \
+              --security-file "$private_dir/security.json" \
+              --performance-file "$private_dir/performance.json" \
+              --output h2-current-verification-evidence-v2.json
+      - name: Upload H2 current Verify-only evidence
+        if: inputs.migration_manifest == 'h2-expand-compat' && inputs.operation == 'verify'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: h2-production-expand-verify-${{ needs.detect-db-changes.outputs.candidate_sha }}
-          path: h2-production-expand-evidence
+          name: h2-production-expand-verify-v2-${{ needs.detect-db-changes.outputs.candidate_sha }}-${{ github.run_id }}
+          path: h2-current-verification-evidence-v2.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
   defer-fg2:
     name: "FG2 deferred to scheduled production window"

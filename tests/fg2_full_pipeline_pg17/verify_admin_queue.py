@@ -19,6 +19,8 @@ from scripts.maintenance.check_db_parity import (
 
 BASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
 ADMIN_ID = "30000000-0000-0000-0000-000000000001"
+UTEC_EXPECTED_URL = "https://posgrado.utec.edu.pe/maestrias/ciencia-de-datos-inteligencia-artificial"
+UTEC_CANONICAL_EXPECTED_URL = "https://posgrado.utec.edu.pe/maestrias/ciencia-de-datos-e-inteligencia-artificial"
 
 
 def call(name: str, payload: dict, token: str):
@@ -38,6 +40,87 @@ def call(name: str, payload: dict, token: str):
 def fail(code: str) -> None:
     print(f"phase=admin_queue_rpc|result=FAIL|code={code}")
     raise SystemExit(1)
+
+
+def verify_utec_review_queue(expected_url: str = UTEC_EXPECTED_URL) -> None:
+    user_token = _jwt(role="authenticated", sub=ADMIN_ID)
+    role_response = call("admin_current_user_role", {}, user_token)
+    aal2_response = call("admin_has_aal2", {}, user_token)
+    if role_response.status_code != 200 or role_response.json() != "admin":
+        raise SystemExit("phase=utec_admin_queue|result=FAIL|code=fixture_admin_gate")
+    if aal2_response.status_code != 200 or aal2_response.json() is not True:
+        raise SystemExit("phase=utec_admin_queue|result=FAIL|code=fixture_admin_gate")
+    response = call(
+        "admin_get_course_queue_filtered",
+        {
+            "p_first": 20,
+            "p_after_cursor": None,
+            "p_editorial_status": "pending_review",
+            "p_quality_status": None,
+            "p_institution_slug": "utec",
+        },
+        user_token,
+    )
+    if response.status_code != 200:
+        raise SystemExit(f"phase=utec_admin_queue|result=FAIL|code=rpc_http_{response.status_code}")
+    try:
+        row = response.json()[0]
+        courses = row["courses"]
+    except (ValueError, IndexError, KeyError, TypeError):
+        raise SystemExit("phase=utec_admin_queue|result=FAIL|code=rpc_shape") from None
+    if row.get("error") is not None or not isinstance(courses, list) or len(courses) != 1:
+        raise SystemExit("phase=utec_admin_queue|result=FAIL|code=utec_queue_count")
+    course = courses[0]
+    if (
+        course.get("institution_slug") != "utec"
+        or str(course.get("course_url") or "").rstrip("/") != expected_url.rstrip("/")
+        or course.get("editorial_status") != "pending_review"
+        or not course.get("course_id")
+    ):
+        raise SystemExit("phase=utec_admin_queue|result=FAIL|code=editorial_queue_contract")
+    stored_course_response = requests.get(
+        f"{BASE_URL}/rest/v1/courses",
+        params={
+            "select": "id,duration,seniority_level,mode",
+            "id": f"eq.{course['course_id']}",
+        },
+        headers={
+            "apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"],
+            "Authorization": f"Bearer {SERVICE_JWT}",
+        },
+        timeout=10,
+    )
+    if stored_course_response.status_code != 200:
+        raise SystemExit(
+            f"phase=utec_admin_queue|result=FAIL|code=course_read_http_{stored_course_response.status_code}"
+        )
+    try:
+        stored_courses = stored_course_response.json()
+    except ValueError:
+        raise SystemExit("phase=utec_admin_queue|result=FAIL|code=course_read_shape") from None
+    course_duration_matches = (
+        isinstance(stored_courses, list)
+        and len(stored_courses) == 1
+        and stored_courses[0].get("id") == course["course_id"]
+        and stored_courses[0].get("duration") == "18 meses"
+        and stored_courses[0].get("seniority_level") == "Senior"
+        and stored_courses[0].get("mode") == "Remoto"
+    )
+    if not course_duration_matches:
+        row = stored_courses[0] if isinstance(stored_courses, list) and stored_courses else {}
+        print(
+            "phase=utec_admin_course_read|result=DIAGNOSTIC|"
+            f"http=200|rows={len(stored_courses) if isinstance(stored_courses, list) else 'invalid'}|"
+            f"id_match={isinstance(row, dict) and row.get('id') == course['course_id']}|"
+            f"duration={row.get('duration')!r}|seniority={row.get('seniority_level')!r}|"
+            f"mode={row.get('mode')!r}"
+        )
+    if not course_duration_matches:
+        raise SystemExit("phase=utec_admin_queue|result=FAIL|code=course_duration_sync_mismatch")
+    print(
+        "phase=utec_admin_queue|result=PASS|rows=1|duration=18_meses|"
+        "seniority=Senior|editorial=pending_review|public_effective=0"
+    )
 
 
 def verify_fg2_profile_schema_contract() -> None:
@@ -112,6 +195,12 @@ def verify_fg2_profile_schema_contract() -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--utec-reviewed-exact"]:
+        verify_utec_review_queue()
+        return
+    if sys.argv[1:] == ["--utec-canonical-recovery"]:
+        verify_utec_review_queue(UTEC_CANONICAL_EXPECTED_URL)
+        return
     verify_fg2_profile_schema_contract()
     user_token = _jwt(role="authenticated", sub=ADMIN_ID)
     role_response = call("admin_current_user_role", {}, user_token)
@@ -157,6 +246,34 @@ def main() -> None:
     slugs = {row.get("institution_slug") for row in courses}
     if slugs != {"fg2-ssr-onboard", "fg2-spa", "fg2-ecommerce"}:
         fail("pending_queue_institutions")
+    mapped_course = next(
+        (row for row in courses if row.get("institution_slug") == "fg2-spa"), None
+    )
+    if not mapped_course or not mapped_course.get("course_id"):
+        fail("profile_mapped_course_missing_from_admin_queue")
+    mapped_course_id = mapped_course["course_id"]
+    stored_course_response = requests.get(
+        f"{BASE_URL}/rest/v1/courses",
+        params={"select": "id,course_type", "id": f"eq.{mapped_course_id}"},
+        headers={
+            "apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"],
+            "Authorization": f"Bearer {SERVICE_JWT}",
+        },
+        timeout=10,
+    )
+    if stored_course_response.status_code != 200:
+        fail(f"profile_mapped_course_read_http_{stored_course_response.status_code}")
+    try:
+        stored_courses = stored_course_response.json()
+    except ValueError:
+        fail("profile_mapped_course_read_shape")
+    if (
+        not isinstance(stored_courses, list)
+        or len(stored_courses) != 1
+        or stored_courses[0].get("id") != mapped_course_id
+        or stored_courses[0].get("course_type") != "Programa de catálogo (fixture)"
+    ):
+        fail("profile_course_type_not_persisted_for_admin_queue_course")
 
     count_response = call(
         "admin_count_course_queue_filtered",
@@ -186,7 +303,7 @@ def main() -> None:
     )
     if public_response.status_code != 200 or public_response.json() != []:
         fail("public_effective_not_empty")
-    print("phase=admin_queue_rpc|result=PASS|pending=5|institutions=3|public_effective=0")
+    print("phase=admin_queue_rpc|result=PASS|pending=5|institutions=3|profile_course_type=persisted_for_queued_course|editorial=pending_review|public_effective=0")
 
 
 if __name__ == "__main__":

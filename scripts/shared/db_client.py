@@ -368,6 +368,56 @@ class DatabaseClient:
             return self._upsert_api(table, data, on_conflict=None)
         return self._insert_api(table, data)
 
+    def insert_once_raise(self, table, data):
+        """Perform one insert attempt; reconcile uncertain outcomes at the caller."""
+        url = f"{self.supabase_url}/rest/v1/{table}"
+        headers = self._get_headers(use_service_role=True)
+        headers["Prefer"] = "return=representation"
+        try:
+            res = requests.post(
+                url,
+                headers=headers,
+                json=data,
+                timeout=30,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise DatabaseWriteOutcomeUnknown(
+                f"DB insert outcome unknown for {table}; no retry was made",
+                table=table,
+            ) from exc
+        if res.status_code in (200, 201):
+            try:
+                payload = res.json()
+            except ValueError as exc:
+                raise DatabaseWriteOutcomeUnknown(
+                    f"DB insert response unreadable for {table}; no retry was made",
+                    table=table,
+                    status_code=res.status_code,
+                ) from exc
+            if (
+                not isinstance(payload, list)
+                or len(payload) != 1
+                or not isinstance(payload[0], dict)
+            ):
+                raise DatabaseWriteOutcomeUnknown(
+                    f"DB insert representation ambiguous for {table}; no retry was made",
+                    table=table,
+                    status_code=res.status_code,
+                )
+            return payload
+        if 300 <= res.status_code < 400 or res.status_code >= 500 or res.status_code in (202, 204):
+            raise DatabaseWriteOutcomeUnknown(
+                f"DB insert outcome unknown for {table}: HTTP {res.status_code}; no retry was made",
+                table=table,
+                status_code=res.status_code,
+            )
+        raise DatabaseAPIError(
+            f"DB insert rejected for {table}: HTTP {res.status_code}",
+            table=table,
+            status_code=res.status_code,
+        )
+
     def patch(self, table, filters, data):
         """Update records via Supabase REST API."""
         return self._patch_api(table, filters, data)
@@ -461,6 +511,113 @@ class DatabaseClient:
             if len(batch) < limit:
                 break
         return all_results
+
+    def _select_all_raise(self, table, filters=None, columns="*", batch_size=1000, order=None):
+        """Read every row or fail when PostgREST cannot prove pagination is complete."""
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        all_results = []
+        offset = 0
+        total = None
+        limit = min(batch_size, 1000)
+        while total is None or offset < total:
+            url = f"{self.supabase_url}/rest/v1/{table}?select={columns}"
+            if filters:
+                url += f"&{filters}"
+            if order:
+                url += f"&order={order}"
+            url += f"&limit={limit}&offset={offset}"
+            headers = self._get_headers(use_service_role=True)
+            headers["Range"] = f"{offset}-{offset + limit - 1}"
+            headers["Prefer"] = "count=exact"
+            try:
+                res = _request_with_retry(
+                    requests.get, url, headers=headers, timeout=30
+                )
+            except requests.RequestException as exc:
+                raise DatabaseAPIError(
+                    f"DB select-all transport failed for {table}", table=table
+                ) from exc
+            if res.status_code not in (200, 206):
+                raise DatabaseAPIError(
+                    f"DB select-all failed for {table}: HTTP {res.status_code}",
+                    table=table,
+                    status_code=res.status_code,
+                )
+            try:
+                batch = res.json()
+            except ValueError as exc:
+                raise DatabaseAPIError(
+                    f"DB select-all returned invalid JSON for {table}", table=table
+                ) from exc
+            if not isinstance(batch, list):
+                raise DatabaseAPIError(
+                    f"DB select-all returned invalid rows for {table}", table=table
+                )
+            content_range = res.headers.get("Content-Range", "")
+            match = re.fullmatch(
+                r"(\d+)-(\d+|\*)/(\d+|\*)|\*/(\d+)", content_range
+            )
+            if not match:
+                raise DatabaseAPIError(
+                    f"DB select-all missing or invalid Content-Range for {table}",
+                    table=table,
+                )
+            if match.group(4) is not None:
+                start, end, page_total = None, None, int(match.group(4))
+            else:
+                start = int(match.group(1))
+                end = None if match.group(2) == "*" else int(match.group(2))
+                page_total = None if match.group(3) == "*" else int(match.group(3))
+            if page_total is None:
+                raise DatabaseAPIError(
+                    f"DB select-all missing exact total for {table}", table=table
+                )
+            if total is None:
+                total = page_total
+            elif page_total != total:
+                raise DatabaseAPIError(
+                    f"DB select-all total changed during pagination for {table}",
+                    table=table,
+                )
+            if total == 0:
+                if batch:
+                    raise DatabaseAPIError(
+                        f"DB select-all returned rows with zero total for {table}",
+                        table=table,
+                    )
+                break
+            if not batch or start != offset or len(batch) > limit:
+                raise DatabaseAPIError(
+                    f"DB select-all returned an incomplete page for {table}",
+                    table=table,
+                )
+            expected_end = offset + len(batch) - 1
+            if end != expected_end or expected_end >= total:
+                raise DatabaseAPIError(
+                    f"DB select-all range mismatch for {table}", table=table
+                )
+            all_results.extend(batch)
+            offset += len(batch)
+        if total is None or len(all_results) != total:
+            raise DatabaseAPIError(
+                f"DB select-all could not prove complete results for {table}",
+                table=table,
+            )
+        return all_results
+
+    def select_all_service_raise(self, table, filters=None, columns="*", batch_size=1000, order=None):
+        """Paginate service-role reads and reject incomplete or ambiguous results."""
+        return self._select_all_raise(table, filters, columns, batch_size, order)
+
+    def select_all_pipeline_raise(self, table, filters=None, columns="*", batch_size=1000, order=None):
+        """Paginate RLS-protected pipeline reads and require a complete result."""
+        if table not in self.PIPELINE_TABLES:
+            raise ValueError(
+                f"select_all_pipeline_raise() called on non-pipeline table '{table}'. "
+                f"Allowed: {sorted(self.PIPELINE_TABLES)}"
+            )
+        return self._select_all_raise(table, filters, columns, batch_size, order)
 
     def select_all_pipeline(self, table, filters=None, columns="*", batch_size=1000, order=None):
         """

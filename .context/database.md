@@ -31,6 +31,13 @@ El signo ! significa NOT NULL o PK; ? significa nullable según SQL local. DEFAU
 | public.ratings / public.reviews | Social proof histórico. ratings: id uuid! DEFAULT gen_random_uuid; course_id uuid!; rating_value integer!; user_nickname varchar(255)!; created_at timestamptz! DEFAULT UTC now. reviews: id uuid! DEFAULT gen_random_uuid; course_id uuid!; content text!; user_nickname varchar(255)!; created_at timestamptz! DEFAULT UTC now. | PK id; rating CHECK 1–5; nickname/content CHECK no vacío. restore_full_schema.sql no define FK course_id: cotejar Pro antes de concluir. | restore_full_schema.sql; 20260413 y migrations de seguridad. |
 | public.institution_site_profiles | Perfil harvester: id uuid! DEFAULT gen_random_uuid; institution_id uuid! UNIQUE; site_type text! DEFAULT traditional_ssr; discovery_mode text! DEFAULT sitemap_bfs; seed_urls/exclusion_patterns/catalog_url_patterns jsonb? DEFAULT []; catalog_link_selector text?; catalog_max_pages int? DEFAULT 5; catalog_scroll_iterations int? DEFAULT 0; requires_stealth/requires_cloudflare_bypass boolean? DEFAULT false; warmup_url text?; popup_close_selectors jsonb? DEFAULT []; detail_wait_ms int? DEFAULT 2000; section_keywords/field_defaults/section_mode_map/section_course_type_map jsonb? DEFAULT {}; title_prefix_removals/title_split_separators jsonb? DEFAULT []; price_regex/duration_regex text?; max_courses_per_run int? DEFAULT 500; soft_delete_before_scrape boolean? DEFAULT false; notes text?; timestamps nullable DEFAULT now; allowed_url_patterns/noise_patterns jsonb? DEFAULT []; pipeline_ready boolean? DEFAULT false; `auto_generated boolean! DEFAULT false` (perfil detectado automáticamente); discovery_enabled/pipeline_enabled/production_enabled boolean! DEFAULT false; max_consecutive_errors integer! DEFAULT 5; circuit_open boolean! DEFAULT false; circuit_opened_at timestamptz?; field_selectors/label_selectors jsonb! DEFAULT {}; url_type_rules jsonb! DEFAULT []; extraction_transforms/extraction_confidence jsonb! DEFAULT {}. | PK id; FK institution_id→institutions ON DELETE CASCADE; CHECK site_type/discovery_mode; `chk_profiles_field_selectors_object`, `chk_profiles_label_selectors_object`, `chk_profiles_url_type_rules_array`, `chk_profiles_extraction_transforms_object`, `chk_profiles_extraction_confidence_object`; RLS; índices institution_id y auto-generated pendiente de aprobación. El harvester marca `true`; la herramienta de revisión puede listar y al aprobar marcar `false` y `pipeline_ready=true`. | `db/restore_full_schema.sql`; `db/migrations/20260505_fase79bd_circuitbreaker_guardrails.sql:6-8`, `20260510_pro_schema_sync.sql:47-49`, `20260531_fase121_auto_generated.sql:5-9`, `20260602_fase121_profile_pillar_extractors.sql:5-45`; `scripts/core/universal_harvester.py:277`; `scripts/maintenance/review_autogen_profiles.py:4-73`; Pro remoto no cotejado. |
 
+En el candidato local, `section_course_type_map` ya es consumido por Sync:
+`normalize_url` decide la ruta y la coincidencia más larga; el URL guardado no
+cambia. La migración/schema no se modifica por ese mapeo. La compatibilidad del
+campo, el fixture y su efecto downstream están en
+[uso de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md); esto no
+acredita que el código candidato esté instalado en Pro.
+
 **Delta candidato local 2026-11-20:** la migration aditiva
 `20261120120000_fg2_profile_onboarding_state.sql` hace nullable `site_type` y
 `discovery_mode` para permitir perfiles iniciales `pending_review`, y agrega
@@ -58,6 +65,28 @@ aplicó ni se cotejó contra Free/Pro. Ver [migration candidata](componentes/dat
 | private.h2_legacy_public_course_cohort | IDs de compatibilidad: course_id uuid! PK/FK courses ON DELETE RESTRICT; captured_at timestamptz! DEFAULT now; contract_version/reason text!; deltas snapshot_expected_count integer?, snapshot_ids_sha256/payload_sha/authorization_id text?. | RLS/REVOKE; no recrear/poblar como flujo normal. Vista H3 la proyecta si existe. | 20260826–27 H2, 20261001 H3. |
 
 En `institution_site_profiles`, `max_consecutive_errors` define el umbral de 403/429 para abrir el circuit breaker, `circuit_open` hace que el pipeline salte el perfil y `circuit_opened_at` guarda cuándo se abrió. Fase 121 documenta `field_selectors` como selectores CSS por pilar sobre HTML crudo; `label_selectors` como reglas label→valor; `url_type_rules` como reglas por URL con defaults/overrides; `extraction_transforms` como transformaciones declarativas permitidas; y `extraction_confidence` como política de confianza por pilar. La migration crea los cinco campos JSONB NOT NULL con `{}` para objetos y `[]` para `url_type_rules`, y agrega los CHECK de forma JSON indicados en la fila. Fuentes: comentarios y DDL en `20260505_fase79bd_circuitbreaker_guardrails.sql:6-12` y `20260602_fase121_profile_pillar_extractors.sql:5-62`. Se documenta la definición local acumulada; no verifica los valores de perfiles ni que estas migrations estén aplicadas en Pro.
+
+### Modalidad y procedencia FG2 — candidato local 2026-11-25
+
+No se agregan columnas ni tablas. El valor del proveedor o, cuando este no es
+válido, el valor de cleansing se persiste en `enriched_programs.modality`; su
+origen se escribe en el JSONB existente `enriched_programs.metadata`. La RPC
+actual `atomic_enrichment_promote(jsonb, uuid)` no incluía esa metadata en su
+INSERT/UPDATE. La migration candidata
+[`20261125152449_fg2_enrichment_modality_provenance.sql`](componentes/database_migrations.md#migration-20261125152449-fg2-enrichment-modality-provenance)
+amplía esa misma función y conserva su firma, SECURITY DEFINER,
+`search_path` y ACL `service_role`; no se aplicó a Free/Certificación/Pro.
+Requiere cotejo de baseline y aprobación JIT DDL, aplicación y verificación
+antes de activar en un ambiente el caller que depende de `metadata`. Se instala
+por el manifest main-only `fg2-modality-provenance`, separado del manifest
+`fg2-profile-onboarding` y de su autorización consumida. El Verify protegido
+compara el cuerpo exacto, firma, `search_path`, `SECURITY DEFINER` y ACL del
+RPC; esta ruta solo se validó localmente.
+
+La modalidad faltante/ambigua permanece NULL y la calidad queda pendiente;
+no se crea un default ni se modifica `course_editorial_state`. Un proveedor
+válido tiene prioridad, y el fallback de cleansing está atado a identidad,
+procedencia y revalidación descritas en [pipeline](componentes/pipeline.md#fg2-modalidad-cleansing--enrichment--sync--candidato-local-2026-11-25).
 
 ## Vistas, funciones, RLS e índices
 
@@ -105,6 +134,12 @@ Los nombres siguientes se contrastaron con declaraciones/call sites en el SQL y 
 Las vistas relevantes son `courses_public_effective` (lector público) y `admin_course_queue` (cola Admin). `private.h2_public_courses_effective` proyecta strict + legacy y calcula disponibilidad efectiva en una función SECURITY DEFINER; la vista pública es SECURITY INVOKER y conserva grants propios. No se atribuye el predicado de publicación a RLS. Policies RLS, grants y triggers se leen en sus migrations por separado; los grupos de índices descritos arriba son unicidad/estados de pipeline, colas editoriales, vencimientos, y búsqueda trigram, no un inventario de índices remotos.
 
 ## Diferencias observadas entre fixtures y fuentes de baseline
+
+La matriz actual de gates de perfil, mapas de tipo/modalidad, regex de duración,
+límite por curso y snapshots editoriales se conserva en
+[uso de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md). La lectura TL
+de Pro comprobó metadatos y definiciones instaladas; no prueba que el runtime de
+este candidato esté instalado. No se elimina ni backfillea ninguna columna.
 
 | Fuente de fixture | Diferencia local verificable | Qué no demuestra |
 |---|---|---|

@@ -1,3 +1,4 @@
+import hashlib
 import re
 import unicodedata
 import random
@@ -135,6 +136,68 @@ def standardize_mode(mode_str):
         return "Híbrido"
     else:
         return "Presencial"
+
+
+def _fold_modality_text(value):
+    """Return a conservative, accent-free token string for modality matching."""
+    if not isinstance(value, str):
+        return ""
+    folded = unicodedata.normalize("NFKD", value.casefold())
+    without_marks = "".join(char for char in folded if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", " ", without_marks).strip()
+
+
+def normalize_course_modality(value):
+    """Normalize one explicit modality value; unknown or ambiguous values stay unset."""
+    normalized = _fold_modality_text(value)
+    if not normalized or normalized in {"none", "null", "nan", "no especificado", "n a"}:
+        return None
+
+    aliases = {
+        "presencial": "Presencial",
+        "presencialmente": "Presencial",
+        "in person": "Presencial",
+        "on site": "Presencial",
+        "onsite": "Presencial",
+        "remoto": "Remoto",
+        "remota": "Remoto",
+        "remote": "Remoto",
+        "virtual": "Remoto",
+        "online": "Remoto",
+        "en linea": "Remoto",
+        "a distancia": "Remoto",
+        "hibrido": "Híbrido",
+        "hibrida": "Híbrido",
+        "hybrid": "Híbrido",
+        "semipresencial": "Híbrido",
+        "blended": "Híbrido",
+    }
+    return aliases.get(normalized)
+
+
+def course_modality_sha256(value):
+    """Hash the canonical modality token; absent or invalid values hash as empty."""
+    normalized = normalize_course_modality(value)
+    return hashlib.sha256((normalized or "").encode("utf-8")).hexdigest()
+
+
+def detect_course_modality(text):
+    """Detect a single explicit, unambiguous modality from cleansing text."""
+    normalized = _fold_modality_text(text)
+    if not normalized:
+        return None
+
+    patterns = {
+        "Presencial": (r"\bpresencial(?:es|mente|idad)?\b", r"\bin person\b", r"\bon site\b"),
+        "Remoto": (r"\bremot[oa]s?\b", r"\bvirtual(?:es|idad)?\b", r"\bonline\b", r"\ben linea\b", r"\ba distancia\b"),
+        "Híbrido": (r"\bhibrid[oa]s?\b", r"\bsemipresencial(?:es)?\b", r"\bhybrid\b", r"\bblended\b"),
+    }
+    detected = {
+        modality
+        for modality, modality_patterns in patterns.items()
+        if any(re.search(pattern, normalized) for pattern in modality_patterns)
+    }
+    return next(iter(detected)) if len(detected) == 1 else None
 
 import requests
 import tempfile
@@ -353,7 +416,7 @@ def normalize_url(url):
         return url
 
 
-def parse_start_date(text):
+def parse_start_date(text, *, today=None):
     """
     Parses a Spanish/English start date string into a datetime.date.
     Returns (date, is_expired) tuple or (None, False) if unparseable.
@@ -365,14 +428,16 @@ def parse_start_date(text):
         return None, False
     
     from datetime import date, timedelta
+    today = today or date.today()
     text = str(text).strip()
+    text = re.sub(r',\s*(?=\d{4}\b)', ' ', text)
     
     # Try ISO format first: 2026-04-15 or 2026/04/15
     iso_match = re.match(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})', text)
     if iso_match:
         try:
             d = date(int(iso_match.group(1)), int(iso_match.group(2)), int(iso_match.group(3)))
-            expired = d < date.today() - timedelta(days=90)
+            expired = d < today - timedelta(days=90)
             return d, expired
         except ValueError:
             pass
@@ -382,7 +447,7 @@ def parse_start_date(text):
     if dmy_match:
         try:
             d = date(int(dmy_match.group(3)), int(dmy_match.group(2)), int(dmy_match.group(1)))
-            expired = d < date.today() - timedelta(days=90)
+            expired = d < today - timedelta(days=90)
             return d, expired
         except ValueError:
             pass
@@ -407,34 +472,34 @@ def parse_start_date(text):
         year_val = int(month_year.group(2))
         if month_name in months:
             d = date(year_val, months[month_name], 1)
-            expired = d < date.today() - timedelta(days=90)
+            expired = d < today - timedelta(days=90)
             return d, expired
-    
-    # Pattern: "DD de Mes" or "DD Mes" e.g. "15 de mayo", "15 mayo"
-    # Use current year as default
-    day_month = re.match(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)', text_lower)
-    if day_month:
-        month_name = day_month.group(2)
-        if month_name in months:
-            current_year = date.today().year
-            try:
-                d = date(current_year, months[month_name], int(day_month.group(1)))
-                # If this date is already past for current year, try next year
-                if d < date.today() - timedelta(days=90):
-                    d = date(current_year + 1, months[month_name], int(day_month.group(1)))
-                expired = d < date.today() - timedelta(days=90)
-                return d, expired
-            except ValueError:
-                pass
-    
-    # Pattern: "DD de Mes de AAAA" e.g. "15 de mayo de 2026"
-    full_date = re.match(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)\s+(?:de\s+)?(\d{4})', text_lower)
+
+    # A stated year is authoritative. Parse it before the yearless form so an
+    # expired full date cannot silently roll forward into the next year.
+    full_date = re.fullmatch(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)\s+(?:de\s+)?(\d{4})', text_lower)
     if full_date:
         month_name = full_date.group(2)
         if month_name in months:
             try:
                 d = date(int(full_date.group(3)), months[month_name], int(full_date.group(1)))
-                expired = d < date.today() - timedelta(days=90)
+                return d, d < today - timedelta(days=90)
+            except ValueError:
+                return None, False
+    
+    # Pattern: "DD de Mes" or "DD Mes" e.g. "15 de mayo", "15 mayo"
+    # Use current year as default
+    day_month = re.fullmatch(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)', text_lower)
+    if day_month:
+        month_name = day_month.group(2)
+        if month_name in months:
+            current_year = today.year
+            try:
+                d = date(current_year, months[month_name], int(day_month.group(1)))
+                # If this date is already past for current year, try next year
+                if d < today - timedelta(days=90):
+                    d = date(current_year + 1, months[month_name], int(day_month.group(1)))
+                expired = d < today - timedelta(days=90)
                 return d, expired
             except ValueError:
                 pass
@@ -554,7 +619,7 @@ class ProviderOrchestrator:
             self.logger.info(f"Degraded providers moved to end: {', '.join(degraded_names)}")
         return normal + degraded
 
-    def call_with_fallback(self, prompt, clean_fn, validate_fn=None):
+    def call_with_fallback(self, prompt, clean_fn, validate_fn=None, *, max_attempts=None, on_attempt=None):
         """Iterate active providers, apply clean_fn, try jsonrepair on failure.
         Optionally validate parsed payloads before accepting a provider result.
         Returns (parsed_dict, provider_name) on success, or (None, None) if all fail."""
@@ -569,8 +634,14 @@ class ProviderOrchestrator:
                 return False
 
         active = self.get_active_providers()
+        if max_attempts is not None:
+            if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 0:
+                raise ValueError("max_attempts must be a non-negative integer")
+            active = active[:max_attempts]
         for provider in active:
             try:
+                if callable(on_attempt):
+                    on_attempt(provider.name)
                 t0 = time.time()
                 raw = provider.call_fn(prompt)
                 elapsed_ms = int((time.time() - t0) * 1000)
@@ -608,6 +679,9 @@ class ProviderOrchestrator:
                     provider.record_fail()
                     self.logger.warning(f"Provider {provider.name} returned None ({elapsed_ms}ms)")
             except Exception as e:
+                from scripts.shared.openai_capacity import CapacityRejected
+                if isinstance(e, CapacityRejected):
+                    raise
                 provider.record_fail()
                 self.logger.warning(f"Fallo con {provider.name}: {e}")
         # All providers failed — check for early-exit

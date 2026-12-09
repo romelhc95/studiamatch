@@ -1,0 +1,12 @@
+{
+  "https://synthetic-alias.example/sitemap.xml": {
+    "status": 200,
+    "content_type": "application/xml; charset=utf-8",
+    "body": "<?xml version=\"1.0\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://synthetic-alias.example/programas/oferta</loc></url></urlset>"
+  },
+  "https://synthetic-alias.example/programas/oferta": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética actualizada</title><meta name=\"description\" content=\"Programa sintético actualizado, duración 9 meses, modalidad virtual.\"><link rel=\"canonical\" href=\"https://synthetic-alias.example/programas/oferta\"></head><body><main><h1>Oferta sintética actualizada</h1><p>Duración: 9 meses. Modalidad virtual. Inversión total S/ 1250.</p><h2>Requisitos</h2><p>Conocimientos básicos de hojas de cálculo.</p><h2>Objetivos</h2><p>Modelar datos y explicar resultados.</p></main></body></html>"
+  }
+}

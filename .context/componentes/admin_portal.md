@@ -6,6 +6,20 @@ Interfaz para cola editorial, edición/vista previa, control de publicación, ge
 
 ## Cola editorial
 
+Para FG2, la cola Admin es el consumidor de revisión editorial posterior a
+Sync; una nueva fila `pending_review` no equivale a publicación pública. El
+contrato y el límite entre snapshot publicado y edición pendiente están en
+[uso de campos FG2](../evidencia/fg2_field_use_review_2026-12-01.md). Este
+candidato no modifica Frontend/Admin; su verificación local se realiza por
+PostgREST/PG17 y las RPC de cola, no por una sesión Admin remota.
+
+El mapeo de tipo de curso del perfil se persiste en `courses.course_type` al
+hacer Sync. `admin_get_course_queue_filtered` devuelve el `course_id` y el
+estado editorial, no el tipo; la vista de detalle/preview existente lee
+`course_type` desde el curso. El fixture del candidato confirma la misma
+identidad en cola y tabla, `pending_review` y cero filas públicas, sin cambiar
+RPC, payload, permisos o interfaz. No se hizo una prueba visual/autenticada.
+
 `web/src/components/AdminCourseQueue.tsx` se monta desde `/admin/` después de que la página resuelve el rol `admin` o `user`. La cola comprueba AAL2 antes de consultar facetas y filas; la autorización final sigue en el BFF, RPC y base de datos. Los valores iniciales de filtros difieren por rol: `admin` abre `pending_review`/`complete`, `user` abre `draft`/`pending`.
 
 El componente pide facetas y conteos (`admin_get_course_queue_facets`, `admin_count_course_queue_filtered`) y filas con `admin_get_course_queue_filtered`. Envía filtros editorial/calidad/institución, page size 20 y cursor opaco serializado; la búsqueda por nombre se aplica localmente al lote recibido. Mantiene cursor actual/historial, resultados, conteo y errores en estado React. No modifica cursos: la edición/publicación pertenece a `/admin/edit/` y sus RPC.
