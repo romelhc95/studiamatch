@@ -442,6 +442,34 @@ class H2EvidenceV2Tests(unittest.TestCase):
                 github_artifacts=None,
             )
 
+    def test_current_verify_candidate_must_be_ancestor_of_reviewed_pr_head(self):
+        fixture = valid_fixture()
+        reviewed_pr_head = "e" * 40
+        fixture["reviews"][0]["commit_id"] = reviewed_pr_head
+
+        with self.assertRaisesRegex(ValueError, "current Verify candidate/PR HEAD ancestry mismatch"):
+            _validate(
+                fixture,
+                expected_review_commit_sha=reviewed_pr_head,
+            )
+
+    def test_h2_review_sequence_accepts_certified_ancestor_and_post_artifact_pr_head(self):
+        fixture = valid_fixture()
+        reviewed_pr_head = "e" * 40
+        fixture["reviews"][0]["commit_id"] = reviewed_pr_head
+
+        self.assertEqual(
+            _validate(
+                fixture,
+                expected_review_commit_sha=reviewed_pr_head,
+                is_ancestor=lambda ancestor, descendant: (
+                    _graph_ancestor(ancestor, descendant)
+                    or (ancestor == CURRENT_CERT_HEAD and descendant == reviewed_pr_head)
+                ),
+            ),
+            "live-verify-artifact-validated",
+        )
+
     def test_actual_human_review_must_bind_to_artifact_attestation_and_follow_run(self):
         fixture = valid_fixture()
         fixture["reviews"][0]["body"] = "Approved"

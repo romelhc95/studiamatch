@@ -630,6 +630,14 @@ def validate_evidence_v2(
     if not isinstance(current, Mapping):
         _fail("current verification record missing; expired historical artifact is not a substitute")
     _validate_current_record(current, is_ancestor)
+    if not _is_sha(expected_review_commit_sha):
+        _fail("current PR HEAD SHA is required to bind H2 Verify evidence")
+    _is_ancestor(
+        is_ancestor,
+        current["candidate_sha"],
+        expected_review_commit_sha,
+        "current Verify candidate/PR HEAD",
+    )
     current_bytes = canonical_json_bytes(current)
 
     source = envelope.get("source_artifact")
