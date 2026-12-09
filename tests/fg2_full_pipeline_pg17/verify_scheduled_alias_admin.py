@@ -7,6 +7,7 @@ import requests
 
 from sitecustomize import SERVICE_JWT, _jwt
 from verify_admin_queue import ADMIN_ID, BASE_URL, call
+from verify_fg2_291_admin import SUPABASE_URL, is_local_postgrest_target
 
 INSTITUTION_ID = "25000000-0000-0000-0000-000000000001"
 COURSE_ID = "75000000-0000-0000-0000-000000000001"
@@ -15,6 +16,8 @@ EXPECTED_MANUAL_NAME = "Título manual sintético preservado"
 
 
 def main() -> None:
+    if not is_local_postgrest_target(SUPABASE_URL):
+        raise SystemExit("phase=scheduled_alias_admin|result=FAIL|code=local_postgrest_target_required")
     user_token = _jwt(role="authenticated", sub=ADMIN_ID)
     role = call("admin_current_user_role", {}, user_token)
     aal2 = call("admin_has_aal2", {}, user_token)
