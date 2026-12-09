@@ -19,6 +19,7 @@ from scripts.core.fg2_bounded_run import (
     FG2_APPROVED_LOT_SELECTION_MODES,
     FG2_LIMITS,
     FG2CohortManifest,
+    FG2ScheduledAliasDecisionManifest,
     FG2_POST272_RECOVERY_INSTITUTION_ID,
     FG2_STOP_PHASES,
     FG2_STOP_REASON_CODES,
@@ -738,6 +739,7 @@ def get_institutions(
     approved_lot=None,
     scheduled_cohort=False,
     approved_lot_selection="rotation_prefix",
+    scheduled_alias_decisions=None,
 ):
     """Return eligible institutions after all gates, then apply the limit."""
     if limit <= 0:
@@ -841,6 +843,11 @@ def get_institutions(
                         profile,
                         now=current_time,
                         scheduled_cohort=scheduled_cohort,
+                        scheduled_alias_decisions_sha256=(
+                            scheduled_alias_decisions.sha256
+                            if scheduled_cohort and scheduled_alias_decisions is not None
+                            else None
+                        ),
                     )
                 except InvalidControlledRun:
                     continue
@@ -881,6 +888,11 @@ def get_institutions(
                 now=current_time,
                 selected_seed_urls=expected["seed_urls"],
                 scheduled_cohort=scheduled_cohort,
+                scheduled_alias_decisions_sha256=(
+                    scheduled_alias_decisions.sha256
+                    if scheduled_cohort and scheduled_alias_decisions is not None
+                    else None
+                ),
             )
             approved_lot.assert_institution_origin(
                 institution_id,
@@ -904,6 +916,8 @@ def get_institutions(
             selected_institution["_controlled_profile_sha256"] = preflight["profile_sha256"]
             selected_institution["_controlled_seed_sha256"] = preflight["seed_sha256"]
             selected_institution["_controlled_seed_urls"] = preflight["seed_urls"]
+            if scheduled_cohort and scheduled_alias_decisions is not None:
+                selected_institution["_fg2_scheduled_alias_decisions_sha256"] = scheduled_alias_decisions.sha256
             selected.append(selected_institution)
         return selected
 
@@ -950,6 +964,11 @@ def get_institutions(
                     profile,
                     now=current_time,
                     scheduled_cohort=scheduled_cohort,
+                    scheduled_alias_decisions_sha256=(
+                        scheduled_alias_decisions.sha256
+                        if scheduled_cohort and scheduled_alias_decisions is not None
+                        else None
+                    ),
                 )
             except InvalidControlledRun as exc:
                 logger.info(
@@ -962,6 +981,8 @@ def get_institutions(
             institution["_controlled_profile_sha256"] = preflight["profile_sha256"]
             institution["_controlled_seed_sha256"] = preflight["seed_sha256"]
             institution["_controlled_seed_urls"] = preflight["seed_urls"]
+            if scheduled_cohort and scheduled_alias_decisions is not None:
+                institution["_fg2_scheduled_alias_decisions_sha256"] = scheduled_alias_decisions.sha256
 
         eligible.append(institution)
         if len(eligible) >= limit:
@@ -1115,7 +1136,20 @@ def main(argv=None):
     elif any((args.approved_lot_manifest, args.approved_lot_reference, args.approved_lot_sha256)):
         logger.error("Approved FG2 lot inputs are only accepted for a controlled first run")
         return 1
-    elif args.approved_lot_selection != "rotation_prefix":
+
+    scheduled_alias_decisions = None
+    if args.scheduled_cohort:
+        decision_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "config",
+            "fg2_scheduled_alias_decisions.json",
+        )
+        try:
+            scheduled_alias_decisions = FG2ScheduledAliasDecisionManifest.load(decision_path)
+        except InvalidControlledRun as exc:
+            logger.error("Scheduled alias decision manifest rejected before selection: %s", _safe_error_label(exc))
+            return 1
+    elif not args.controlled_first_run and args.approved_lot_selection != "rotation_prefix":
         logger.error("Reviewed-exact FG2 lot selection requires a controlled manual first run")
         return 1
 
@@ -1148,6 +1182,7 @@ def main(argv=None):
                     approved_lot=approved_lot,
                     scheduled_cohort=args.scheduled_cohort,
                     approved_lot_selection=args.approved_lot_selection,
+                    scheduled_alias_decisions=scheduled_alias_decisions,
                 )
         else:
             institutions = get_institutions(
@@ -1158,6 +1193,7 @@ def main(argv=None):
                 approved_lot=approved_lot,
                 scheduled_cohort=args.scheduled_cohort,
                 approved_lot_selection=args.approved_lot_selection,
+                scheduled_alias_decisions=scheduled_alias_decisions,
             )
     except Exception as exc:
         if cohort_scoped:
@@ -1225,6 +1261,9 @@ def main(argv=None):
             approved_lot_reference=approved_lot.reference if approved_lot else None,
             approved_lot_sha256=approved_lot.sha256 if approved_lot else None,
             approved_lot_selection=(approved_lot.selection_mode if approved_lot else "rotation_prefix"),
+            scheduled_alias_decisions_sha256=(
+                scheduled_alias_decisions.sha256 if scheduled_alias_decisions is not None else None
+            ),
         )
 
     for inst in institutions:
@@ -1241,6 +1280,10 @@ def main(argv=None):
         if cohort_scoped:
             child_institution["_controlled_profile_sha256"] = inst["_controlled_profile_sha256"]
             child_institution["_controlled_seed_sha256"] = inst["_controlled_seed_sha256"]
+            if args.scheduled_cohort:
+                child_institution["_fg2_scheduled_alias_decisions_sha256"] = (
+                    scheduled_alias_decisions.sha256 if scheduled_alias_decisions is not None else None
+                )
         inst_json = json.dumps(child_institution)
         harvester_args = [inst_json, "--global-start", str(global_start)]
         if cohort_scoped:

@@ -49,6 +49,25 @@ checks del nuevo HEAD remoto. Próximo paso: consolidar la huella completa en el
 mismo #607, ejecutar CI para ese HEAD y conservar como pendientes el Verify
 protegido de H2 y la aceptación real C08.
 
+### Delta local P1/P2 del PR #608 — 2026-12-09
+
+Sobre el HEAD publicado `425acf9852ef6a2d9ee588c0713074aa8d9e41c1`, el WIP
+local añade preflight sin efectos para el schema de continuidad sitemap antes
+del primer GET y admite en Sync solo rechazos terminales Cleansing ligados al
+manifest actual por ID, owner, URL/hash y motivo verificado. Las cuatro suites
+afectadas terminaron **579 PASS**; el guard completo, el escáner de credenciales
+y la admisión protegida contra `main@c0bf60c` y
+`certificacion@b5456a2b` pasaron sobre snapshot temporal que incluyó los siete
+archivos nuevos. El E2E PG17/PostgREST sintético de dos ventanas terminó PASS
+hasta Admin: 2 pendientes retomados sin repetición, 10 cursos `pending_review`,
+una exclusión terminal acreditada, duplicados=0 y publicación=0.
+
+El WIP no se ha publicado ni ejecutado en Pro. El preflight exige instalación
+previa de las dos migrations; no ejecuta DDL. C08 real permanece **FAIL/parcial**
+y #608 conserva los checks de su HEAD publicado hasta actualizar la rama y
+obtener resultados CI nuevos. Por tanto este avance local no es GO de aprobación
+ni merge.
+
 ### FG2 uso de campos y cierre documental WIP 2026-12-01
 
 Se cerró el trabajo local del mismo WIP en

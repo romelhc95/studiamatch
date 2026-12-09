@@ -29,21 +29,33 @@ DECLARE
   _expected_cleansed integer := current_setting('fg2.fixture_expected_cleansed')::integer;
   _expected_enriched integer := current_setting('fg2.fixture_expected_enriched')::integer;
   _expected_courses integer := current_setting('fg2.fixture_expected_courses')::integer;
+  _actual_staging integer;
+  _actual_cleansed integer;
+  _actual_enriched integer;
+  _actual_courses integer;
   _mode text;
   _enriched_modality text;
   _modality_source text;
 BEGIN
-  IF (SELECT count(*) FROM public.staging_raw) <> _expected_staging THEN
-    RAISE EXCEPTION 'fixture staging count mismatch';
+  SELECT count(*) INTO _actual_staging FROM public.staging_raw;
+  SELECT count(*) INTO _actual_cleansed FROM public.cleansed_programs;
+  SELECT count(*) INTO _actual_enriched FROM public.enriched_programs;
+  SELECT count(*) INTO _actual_courses FROM public.courses;
+  IF _actual_staging <> _expected_staging THEN
+    RAISE EXCEPTION 'fixture staging count mismatch expected=% actual=%',
+      _expected_staging, _actual_staging;
   END IF;
-  IF (SELECT count(*) FROM public.cleansed_programs) <> _expected_cleansed THEN
-    RAISE EXCEPTION 'fixture cleansed count mismatch';
+  IF _actual_cleansed <> _expected_cleansed THEN
+    RAISE EXCEPTION 'fixture cleansed count mismatch expected=% actual=%',
+      _expected_cleansed, _actual_cleansed;
   END IF;
-  IF (SELECT count(*) FROM public.enriched_programs) <> _expected_enriched THEN
-    RAISE EXCEPTION 'fixture enriched count mismatch';
+  IF _actual_enriched <> _expected_enriched THEN
+    RAISE EXCEPTION 'fixture enriched count mismatch expected=% actual=%',
+      _expected_enriched, _actual_enriched;
   END IF;
-  IF (SELECT count(*) FROM public.courses) <> _expected_courses THEN
-    RAISE EXCEPTION 'fixture courses count mismatch';
+  IF _actual_courses <> _expected_courses THEN
+    RAISE EXCEPTION 'fixture courses count mismatch expected=% actual=%',
+      _expected_courses, _actual_courses;
   END IF;
 
   IF _expected_courses >= 6 THEN

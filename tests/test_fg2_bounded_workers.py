@@ -2156,21 +2156,45 @@ def test_invalid_provider_schema_aborts_controlled_enrichment_before_writes(
     assert worker.db.writes == []
 
 
-@pytest.mark.parametrize('defect', [None, 'missing_reason', 'content_drift', 'owner_drift'])
-def test_sync_excludes_only_exact_terminal_cleansing_rejection_without_writes(defect):
-    raw={**raw_row(),'status':'discarded','metadata':{'discard_reason':'obsolete_date'}}
-    if defect=='missing_reason':raw['metadata']={}
-    elif defect=='content_drift':raw['content_hash']='f'*64
-    elif defect=='owner_drift':raw['institution_id']='00000000-0000-0000-0000-000000000002'
-    database=SelectAdapter({'staging_raw':[raw],
-        'cleansed_programs':[{'id':CLEANSED_ID,'staging_id':RAW_ID,'institution_id':INSTITUTION_ID,'url':URL,'status':'enriched'}],
-        'enriched_programs':[{'id':ENRICHED_ID,'cleansed_id':CLEANSED_ID,'institution_id':INSTITUTION_ID,'url':URL,'status':'pending'}]})
+@pytest.mark.parametrize('defect', [
+    None, 'missing_reason', 'unknown_reason', 'reason_mismatch', 'content_drift',
+    'owner_drift', 'url_drift', 'historical_discarded',
+])
+def test_sync_accepts_only_current_exact_terminal_cleansing_rejection_without_course(defect):
+    raw={**raw_row(),'status':'discarded','discard_reason':'name_too_short',
+         'metadata':{'discard_reason':'name_too_short'}}
+    if defect=='missing_reason':
+        raw['metadata']={}
+        raw['discard_reason']=None
+    elif defect=='unknown_reason':
+        raw['discard_reason']='discarded_by_operator'
+        raw['metadata']={'discard_reason':'discarded_by_operator'}
+    elif defect=='reason_mismatch':
+        raw['metadata']={'discard_reason':'soft_404_detected'}
+    elif defect=='content_drift':
+        raw['content_hash']='f'*64
+    elif defect=='owner_drift':
+        raw['institution_id']='00000000-0000-0000-0000-000000000002'
+    elif defect=='url_drift':
+        raw['url']=URL+'/changed'
+    database=SelectAdapter({'staging_raw':[raw], 'cleansed_programs':[], 'enriched_programs':[]})
     worker=SyncVectorWorker.__new__(SyncVectorWorker);worker.db=database;worker.ready_inst_ids={INSTITUTION_ID}
+    payload=cohort_manifest().payload
+    entry=payload['entries'][0]
+    entry.update(kind='new_discovery',course_id=None)
+    payload['discovery_rows']=[{
+        'institution_id':INSTITUTION_ID,'staging_id':RAW_ID,'url_sha256':url_sha256(URL),
+        'initial_status':'discovered','kind':'new_discovery','course_id':None,
+    }]
+    if defect=='historical_discarded':
+        payload['discovery_rows']=[]
+    manifest=FG2CohortManifest.from_payload(payload)
     if defect:
         with pytest.raises(InvalidControlledRun,match='terminal cleansing rejection'):
-            worker.get_pending_enriched(cohort_manifest=cohort_manifest())
+            worker.get_pending_enriched(cohort_manifest=manifest)
     else:
-        assert worker.get_pending_enriched(cohort_manifest=cohort_manifest())==[]
+        assert worker.get_pending_enriched(cohort_manifest=manifest)==[]
+        assert not any(table=='courses' for table,_ in database.calls)
     assert database.writes==[]
     assert not any(table=='enriched_programs' for table,_ in database.calls)
 

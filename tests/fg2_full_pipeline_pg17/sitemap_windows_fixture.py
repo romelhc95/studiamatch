@@ -12,6 +12,7 @@ import requests
 HOST = "https://ssr.fg2.example"
 SOURCE = "20000000-0000-0000-0000-000000000001"
 DETAILS = [f"/programas/formacion-{number:02d}" for number in range(1, 12)]
+TERMINAL_DETAIL = DETAILS[0]
 
 
 def write_responses(directory):
@@ -22,6 +23,14 @@ def write_responses(directory):
         url = f"{HOST}{path}"
         body = original["body"].replace(original_url, url)
         body = body.replace("Analítica Aplicada", f"Formación Profesional {number}")
+        if path == TERMINAL_DETAIL:
+            body = body.replace(
+                "<title>Programa Formación Profesional 1 SSR</title>",
+                "<title>AB</title>",
+            ).replace(
+                "<h1>Programa Formación Profesional 1</h1>",
+                "<h1>AB</h1>",
+            )
         responses[url] = {**original, "body": body}
     responses[f"{HOST}/sitemap.xml"]["body"] = (
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
@@ -84,12 +93,75 @@ def verify_admin():
     [queue] = result.json()
     assert queue.get("error") is None
     courses = queue["courses"]
-    assert len(courses) == len(DETAILS), len(courses)
-    assert len({row["course_id"] for row in courses}) == len(DETAILS)
-    assert {row["course_url"].rstrip("/") for row in courses} == {HOST + path for path in DETAILS}
+    valid_details = [path for path in DETAILS if path != TERMINAL_DETAIL]
+    expected_urls = {HOST + path for path in valid_details}
+    assert len(courses) == len(valid_details), len(courses)
+    assert len({row["course_id"] for row in courses}) == len(valid_details)
+    assert {row["course_url"].rstrip("/") for row in courses} == expected_urls
     assert all(row["editorial_status"] == "pending_review" for row in courses)
     verify_lineage(courses)
-    print(f"phase=sitemap_windows_admin|result=PASS|pending_review={len(courses)}|duplicates=0")
+    verify_terminal_rejection()
+    print(
+        f"phase=sitemap_windows_admin|result=PASS|pending_review={len(courses)}|"
+        "terminal_rejections=1|duplicates=0"
+    )
+
+
+def verify_terminal_rejection():
+    """Prove the first-window rejection was current, bound and downstream-free."""
+    from fg2_bounded_run import (
+        course_identity_url,
+        url_sha256,
+        verified_current_terminal_cleansing_exclusion,
+    )
+
+    requested_url = f"{HOST}{TERMINAL_DETAIL}"
+    stages = _service_select(
+        "staging_raw",
+        filters={"institution_id": SOURCE, "url": requested_url},
+        columns="id,institution_id,url,status,content_hash,metadata,discard_reason",
+    )
+    if len(stages) != 1:
+        raise SystemExit("phase=sitemap_windows_terminal|result=FAIL|code=staging_cardinality")
+    stage = stages[0]
+    first = json.loads((Path("/run") / "sitemap-window-1.json").read_text())
+    entries = [
+        row for row in first.get("entries", [])
+        if row.get("institution_id") == SOURCE
+        and row.get("url_sha256") == url_sha256(requested_url)
+    ]
+    discoveries = {
+        row.get("staging_id"): row
+        for row in first.get("discovery_rows", [])
+        if isinstance(row, dict)
+    }
+    if len(entries) != 1 or entries[0].get("staging_id") != stage.get("id"):
+        raise SystemExit("phase=sitemap_windows_terminal|result=FAIL|code=manifest_entry_binding")
+    proof = verified_current_terminal_cleansing_exclusion(
+        stage,
+        entry=entries[0],
+        discovery=discoveries.get(stage.get("id")),
+    )
+    if stage.get("status") != "discarded" or not proof or proof.get("reason") != "name_too_short":
+        raise SystemExit("phase=sitemap_windows_terminal|result=FAIL|code=terminal_reason_or_lineage")
+    cleansed = _service_select(
+        "cleansed_programs",
+        filters={"staging_id": stage["id"]},
+        columns="id,staging_id,institution_id,url,status",
+    )
+    if cleansed:
+        raise SystemExit("phase=sitemap_windows_terminal|result=FAIL|code=cleansed_row_exists")
+    courses = _service_select(
+        "courses",
+        filters={"institution_id": SOURCE},
+        columns="id,institution_id,url",
+    )
+    if any(course_identity_url(row.get("url") or "") == course_identity_url(requested_url) for row in courses):
+        raise SystemExit("phase=sitemap_windows_terminal|result=FAIL|code=course_row_exists")
+    print(
+        "phase=sitemap_windows_terminal|result=PASS|reason=name_too_short|"
+        "current_run=bound|downstream=0"
+    )
 
 
 def _service_select(table, *, filters, columns):
@@ -162,7 +234,7 @@ def verify_lineage(admin_courses):
         course_identity_url(row.get("course_url") or ""): row.get("course_id")
         for row in admin_courses
     }
-    expected_urls = {f"{HOST}{path}" for path in DETAILS}
+    expected_urls = {f"{HOST}{path}" for path in DETAILS if path != TERMINAL_DETAIL}
     if set(course_by_url) != {course_identity_url(url) for url in expected_urls}:
         raise SystemExit("phase=sitemap_windows_lineage|result=FAIL|code=admin_identity_set")
 
@@ -316,15 +388,15 @@ def verify_lineage(admin_courses):
         }
         proofs.append(proof)
 
-    if len({item["staging_id"] for item in proofs}) != len(DETAILS):
+    if len({item["staging_id"] for item in proofs}) != len(expected_urls):
         raise SystemExit("phase=sitemap_windows_lineage|result=FAIL|code=duplicate_staging_identity")
     digest = hashlib.sha256(
         json.dumps(proofs, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     print(
         f"phase=sitemap_windows_lineage|result=PASS|rows={len(proofs)}|"
-        f"stage_clean_enriched_course=11|content_hash_links=11|"
-        f"cleansed_enriched_hashes=11|editorial=pending_review|"
+        f"stage_clean_enriched_course={len(expected_urls)}|content_hash_links={len(expected_urls)}|"
+        f"cleansed_enriched_hashes={len(expected_urls)}|editorial=pending_review|"
         f"lineage_sha256={digest}"
     )
 

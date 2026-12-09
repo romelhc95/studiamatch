@@ -46,6 +46,8 @@ from scripts.core.fg2_bounded_run import (
     SourceBlocked,
     cleansed_url_sha256,
     initialize_manifest,
+    scheduled_alias_course_binding,
+    stable_json_sha256,
     update_manifest_institution,
     url_sha256,
     validate_controlled_profile,
@@ -3387,6 +3389,96 @@ def test_course_sync_rejects_canonical_alias_bound_to_a_different_course_id() ->
 
     assert adapter.upsert_calls == []
     assert len(adapter.tables["courses"]) == 2
+
+
+def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> None:
+    profile = {
+        "institution_id": INSTITUTION_ID,
+        "pipeline_enabled": True,
+        "production_enabled": True,
+        "pipeline_ready": True,
+        "website_url": BASE_URL,
+    }
+    course_rows = [
+        {
+            "id": COURSE_ID,
+            "institution_id": INSTITUTION_ID,
+            "url": COURSE_URL,
+            "is_active": False,
+            "is_verified": False,
+            "last_404_at": None,
+        },
+        {
+            "id": "70000000-0000-0000-0000-000000000099",
+            "institution_id": INSTITUTION_ID,
+            "url": f"{COURSE_URL}/presentacion",
+            "is_active": True,
+            "is_verified": False,
+            "last_404_at": None,
+        },
+        {
+            "id": "70000000-0000-0000-0000-000000000098",
+            "institution_id": INSTITUTION_ID,
+            "url": f"{COURSE_URL}/beneficios",
+            "is_active": True,
+            "is_verified": False,
+            "last_404_at": None,
+        },
+    ]
+    expected_bindings = sorted(
+        [scheduled_alias_course_binding(row) for row in course_rows],
+        key=lambda row: row["course_id"],
+    )
+    inventory_sha = stable_json_sha256(expected_bindings)
+    # Simulate a concurrent identity change after Harvesting sealed the
+    # decision receipt and before Sync re-reads its live course inventory.
+    course_rows[2]["url"] = f"{BASE_URL}/programs/different-offer"
+    adapter = SyntheticPipelineAdapter(profile)
+    adapter.tables["courses"].extend(course_rows)
+    enriched = {
+        "id": ENRICHED_ID,
+        "cleansed_id": CLEANSED_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": COURSE_URL,
+        "official_name": "Debe permanecer pendiente ante drift",
+        "duration_text": "6 meses",
+        "duration_months": 6,
+        "total_cost_est": 1250.0,
+        "requirements": "Requisito sintético",
+        "graduate_profile": "Audiencia sintética",
+        "degree_type": "Curso",
+        "start_date": "2027-04-01",
+        "categories": ["Data"],
+        "ai_summary": "Refresh sintético con decisión de alias.",
+        "provider_used": "synthetic-provider",
+        "is_mock_data": False,
+        "status": "pending",
+        "metadata": {},
+        "_fg2_approved_course_id": COURSE_ID,
+        "_fg2_manifest_staging_id": STAGING_ID,
+        "_fg2_scheduled_alias_resolution": {
+            "basis": "versioned_owner_decision",
+            "course_id": COURSE_ID,
+            "selected_staging_id": STAGING_ID,
+            "cleansed_id": CLEANSED_ID,
+            "enriched_id": ENRICHED_ID,
+            "reviewed_lineage_sha256": "a" * 64,
+            "ignored_course_ids": [row["course_id"] for row in expected_bindings if row["course_id"] != COURSE_ID],
+            "course_inventory_sha256": inventory_sha,
+            "observed_course_inventory_sha256": inventory_sha,
+        },
+    }
+    adapter.tables["enriched_programs"].append(dict(enriched))
+    with patch.object(sync_vector_module, "get_db_client", return_value=adapter):
+        syncer = _enable_synthetic_sync_fixture(SyncVectorWorker())
+
+    with patch.object(integrity_ping_module, "resolve_public_host", return_value=["93.184.216.34"]):
+        with pytest.raises(InvalidControlledRun, match="scheduled alias course inventory drifted at sync"):
+            syncer.sync_to_production(enriched)
+
+    assert adapter.upsert_calls == []
+    assert len(adapter.tables["courses"]) == 3
+    assert enriched["status"] == "pending"
 
 
 def test_sync_cohort_carries_the_approved_course_id_to_the_writer() -> None:

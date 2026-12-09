@@ -175,6 +175,7 @@ tests/test_fg2_stored_response_replay.py
 .context/trazabilidad/registro_fuentes_componentes.json
 .context/trazabilidad/registro_fuentes_componentes.md
 evidence-preflight/schedule-variable-matrix.json
+config/fg2_scheduled_alias_decisions.json
 .github/workflows/db-sync-to-pro.yml
 .github/workflows/fg2-fill-only-recovery.yml
 .github/workflows/production_pipeline.yml
@@ -221,6 +222,12 @@ tests/fg2_full_pipeline_pg17/seed_profiles.sql
 tests/fg2_full_pipeline_pg17/seed_utec_snapshot.py
 tests/fg2_full_pipeline_pg17/sitecustomize.py
 tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py
+tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql
+tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py
+tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json
+tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql
+tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py
+tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py
 tests/fg2_full_pipeline_pg17/utec_real_identity_recovery.inc.sh
 tests/fg2_full_pipeline_pg17/verify_admin_queue.py
 tests/fg2_full_pipeline_pg17/build_fg2_291_responses.py

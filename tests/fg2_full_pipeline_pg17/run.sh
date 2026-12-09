@@ -34,6 +34,11 @@ manifest="$run_dir/fg2-cohort-manifest.json"
 events="$run_dir/fg2-http-events.jsonl"
 touch "$manifest" "$events"
 chmod 666 "$manifest" "$events"
+alias_config_dir="$run_dir/config"
+mkdir -m 755 "$alias_config_dir"
+cp -- "$ROOT/config/fg2_scheduled_alias_decisions.json" \
+  "$alias_config_dir/fg2_scheduled_alias_decisions.json"
+chmod 644 "$alias_config_dir/fg2_scheduled_alias_decisions.json"
 
 net_id=''
 pg_id=''
@@ -323,6 +328,8 @@ pg_id="$(docker run --pull=never --detach --name "$pg" --network "$net" --networ
   --mount "type=bind,src=$FIXTURE/assert_state.sql,dst=/fixture/assert_state.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/prepare_refresh.sql,dst=/fixture/prepare_refresh.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/prepare_post272_recovery.sql,dst=/fixture/prepare_post272_recovery.sql,readonly" \
+  --mount "type=bind,src=$FIXTURE/seed_scheduled_alias_decision.sql,dst=/fixture/seed_scheduled_alias_decision.sql,readonly" \
+  --mount "type=bind,src=$FIXTURE/assert_scheduled_alias_postflight.sql,dst=/fixture/assert_scheduled_alias_postflight.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/assert_post272_recovery.sql,dst=/fixture/assert_post272_recovery.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/assert_fill_only_recovery.sql,dst=/fixture/assert_fill_only_recovery.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/inject_one_cleansing_failure.sql,dst=/fixture/inject_one_cleansing_failure.sql,readonly" \
@@ -399,6 +406,7 @@ common_docker_args=(
   --mount "type=bind,src=$ROOT/db,dst=/workspace/db,readonly"
   --mount "type=bind,src=$ROOT/tests,dst=/workspace/tests,readonly"
   --mount "type=bind,src=$ROOT/.github,dst=/workspace/.github,readonly"
+  --mount "type=bind,src=$alias_config_dir,dst=/workspace/config,readonly"
   --mount "type=bind,src=$run_dir,dst=/run"
 )
 if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
@@ -578,7 +586,16 @@ run_master() {
   local phase="$1" response_file="$2" run_id="$3"
   local manifest_sha log="$out/${phase}.log"
   local crash_after_patch="${4:-0}" window_clock="${5:-current}"
+  local institution_slug="${6:-}"
+  local diagnostics_enabled=true
+  local institution_args=()
+  local fixture_trace_args=()
   local response_path="/workspace/tests/fg2_full_pipeline_pg17/$response_file"
+  if [[ -n "$institution_slug" ]]; then
+    institution_args+=(--institution-slug "$institution_slug")
+    fixture_trace_args+=(--env FG2_FIXTURE_TRACE_FAILURE_FILE=/run/scheduled_alias_failure_diagnostics.jsonl)
+    diagnostics_enabled=false
+  fi
   if [[ "$response_file" == 'sitemap-windows-responses.json' ]]; then
     response_path="/run/$response_file"
   fi
@@ -592,14 +609,16 @@ run_master() {
       --env FG2_FIXTURE_CRASH_AFTER_SITEMAP_PATCH="$crash_after_patch" \
       --env FG2_FIXTURE_SITEMAP_WINDOW_CLOCK="$window_clock" \
       --env FG2_FIXTURE_RESPONSE_FILE="$response_path" \
-      --env FG2_PROFILE_DIAGNOSTICS_ENABLED=true \
+      --env FG2_PROFILE_DIAGNOSTICS_ENABLED="$diagnostics_enabled" \
       --env FG2_PROFILE_DIAGNOSTIC_SLUGS=fg2-ssr-onboard,fg2-ambiguous \
       --env FG2_PROFILE_DIAGNOSTIC_PERSIST_ENABLED=true \
       --env FG2_PROFILE_AUTO_ACTIVATE_VERIFIED=true \
       --env FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
+      "${fixture_trace_args[@]}" \
       "$APP_IMAGE" /opt/venv/bin/python /workspace/tests/fg2_full_pipeline_pg17/run_entrypoint.py \
       /workspace/scripts/core/master_orchestrator.py --limit 10 --max-urls 10 --skip-cleansing \
-      --scheduled-cohort --cohort-manifest /run/fg2-cohort-manifest.json >"$log" 2>&1; then
+      --scheduled-cohort "${institution_args[@]}" \
+      --cohort-manifest /run/fg2-cohort-manifest.json >"$log" 2>&1; then
     if [[ "$crash_after_patch" == "1" ]] && grep -q 'stage=harvester .*exit_code=79 ' "$log"; then
       printf 'phase=%s|result=PASS|expected=process_exit_after_patch\n' "$phase"
       return 0
@@ -748,8 +767,10 @@ run_approved_master() {
 run_worker() {
   local phase="$1" script="$2" run_id="$3" expected_result="${4:-success}" recovery_source="${5:-false}"
   local selection_mode="${6:-rotation_prefix}"
+  local fixture_safe_public_origin="${7:-}"
   local manifest_sha manifest_b64 log
   local recovery_args=()
+  local fixture_dns_args=()
   local worker_docker_args=("${common_docker_args[@]}")
   if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
     for index in "${!worker_docker_args[@]}"; do
@@ -761,6 +782,9 @@ run_worker() {
   if [[ "$recovery_source" == "true" ]]; then
     recovery_args+=(--env FG2_FIXTURE_RECOVERY_SOURCE=1)
   fi
+  if [[ -n "$fixture_safe_public_origin" ]]; then
+    fixture_dns_args+=(--env FG2_FIXTURE_SAFE_PUBLIC_ORIGIN="$fixture_safe_public_origin")
+  fi
   if ! manifest_sha="$(artifact_sha256 "$manifest")"; then
     fail "$phase" MANIFEST_INPUT_NOT_READABLE
   fi
@@ -770,6 +794,7 @@ run_worker() {
   log="$out/${phase}.log"
   if docker run "${worker_docker_args[@]}" \
       "${recovery_args[@]}" \
+      "${fixture_dns_args[@]}" \
       --env GITHUB_RUN_ID="$run_id" \
       --env FG2_APPROVED_LOT_SELECTION="$selection_mode" \
       --env FG2_FIXTURE_MANIFEST_B64="$manifest_b64" \
@@ -894,6 +919,72 @@ docker run --pull=never --rm --network "$net" --read-only --tmpfs /tmp:rw,noexec
   "$APP_IMAGE" /opt/venv/bin/python -c 'import requests,sys; r=requests.get("http://postgrest:3000/",timeout=3); sys.exit(0 if r.status_code == 200 else 1)' \
   >/dev/null 2>&1 || fail postgrest POSTGREST_NOT_READY
 printf 'phase=postgrest_readiness|result=PASS|network=internal_no_egress\n'
+
+if [[ "${FG2_SCHEDULED_ALIAS_DECISION_E2E:-0}" == "1" ]]; then
+  if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" || "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" ]]; then
+    fail scheduled_alias_decision mode_conflict
+  fi
+  # Config-only synthetic owner decision exercises the ordinary schedule CLI,
+  # durable database lineage and Admin read path; the network is internal-only.
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+    -f /fixture/seed_scheduled_alias_decision.sql >/dev/null
+  if ! docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000100 \
+      "$APP_IMAGE" /opt/venv/bin/python \
+      /workspace/tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py \
+      >"$out/scheduled_alias_decision_build.log" 2>&1; then
+    tail -n 80 "$out/scheduled_alias_decision_build.log"
+    fail scheduled_alias_decision decision_build_failed
+  fi
+  grep -F 'phase=scheduled_alias_decision|result=PASS' "$out/scheduled_alias_decision_build.log"
+  cp -- "$run_dir/fg2_scheduled_alias_decisions.json" \
+    "$alias_config_dir/fg2_scheduled_alias_decisions.json"
+  chmod 644 "$alias_config_dir/fg2_scheduled_alias_decisions.json"
+
+  run_master scheduled_alias_window_1 responses_scheduled_alias.json 9000101 0 current fg2-scheduled-alias
+  cp -- "$manifest" "$run_dir/scheduled_alias_manifest_window_1.json"
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000101 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py \
+    /run/scheduled_alias_manifest_window_1.json 9000101 initial \
+    >"$out/scheduled_alias_manifest_window_1.log" 2>&1 \
+    || { cat "$out/scheduled_alias_manifest_window_1.log"; fail scheduled_alias_window_1 manifest_invalid; }
+  cat "$out/scheduled_alias_manifest_window_1.log"
+  run_worker scheduled_alias_window_1_cleansing cleansing_worker.py 9000101
+  assert_counts 3 1 1 3
+  run_worker scheduled_alias_window_1_enrichment enrichment_worker.py 9000101
+  assert_counts 3 1 1 3
+  run_worker scheduled_alias_window_1_sync sync_vector_worker.py 9000101 success false rotation_prefix https://synthetic-alias.example
+  assert_counts 3 1 1 3
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+    -f /fixture/assert_scheduled_alias_postflight.sql >/dev/null
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000101 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py \
+    >"$out/scheduled_alias_window_1_admin.log" 2>&1 \
+    || { cat "$out/scheduled_alias_window_1_admin.log"; fail scheduled_alias_window_1 admin_postflight_failed; }
+  cat "$out/scheduled_alias_window_1_admin.log"
+
+  run_master scheduled_alias_window_2 responses_scheduled_alias.json 9000102 0 current fg2-scheduled-alias
+  cp -- "$manifest" "$run_dir/scheduled_alias_manifest_window_2.json"
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py \
+    /run/scheduled_alias_manifest_window_2.json 9000102 refreshed \
+    >"$out/scheduled_alias_manifest_window_2.log" 2>&1 \
+    || { cat "$out/scheduled_alias_manifest_window_2.log"; fail scheduled_alias_window_2 manifest_invalid; }
+  cat "$out/scheduled_alias_manifest_window_2.log"
+  printf 'phase=scheduled_alias_window_2_downstream|result=PASS|reason=unchanged_refresh_noop|writes=0\n'
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+    -f /fixture/assert_scheduled_alias_postflight.sql >/dev/null
+  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
+    "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py \
+    >"$out/scheduled_alias_window_2_admin.log" 2>&1 \
+    || { cat "$out/scheduled_alias_window_2_admin.log"; fail scheduled_alias_window_2 admin_postflight_failed; }
+  cat "$out/scheduled_alias_window_2_admin.log"
+  printf 'phase=scheduled_alias_decision_two_windows|result=PASS|runs=2|institutions=1|staging=3|courses=3|provider=fixture|external_network=none|public=0\n'
+  exit 0
+fi
 
 # Exercise actual onboarding classifier for all supported source types with
 # synthetic HTTP fixtures before the database-backed workflow stages.

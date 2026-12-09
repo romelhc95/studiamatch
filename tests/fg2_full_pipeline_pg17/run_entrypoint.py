@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import importlib
 import json
 from urllib.parse import urlsplit
 import os
@@ -79,6 +80,46 @@ def assert_current_selection(plan: dict, rows: list[dict], allowed_hosts: set[st
     print("phase=selection_pre_egress|result=PASS|clock=runtime_current|external_requests=0")
 
 
+def install_fixture_public_dns_map(namespace: dict):
+    """Resolve only the synthetic E2E origin to a known public address, offline."""
+    origin = os.environ.get("FG2_FIXTURE_SAFE_PUBLIC_ORIGIN")
+    if not origin:
+        return lambda: None
+    if origin != "https://synthetic-alias.example":
+        raise SystemExit("phase=fixture_public_dns_map|result=FAIL|code=unexpected_origin")
+    integrity_ping = importlib.import_module("integrity_ping")
+    original_resolver = integrity_ping.resolve_public_host
+    synthetic_ip = "93.184.216.34"
+
+    def resolve_fixture_or_public_host(host, budget=None):
+        if str(host).lower() == "synthetic-alias.example":
+            if not integrity_ping.is_safe_public_ip(synthetic_ip):
+                raise integrity_ping.ProbeFailure("dns_resolution", "unsafe_dns_answer")
+            return [synthetic_ip]
+        return original_resolver(host, budget=budget)
+
+    integrity_ping.resolve_public_host = resolve_fixture_or_public_host
+    is_safe_public_url = namespace.get("is_safe_public_url")
+    if (
+        not callable(is_safe_public_url)
+        or not is_safe_public_url(f"{origin}/programas/oferta/")
+        or is_safe_public_url(f"http://{origin.removeprefix('https://')}/programas/oferta/")
+        or is_safe_public_url(f"{origin.replace('://', '://user@')}/programas/oferta/")
+        or is_safe_public_url("https://127.0.0.1/programas/oferta/")
+    ):
+        integrity_ping.resolve_public_host = original_resolver
+        raise SystemExit("phase=fixture_public_dns_map|result=FAIL|code=url_guard_regression")
+    print(
+        "phase=fixture_public_dns_map|result=PASS|host=synthetic-alias.example|"
+        "resolver=offline_public_ip|url_shape_negatives=3"
+    )
+
+    def restore_resolver():
+        integrity_ping.resolve_public_host = original_resolver
+
+    return restore_resolver
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         raise SystemExit("phase=entrypoint|result=FAIL|code=missing_target")
@@ -108,7 +149,11 @@ def main() -> None:
             if worker_class is None or not callable(entrypoint_main):
                 raise SystemExit("phase=entrypoint|result=FAIL|code=sync_fixture_entrypoint_unavailable")
             worker_class._fg2_fixture_provider_allowed = True
-            entrypoint_main()
+            restore_public_dns = install_fixture_public_dns_map(namespace)
+            try:
+                entrypoint_main()
+            finally:
+                restore_public_dns()
         elif script_path.name == "master_orchestrator.py" and os.environ.get("FG2_REAL_EGRESS_MODE") == "1":
             plan = json.loads(Path(os.environ["FG2_291_SELECTOR"]).read_text())
             allowed = set(os.environ["FG2_REAL_WEB_HOSTS"].split(","))

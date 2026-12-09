@@ -2013,3 +2013,31 @@ promueve una fila sin resultado válido. El agotamiento local no alcanza el send
 
 Estado: implementación local, pendiente de ensayo real nuevo y controles finales;
 no integrado ni verificado en Pro por esta evidencia. FAIL348 permanece FAIL.
+
+
+### Preflight de schema sitemap y exclusiones terminales — candidato local 2026-12-09
+
+En el modo `scheduled_cohort` con `sitemap_bfs`, el harvester comprueba mediante
+lecturas que existan `fg2_sitemap_windows` y la columna
+`staging_raw.fg2_sitemap_pending_receipt` antes de cargar URLs o solicitar el
+sitemap. Si falta cualquiera, termina con `scheduled_sitemap_schema_unavailable`
+sin GET ni escritura; no aplica DDL ni continúa con una ruta antigua sin
+checkpoint. La instalación protegida de las migrations
+`20261208_fg2_sitemap_window.sql` y
+`20261208_fg2_sitemap_pending_receipt.sql` debe verificarse por separado antes
+de habilitar este comportamiento programado.
+
+Una fila Cleansing terminal `discarded` puede quedar fuera del trabajo
+downstream solo cuando la evidencia del manifest del run actual liga staging
+ID, owner, URL solicitada, hash de contenido, estado inicial y motivo de rechazo
+allowlisted coherente entre estado/metadata. No exige un Course para ese rechazo
+terminal. Una fila descartada histórica, un motivo desconocido o inconsistente,
+un alias ambiguo o cualquier deriva se rechaza; el guard de Sync no se relaja.
+
+La suite afectada terminó 579 PASS. El E2E PG17/PostgREST de dos ventanas
+terminó PASS local sintético: primera ventana 9 detalles; la segunda reanudó los
+2 pendientes, sin volver a solicitar los completados. Admin verificó 10
+`pending_review`, una exclusión terminal `name_too_short`, cero duplicados y
+cero publicación. HTTP externo, proveedor real, Cloudflare y escrituras Pro
+fueron cero. Este resultado prueba compatibilidad del fixture, no cobertura de
+fuentes reales, instalación Pro ni cierre funcional C08.

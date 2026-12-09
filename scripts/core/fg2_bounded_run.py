@@ -1248,6 +1248,9 @@ class FG2CohortManifest:
         if expected_approved_lot_selection is not None and selection_mode != expected_approved_lot_selection:
             raise InvalidControlledRun("cohort manifest approved-lot selection mismatch")
         payload["approved_lot_selection"] = selection_mode
+        alias_decision_sha = payload.get("scheduled_alias_decisions_sha256")
+        if alias_decision_sha is not None and not _valid_sha256(alias_decision_sha):
+            raise InvalidControlledRun("scheduled alias decision manifest digest is invalid")
         if payload.get("limits") != FG2_LIMITS:
             raise InvalidControlledRun("cohort manifest limits differ from the approved candidate")
         recovery_source = payload.get("recovery_source")
@@ -1524,14 +1527,30 @@ class FG2CohortManifest:
         resolved_alias_ignored_ids: set[str] = set()
         resolved_alias_keys: set[tuple[str, str]] = set()
         for resolution in resolved_aliases:
-            required_resolution_fields = {
+            common_resolution_fields = {
                 "institution_id", "url_sha256", "selected_staging_id",
                 "ignored_staging_ids", "basis", "cleansed_id", "enriched_id",
                 "course_id",
             }
+            basis = resolution.get("basis") if isinstance(resolution, dict) else None
+            decision_resolution_fields = {
+                "decision_id", "decision_sha256", "decision_manifest_sha256",
+                "inventory_sha256", "observed_inventory_sha256",
+                "selected_content_sha256", "cleansed_status_before",
+                "enriched_status_before", "ignored_course_ids",
+                "course_inventory_sha256", "observed_course_inventory_sha256",
+                "reviewed_lineage_sha256",
+            }
+            expected_resolution_fields = (
+                common_resolution_fields
+                if basis == "unique_complete_downstream_lineage"
+                else common_resolution_fields | decision_resolution_fields
+                if basis == "versioned_owner_decision"
+                else set()
+            )
             if (
                 not isinstance(resolution, dict)
-                or set(resolution) != required_resolution_fields
+                or set(resolution) != expected_resolution_fields
                 or not _valid_uuid(resolution.get("institution_id"))
                 or resolution["institution_id"].lower() not in institution_ids
                 or not _valid_sha256(resolution.get("url_sha256"))
@@ -1539,10 +1558,35 @@ class FG2CohortManifest:
                 or not _valid_uuid(resolution.get("cleansed_id"))
                 or not _valid_uuid(resolution.get("enriched_id"))
                 or not _valid_uuid(resolution.get("course_id"))
-                or resolution.get("basis") != "unique_complete_downstream_lineage"
                 or not isinstance(resolution.get("ignored_staging_ids"), list)
                 or not resolution["ignored_staging_ids"]
                 or any(not _valid_uuid(value) for value in resolution["ignored_staging_ids"])
+                or (
+                    basis == "versioned_owner_decision"
+                    and (
+                        not isinstance(resolution.get("decision_id"), str)
+                        or not _SCHEDULED_ALIAS_DECISION_ID.fullmatch(resolution["decision_id"])
+                        or not _valid_sha256(resolution.get("decision_sha256"))
+                        or not _valid_sha256(resolution.get("decision_manifest_sha256"))
+                        or resolution.get("decision_manifest_sha256") != alias_decision_sha
+                        or not _valid_sha256(resolution.get("inventory_sha256"))
+                        or not _valid_sha256(resolution.get("observed_inventory_sha256"))
+                        or not _valid_sha256(resolution.get("selected_content_sha256"))
+                        or not isinstance(resolution.get("ignored_course_ids"), list)
+                        or len(resolution["ignored_course_ids"]) > 2
+                        or any(not _valid_uuid(value) for value in resolution["ignored_course_ids"])
+                        or resolution["course_id"].lower() in {
+                            value.lower() for value in resolution["ignored_course_ids"]
+                        }
+                        or len({value.lower() for value in resolution["ignored_course_ids"]})
+                        != len(resolution["ignored_course_ids"])
+                        or not _valid_sha256(resolution.get("course_inventory_sha256"))
+                        or not _valid_sha256(resolution.get("observed_course_inventory_sha256"))
+                        or not _valid_sha256(resolution.get("reviewed_lineage_sha256"))
+                        or resolution.get("cleansed_status_before") not in {"pending", "enriched"}
+                        or resolution.get("enriched_status_before") not in {"pending", "synced"}
+                    )
+                )
             ):
                 raise InvalidControlledRun("resolved staging-alias evidence is malformed")
             selected_id = resolution["selected_staging_id"].lower()
@@ -1869,6 +1913,536 @@ def write_manifest_atomic(path: str | Path, payload: dict[str, Any]) -> None:
 def stable_json_sha256(value: Any) -> str:
     canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+_CLEANSING_TERMINAL_REASONS = frozenset({
+    "is_institution_homepage",
+    "is_hub_page",
+    "name_too_short",
+    "profile_exclusion",
+    "soft_404_detected",
+})
+
+
+def verified_terminal_cleansing_rejection(raw_row: Mapping[str, Any]) -> str | None:
+    """Return only a reason emitted by Cleansing for an exact discarded row."""
+    if not isinstance(raw_row, Mapping) or raw_row.get("status") != "discarded":
+        return None
+    metadata = raw_row.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(metadata, Mapping):
+        return None
+    column_reason = raw_row.get("discard_reason")
+    metadata_reason = metadata.get("discard_reason")
+    if column_reason is not None and metadata_reason is not None and column_reason != metadata_reason:
+        return None
+    reason = column_reason if column_reason is not None else metadata_reason
+    if not isinstance(reason, str) or not reason or len(reason) > 256 or reason != reason.strip():
+        return None
+    if any(ord(char) < 32 for char in reason):
+        return None
+    if reason in _CLEANSING_TERMINAL_REASONS:
+        return reason
+    if reason.startswith("hard_db_exclusion:") and reason.removeprefix("hard_db_exclusion:").strip():
+        return reason
+    if reason.startswith("noise_name_pattern:") and reason.removeprefix("noise_name_pattern:").strip():
+        return reason
+    if re.fullmatch(r"obsolete_year_context:20\d{2}", reason):
+        return reason
+    if reason.startswith("expired_start_date:") and reason.removeprefix("expired_start_date:").strip():
+        return reason
+    return None
+
+
+def verified_current_terminal_cleansing_exclusion(
+    raw_row: Mapping[str, Any], *, entry: Mapping[str, Any], discovery: Mapping[str, Any]
+) -> dict[str, str] | None:
+    """Bind an exact terminal rejection to this run's discovery and content."""
+    reason = verified_terminal_cleansing_rejection(raw_row)
+    if reason is None or not isinstance(entry, Mapping) or not isinstance(discovery, Mapping):
+        return None
+    staging_id = raw_row.get("id")
+    institution_id = raw_row.get("institution_id")
+    raw_url = raw_row.get("url")
+    content_sha = raw_row.get("content_hash")
+    expected_id = entry.get("staging_id")
+    expected_owner = entry.get("institution_id")
+    initial_status = discovery.get("initial_status")
+    if (
+        not _valid_uuid(staging_id)
+        or not _valid_uuid(institution_id)
+        or not isinstance(raw_url, str)
+        or not raw_url
+        or not _valid_sha256(content_sha)
+        or str(staging_id).lower() != str(expected_id or "").lower()
+        or str(institution_id).lower() != str(expected_owner or "").lower()
+        or entry.get("url_sha256") != url_sha256(raw_url)
+        or entry.get("content_sha256") != content_sha
+        or str(discovery.get("staging_id") or "").lower() != str(staging_id).lower()
+        or str(discovery.get("institution_id") or "").lower() != str(institution_id).lower()
+        or discovery.get("url_sha256") != url_sha256(raw_url)
+        or discovery.get("kind") != entry.get("kind")
+        or initial_status not in {"discovered", "processed"}
+        or (initial_status == "discovered" and entry.get("kind") != "new_discovery")
+        or (initial_status == "processed" and (
+            entry.get("kind") != "refresh_existing"
+            or not _valid_sha256(discovery.get("content_sha256"))
+        ))
+    ):
+        return None
+    return {
+        "reason": reason,
+        "evidence_sha256": stable_json_sha256({
+            "staging_id": str(staging_id).lower(),
+            "institution_id": str(institution_id).lower(),
+            "url_sha256": url_sha256(raw_url),
+            "content_sha256": content_sha,
+            "reason": reason,
+            "discovery_initial_status": initial_status,
+        }),
+    }
+
+
+_SCHEDULED_ALIAS_DECISION_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{2,63}$")
+_SCHEDULED_ALIAS_DECISION_FIELDS = {
+    "decision_id",
+    "institution_id",
+    "identity_url",
+    "selected_staging_id",
+    "ignored_staging_ids",
+    "inventory",
+    "inventory_sha256",
+    "selected_lineage",
+    "supersedes_decision_sha256",
+    "approval_reference",
+}
+_SCHEDULED_ALIAS_ROW_FIELDS = {
+    "staging_id",
+    "institution_id",
+    "url_sha256",
+    "effective_url_sha256",
+    "canonical_url_sha256",
+}
+_SCHEDULED_ALIAS_COURSE_FIELDS = {
+    "course_id",
+    "institution_id",
+    "url_sha256",
+}
+_SCHEDULED_ALIAS_LINEAGE_FIELDS = {
+    "course_id",
+    "ignored_course_ids",
+    "course_inventory",
+    "course_inventory_sha256",
+    "reviewed_lineage",
+    "reviewed_lineage_sha256",
+}
+_SCHEDULED_ALIAS_REVIEWED_LINEAGE_FIELDS = {
+    "staging_id",
+    "staging_content_sha256",
+    "cleansed_id",
+    "cleansed_content_sha256",
+    "enriched_id",
+    "enriched_content_sha256",
+    "course_id",
+    "course_content_sha256",
+    "editorial_state_sha256",
+}
+
+_SCHEDULED_ALIAS_CONTENT_FIELDS = {
+    "staging_raw": (
+        "id", "institution_id", "url", "status", "content_hash",
+        "effective_url", "canonical_url", "discard_reason", "processing_error",
+    ),
+    "cleansed_programs": (
+        "id", "staging_id", "institution_id", "url", "effective_url",
+        "canonical_url", "clean_name", "clean_description", "modality",
+        "location", "base_price", "currency", "status", "metadata",
+    ),
+    "enriched_programs": (
+        "id", "cleansed_id", "institution_id", "url", "official_name",
+        "duration_text", "duration_months", "total_cost_est", "requirements",
+        "graduate_profile", "curriculum_summary", "modality", "primary_campus",
+        "degree_type", "start_date", "partnerships", "certifications", "language",
+        "categories", "difficulty_level", "ai_summary", "status", "provider_used",
+        "is_mock_data", "metadata",
+    ),
+    "courses": (
+        "id", "institution_id", "name", "slug", "price_pen", "price_status",
+        "mode", "address", "duration", "category", "category_id",
+        "category_confirmed", "url", "description_long", "syllabus", "target_audience",
+        "requirements", "certification", "benefits", "objectives", "expected_monthly_salary",
+        "seniority_level", "roi_months", "course_type", "brochure_url", "brochure_text",
+        "is_active", "is_verified", "start_date_text", "last_404_at",
+    ),
+    "course_editorial_state": (
+        "course_id", "editorial_status", "quality_status", "manual_overrides",
+        "missing_fields", "field_sources", "field_timestamps", "editorial_metadata",
+        "is_sponsored", "sponsored_priority", "sponsorship_label", "lead_cta_enabled",
+        "availability_status", "manual_start_date", "manual_updated_by", "published_at",
+        "archived_at", "version",
+    ),
+}
+
+
+def scheduled_alias_identity_binding(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind stable alias ownership and URLs, not mutable refresh state."""
+    if not isinstance(row, Mapping):
+        raise InvalidControlledRun("scheduled alias inventory row is malformed")
+    staging_id = row.get("id")
+    institution_id = row.get("institution_id")
+    url = row.get("url")
+    if not _valid_uuid(staging_id) or not _valid_uuid(institution_id) or not isinstance(url, str) or not url:
+        raise InvalidControlledRun("scheduled alias inventory identity is malformed")
+    effective_url = row.get("effective_url")
+    canonical_url = row.get("canonical_url")
+    for value in (effective_url, canonical_url):
+        if value is not None and (not isinstance(value, str) or not value):
+            raise InvalidControlledRun("scheduled alias URL evidence is malformed")
+    return {
+        "staging_id": staging_id.lower(),
+        "institution_id": institution_id.lower(),
+        "url_sha256": url_sha256(url),
+        "effective_url_sha256": url_sha256(effective_url) if effective_url else None,
+        "canonical_url_sha256": url_sha256(canonical_url) if canonical_url else None,
+    }
+
+
+def scheduled_alias_inventory_binding(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Return current identity and mutable state for per-run drift checks."""
+    if not isinstance(row, Mapping):
+        raise InvalidControlledRun("scheduled alias inventory row is malformed")
+    staging_id = row.get("id")
+    institution_id = row.get("institution_id")
+    status = row.get("status")
+    content_sha = row.get("content_hash")
+    url = row.get("url")
+    if (
+        not _valid_uuid(staging_id)
+        or not _valid_uuid(institution_id)
+        or status not in {"pending", "processing", "processed", "discarded", "skipped", "error", "discovered"}
+        or not _valid_sha256(content_sha)
+        or not isinstance(url, str)
+        or not url
+    ):
+        raise InvalidControlledRun("scheduled alias inventory identity is malformed")
+    effective_url = row.get("effective_url")
+    canonical_url = row.get("canonical_url")
+    for value in (effective_url, canonical_url):
+        if value is not None and (not isinstance(value, str) or not value):
+            raise InvalidControlledRun("scheduled alias URL evidence is malformed")
+    return {
+        "staging_id": staging_id.lower(),
+        "institution_id": institution_id.lower(),
+        "url_sha256": url_sha256(url),
+        "status": status,
+        "content_sha256": content_sha,
+        "effective_url_sha256": url_sha256(effective_url) if effective_url else None,
+        "canonical_url_sha256": url_sha256(canonical_url) if canonical_url else None,
+    }
+
+
+def scheduled_alias_course_binding(row: Mapping[str, Any]) -> dict[str, Any]:
+    """Bind stable identity for every course row competing for an alias.
+
+    Mutable publication/verification state is re-read by each consumer instead
+    of being pinned in the owner decision. A successful Sync refresh can update
+    `is_verified` without invalidating its own alias decision.
+    """
+    if not isinstance(row, Mapping):
+        raise InvalidControlledRun("scheduled alias course inventory row is malformed")
+    course_id = row.get("id")
+    institution_id = row.get("institution_id")
+    url = row.get("url")
+    if (
+        not _valid_uuid(course_id)
+        or not _valid_uuid(institution_id)
+        or not isinstance(url, str)
+        or not url
+    ):
+        raise InvalidControlledRun("scheduled alias course inventory identity is malformed")
+    return {
+        "course_id": course_id.lower(),
+        "institution_id": institution_id.lower(),
+        "url_sha256": url_sha256(url),
+    }
+
+
+def scheduled_alias_content_sha256(
+    stage: str, row: Mapping[str, Any] | None, *, absent_identity: str | None = None
+) -> str | None:
+    """Digest reviewed business content for one exact alias-lineage row.
+
+    The digest contains no source or editorial body in the decision manifest.
+    Timestamps and generated embeddings are excluded; row identity, state,
+    ownership, source content and all fields consumed downstream are included.
+    """
+    fields = _SCHEDULED_ALIAS_CONTENT_FIELDS.get(stage)
+    if fields is None:
+        raise InvalidControlledRun("scheduled alias content stage is unsupported")
+    if row is None:
+        if stage != "course_editorial_state" or not _valid_uuid(absent_identity):
+            return None
+        return stable_json_sha256({
+            "stage": stage,
+            "identity": absent_identity.lower(),
+            "exists": False,
+        })
+    if not isinstance(row, Mapping) or any(field not in row for field in fields):
+        raise InvalidControlledRun("scheduled alias reviewed content is incomplete")
+    content = {field: row[field] for field in fields}
+    for field in ("id", "institution_id", "staging_id", "cleansed_id", "course_id", "manual_updated_by"):
+        value = content.get(field)
+        if isinstance(value, str) and _valid_uuid(value):
+            content[field] = value.lower()
+    if stage == "course_editorial_state":
+        identity = content.get("course_id")
+        if not _valid_uuid(identity):
+            raise InvalidControlledRun("scheduled alias editorial identity is malformed")
+    return stable_json_sha256({"stage": stage, "content": content})
+
+
+@dataclass(frozen=True)
+class FG2ScheduledAliasDecisionManifest:
+    """Versioned, digest-bound input for explicitly reviewed scheduled aliases.
+
+    This is deliberately separate from `reviewed_exact` lot selection and from
+    the cohort manifest's output-only `resolved_staging_aliases` receipt.
+    """
+
+    payload: dict[str, Any]
+    sha256: str
+
+    @classmethod
+    def load(cls, path: str | Path) -> "FG2ScheduledAliasDecisionManifest":
+        source = Path(path)
+        try:
+            raw = source.read_bytes()
+            payload = json.loads(raw)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise InvalidControlledRun("scheduled alias decision manifest is missing or invalid JSON") from exc
+        return cls.from_payload(payload, sha256=hashlib.sha256(raw).hexdigest())
+
+    @classmethod
+    def from_payload(
+        cls, payload: Any, *, sha256: str | None = None
+    ) -> "FG2ScheduledAliasDecisionManifest":
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {"schema_version", "decisions"}
+            or payload.get("schema_version") != 4
+            or not isinstance(payload.get("decisions"), list)
+        ):
+            raise InvalidControlledRun("scheduled alias decision manifest schema is invalid")
+        seen_ids: set[str] = set()
+        seen_keys: set[tuple[str, str]] = set()
+        for decision in payload["decisions"]:
+            if not isinstance(decision, dict) or set(decision) != _SCHEDULED_ALIAS_DECISION_FIELDS:
+                raise InvalidControlledRun("scheduled alias decision shape is invalid")
+            decision_id = decision.get("decision_id")
+            institution_id = decision.get("institution_id")
+            identity_url = decision.get("identity_url")
+            selected_id = decision.get("selected_staging_id")
+            ignored_ids = decision.get("ignored_staging_ids")
+            inventory = decision.get("inventory")
+            lineage = decision.get("selected_lineage")
+            course_inventory = lineage.get("course_inventory") if isinstance(lineage, dict) else None
+            ignored_course_ids = lineage.get("ignored_course_ids") if isinstance(lineage, dict) else None
+            reviewed_lineage = lineage.get("reviewed_lineage") if isinstance(lineage, dict) else None
+            approval_reference = decision.get("approval_reference")
+            supersedes_sha = decision.get("supersedes_decision_sha256")
+            if (
+                not isinstance(decision_id, str)
+                or not _SCHEDULED_ALIAS_DECISION_ID.fullmatch(decision_id)
+                or not _valid_uuid(institution_id)
+                or not isinstance(identity_url, str)
+                or not identity_url
+                or _normalize_url(identity_url) != identity_url
+                or not _valid_uuid(selected_id)
+                or not isinstance(ignored_ids, list)
+                or not 1 <= len(ignored_ids) <= 2
+                or any(not _valid_uuid(value) for value in ignored_ids)
+                or not isinstance(inventory, list)
+                or not 2 <= len(inventory) <= 3
+                or not _valid_sha256(decision.get("inventory_sha256"))
+                or not isinstance(lineage, dict)
+                or set(lineage) != _SCHEDULED_ALIAS_LINEAGE_FIELDS
+                or not isinstance(ignored_course_ids, list)
+                or len(ignored_course_ids) > 2
+                or any(not _valid_uuid(value) for value in ignored_course_ids)
+                or not isinstance(course_inventory, list)
+                or not 1 <= len(course_inventory) <= 3
+                or not _valid_sha256(lineage.get("course_inventory_sha256"))
+                or not isinstance(reviewed_lineage, list)
+                or not 2 <= len(reviewed_lineage) <= 3
+                or not _valid_sha256(lineage.get("reviewed_lineage_sha256"))
+                or (supersedes_sha is not None and not _valid_sha256(supersedes_sha))
+                or not isinstance(approval_reference, str)
+                or not approval_reference.strip()
+                or len(approval_reference) > 160
+            ):
+                raise InvalidControlledRun("scheduled alias decision fields are invalid")
+            normalized_institution = institution_id.lower()
+            normalized_selected = selected_id.lower()
+            normalized_ignored = [value.lower() for value in ignored_ids]
+            if (
+                len(set(normalized_ignored)) != len(normalized_ignored)
+                or normalized_selected in normalized_ignored
+                or decision_id in seen_ids
+            ):
+                raise InvalidControlledRun("scheduled alias decision repeats an identity")
+            normalized_ignored_courses = [value.lower() for value in ignored_course_ids]
+            normalized_course_inventory = []
+            course_ids: set[str] = set()
+            for course in course_inventory:
+                if not isinstance(course, dict) or set(course) != _SCHEDULED_ALIAS_COURSE_FIELDS:
+                    raise InvalidControlledRun("scheduled alias course binding shape is invalid")
+                if (
+                    not _valid_uuid(course.get("course_id"))
+                    or not _valid_uuid(course.get("institution_id"))
+                    or course["institution_id"].lower() != normalized_institution
+                    or not _valid_sha256(course.get("url_sha256"))
+                ):
+                    raise InvalidControlledRun("scheduled alias course binding is invalid")
+                course_id = course["course_id"].lower()
+                if course_id in course_ids:
+                    raise InvalidControlledRun("scheduled alias course inventory repeats a course ID")
+                course_ids.add(course_id)
+                normalized_course_inventory.append(dict(course, course_id=course_id, institution_id=normalized_institution))
+            normalized_course_inventory.sort(key=lambda item: item["course_id"])
+            selected_course_id = str(lineage.get("course_id") or "").lower()
+            if (
+                course_ids != {selected_course_id, *normalized_ignored_courses}
+                or len(set(normalized_ignored_courses)) != len(normalized_ignored_courses)
+                or selected_course_id in normalized_ignored_courses
+                or stable_json_sha256(normalized_course_inventory) != lineage["course_inventory_sha256"]
+            ):
+                raise InvalidControlledRun("scheduled alias course inventory digest or selection is inconsistent")
+            row_ids: set[str] = set()
+            normalized_inventory = []
+            for row in inventory:
+                if not isinstance(row, dict) or set(row) != _SCHEDULED_ALIAS_ROW_FIELDS:
+                    raise InvalidControlledRun("scheduled alias inventory binding shape is invalid")
+                if (
+                    not _valid_uuid(row.get("staging_id"))
+                    or not _valid_uuid(row.get("institution_id"))
+                    or row["institution_id"].lower() != normalized_institution
+                    or not _valid_sha256(row.get("url_sha256"))
+                    or any(
+                        value is not None and not _valid_sha256(value)
+                        for value in (row.get("effective_url_sha256"), row.get("canonical_url_sha256"))
+                    )
+                ):
+                    raise InvalidControlledRun("scheduled alias inventory binding is invalid")
+                row_id = row["staging_id"].lower()
+                if row_id in row_ids:
+                    raise InvalidControlledRun("scheduled alias inventory repeats a staging ID")
+                row_ids.add(row_id)
+                normalized_inventory.append(dict(row, staging_id=row_id, institution_id=normalized_institution))
+            normalized_inventory.sort(key=lambda item: item["staging_id"])
+            if (
+                row_ids != {normalized_selected, *normalized_ignored}
+                or normalized_selected not in row_ids
+                or stable_json_sha256(normalized_inventory) != decision["inventory_sha256"]
+            ):
+                raise InvalidControlledRun("scheduled alias inventory digest or selection is inconsistent")
+            normalized_reviewed_lineage = []
+            reviewed_staging_ids: set[str] = set()
+            reviewed_course_ids: set[str] = set()
+            for reviewed in reviewed_lineage:
+                if not isinstance(reviewed, dict) or set(reviewed) != _SCHEDULED_ALIAS_REVIEWED_LINEAGE_FIELDS:
+                    raise InvalidControlledRun("scheduled alias reviewed lineage shape is invalid")
+                staging_id = reviewed.get("staging_id")
+                if not _valid_uuid(staging_id):
+                    raise InvalidControlledRun("scheduled alias reviewed lineage identity is invalid")
+                normalized_staging_id = staging_id.lower()
+                if (
+                    normalized_staging_id in reviewed_staging_ids
+                    or normalized_staging_id not in row_ids
+                    or not _valid_sha256(reviewed.get("staging_content_sha256"))
+                ):
+                    raise InvalidControlledRun("scheduled alias reviewed lineage repeats or omits staging content")
+                normalized_reviewed = dict(reviewed, staging_id=normalized_staging_id)
+                for id_field, sha_field in (
+                    ("cleansed_id", "cleansed_content_sha256"),
+                    ("enriched_id", "enriched_content_sha256"),
+                    ("course_id", "course_content_sha256"),
+                ):
+                    row_id = reviewed.get(id_field)
+                    row_sha = reviewed.get(sha_field)
+                    if row_id is None:
+                        if row_sha is not None:
+                            raise InvalidControlledRun("scheduled alias reviewed lineage digest lacks its row ID")
+                        normalized_reviewed[id_field] = None
+                        continue
+                    if not _valid_uuid(row_id) or not _valid_sha256(row_sha):
+                        raise InvalidControlledRun("scheduled alias reviewed lineage content binding is invalid")
+                    normalized_reviewed[id_field] = row_id.lower()
+                if normalized_reviewed["enriched_id"] is not None and normalized_reviewed["cleansed_id"] is None:
+                    raise InvalidControlledRun("scheduled alias reviewed enrichment lacks its cleansing lineage")
+                course_id = normalized_reviewed["course_id"]
+                editorial_sha = reviewed.get("editorial_state_sha256")
+                if course_id is None:
+                    if editorial_sha is not None:
+                        raise InvalidControlledRun("scheduled alias editorial digest lacks its course ID")
+                else:
+                    if not _valid_sha256(editorial_sha) or course_id not in course_ids:
+                        raise InvalidControlledRun("scheduled alias reviewed editorial/course binding is invalid")
+                    if course_id in reviewed_course_ids:
+                        raise InvalidControlledRun("scheduled alias reviewed lineage repeats a course ID")
+                    reviewed_course_ids.add(course_id)
+                reviewed_staging_ids.add(normalized_staging_id)
+                normalized_reviewed_lineage.append(normalized_reviewed)
+            normalized_reviewed_lineage.sort(key=lambda item: item["staging_id"])
+            selected_review = next(
+                (row for row in normalized_reviewed_lineage if row["staging_id"] == normalized_selected),
+                None,
+            )
+            if (
+                reviewed_staging_ids != row_ids
+                or selected_review is None
+                or selected_review["cleansed_id"] is None
+                or selected_review["enriched_id"] is None
+                or selected_review["course_id"] != selected_course_id
+                or reviewed_course_ids != course_ids
+                or stable_json_sha256(normalized_reviewed_lineage) != lineage["reviewed_lineage_sha256"]
+            ):
+                raise InvalidControlledRun("scheduled alias reviewed lineage digest or selection is inconsistent")
+            lineage = dict(
+                lineage,
+                course_id=selected_course_id,
+                ignored_course_ids=sorted(normalized_ignored_courses),
+                course_inventory=normalized_course_inventory,
+                reviewed_lineage=normalized_reviewed_lineage,
+            )
+            key = (normalized_institution, url_sha256(identity_url))
+            if key in seen_keys:
+                raise InvalidControlledRun("scheduled alias decision URL is duplicated")
+            seen_ids.add(decision_id)
+            seen_keys.add(key)
+        actual_sha = sha256 or stable_json_sha256(payload)
+        if not _valid_sha256(actual_sha):
+            raise InvalidControlledRun("scheduled alias decision manifest digest is invalid")
+        return cls(payload=json.loads(json.dumps(payload)), sha256=actual_sha.lower())
+
+    def for_identity(self, institution_id: str, identity_url: str) -> dict[str, Any] | None:
+        key_institution = str(institution_id or "").lower()
+        key_url = url_sha256(_normalize_url(identity_url or "")) if identity_url else ""
+        matches = [
+            decision for decision in self.payload["decisions"]
+            if decision["institution_id"].lower() == key_institution
+            and url_sha256(decision["identity_url"]) == key_url
+        ]
+        if len(matches) > 1:
+            raise InvalidControlledRun("scheduled alias decision lookup is ambiguous")
+        return dict(matches[0]) if matches else None
+
+    @property
+    def empty(self) -> bool:
+        return not self.payload["decisions"]
 
 
 def url_sha256(url: str) -> str:
@@ -2922,6 +3496,7 @@ def validate_controlled_profile(
     now: datetime | None = None,
     selected_seed_urls: list[str] | tuple[str, ...] | None = None,
     scheduled_cohort: bool = False,
+    scheduled_alias_decisions_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Validate gates and configured seeds without making a network request.
 
@@ -2932,6 +3507,10 @@ def validate_controlled_profile(
     """
     if not isinstance(institution, Mapping) or not isinstance(profile, Mapping):
         raise InvalidControlledRun("institution/profile preflight payload is malformed")
+    if scheduled_alias_decisions_sha256 is not None and (
+        not scheduled_cohort or not _valid_sha256(scheduled_alias_decisions_sha256)
+    ):
+        raise InvalidControlledRun("scheduled alias decision binding is invalid")
     if profile.get("profile_status", "active") != "active":
         raise InvalidControlledRun("institution profile is pending review")
     if not _valid_uuid(institution.get("id")):
@@ -3170,10 +3749,18 @@ def validate_controlled_profile(
     ):
         raise InvalidControlledRun("compressed sitemap seeds are unsupported in controlled runs")
 
+    profile_sha256 = (
+        stable_json_sha256(normalized_profile)
+        if scheduled_alias_decisions_sha256 is None
+        else stable_json_sha256({
+            "profile": normalized_profile,
+            "scheduled_alias_decisions_sha256": scheduled_alias_decisions_sha256.lower(),
+        })
+    )
     return {
         "effective_profile": effective_profile,
         "seed_urls": selected_seeds,
-        "profile_sha256": stable_json_sha256(normalized_profile),
+        "profile_sha256": profile_sha256,
         "seed_sha256": stable_json_sha256(selected_seeds),
         "source_urls": controlled_source_urls,
         "circuit_expired": circuit_expired,
@@ -3190,6 +3777,7 @@ def initialize_manifest(
     approved_lot_reference: str | None = None,
     approved_lot_sha256: str | None = None,
     approved_lot_selection: str = "rotation_prefix",
+    scheduled_alias_decisions_sha256: str | None = None,
     recovery_source: dict[str, Any] | None = None,
 ) -> str:
     payload = {
@@ -3208,6 +3796,10 @@ def initialize_manifest(
         "blocked_staging_rows": [],
         "resolved_staging_aliases": [],
     }
+    if scheduled_alias_decisions_sha256 is not None:
+        if not _valid_sha256(scheduled_alias_decisions_sha256):
+            raise InvalidControlledRun("scheduled alias decision manifest digest is invalid")
+        payload["scheduled_alias_decisions_sha256"] = scheduled_alias_decisions_sha256.lower()
     if recovery_source is not None:
         payload["recovery_source"] = recovery_source
     FG2CohortManifest.from_payload(payload, allow_empty=True)

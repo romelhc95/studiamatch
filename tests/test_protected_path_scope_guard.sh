@@ -180,6 +180,7 @@ expected_fg2_full_paths = {
     ".context/trazabilidad/registro_fuentes_componentes.json",
     ".context/trazabilidad/registro_fuentes_componentes.md",
     "evidence-preflight/schedule-variable-matrix.json",
+    "config/fg2_scheduled_alias_decisions.json",
     ".github/workflows/db-sync-to-pro.yml",
     ".github/workflows/fg2-fill-only-recovery.yml",
     ".github/workflows/production_pipeline.yml",
@@ -260,6 +261,12 @@ expected_fg2_full_paths = {
     "tests/fg2_full_pipeline_pg17/fg2_stored_response_replay.py",
     "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
     "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+    "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
+    "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
+    "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
+    "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
+    "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
+    "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py",
     "tests/fg2_local_auth_adapter/fg2_openai_capacity.py",
     "tests/test_fg2_offline_replay_runner_contract.py",
     "tests/test_fg2_openai_capacity.py",
@@ -291,7 +298,7 @@ expected_fg2_full_paths = {
 }
 fg2_full_records = [line.strip() for line in fg2_full_match.group("body").splitlines() if line.strip()]
 fg2_full_paths = set(fg2_full_records)
-if len(fg2_full_records) != 133 or fg2_full_paths != expected_fg2_full_paths:
+if len(fg2_full_records) != 140 or fg2_full_paths != expected_fg2_full_paths:
     raise SystemExit("protected path integration test: full-FG2 allowlist differs from exact candidate inventory")
 if any(any(char in path for char in "*?[]") or path.startswith("/") or ".." in path.split("/") for path in fg2_full_paths):
     raise SystemExit("protected path integration test: full-FG2 allowlist contains a wildcard or unsafe path")
@@ -1085,6 +1092,12 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
     "scripts/shared/openai_capacity.py",
     "tests/fg2_full_pipeline_pg17/fg2_stored_response_replay.py",
     "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
+        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
+        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
+        "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py",
     "tests/fg2_local_auth_adapter/fg2_openai_capacity.py",
     "tests/test_fg2_offline_replay_runner_contract.py",
     "tests/test_fg2_openai_capacity.py",
@@ -1098,6 +1111,7 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
         "tests/test_fg2_real_schedule_readiness.py",
         "tests/test_fg2_current_snapshot_responses.py",
         "evidence-preflight/schedule-variable-matrix.json",
+        "config/fg2_scheduled_alias_decisions.json",
     }
     result = create_combined_candidate(root, "fg2-expanded-local-candidate", fg2_added_paths)
     if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
@@ -1124,6 +1138,9 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
         "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector_extra.sh",
         "tests/fg2_full_pipeline_pg17/offline_current_snapshot_rehearsal_extra.inc.sh",
         "tests/fg2_full_pipeline_pg17/build_current_snapshot_responses_extra.py",
+        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision_extra.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest_extra.py",
+        "config/fg2_scheduled_alias_decisions_extra.json",
         "tests/test_fg2_real_external_policy_extra.py",
     )):
         result = create_candidate(root, f"fg2-schedule-neighbor-{index}", neighbor)
@@ -1178,7 +1195,7 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
     if result.returncode == 0:
         raise SystemExit("protected path candidate regression: invalid baseline scope did not fail closed")
 
-print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H1_exact_paths=22|FG2_full_exact_paths=133|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|expanded_FG2_package=admitted|schedule_path_neighbors=3_rejected|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
+print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H1_exact_paths=22|FG2_full_exact_paths=140|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|expanded_FG2_package=admitted|schedule_path_neighbors=6_rejected|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
 PY
 
 printf '%s\n' 'protected-path-scope-regressions=PASS|ordinary=3|newline=1|controls=1|malformed=3|unmanifested_h3=2'

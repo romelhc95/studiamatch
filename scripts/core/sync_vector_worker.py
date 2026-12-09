@@ -33,6 +33,9 @@ from scripts.core.fg2_bounded_run import (
     course_identity_url,
     require_manifest_sha256,
     reviewed_exact_progress_missing,
+    scheduled_alias_course_binding,
+    stable_json_sha256,
+    verified_current_terminal_cleansing_exclusion,
     url_sha256,
     uuid_in_filter,
 )
@@ -124,7 +127,7 @@ class SyncVectorWorker:
         if self._fg2_course_inventory is None:
             rows = self.db.select_all_service(
                 'courses',
-                columns='id,institution_id,url,is_active,last_404_at',
+                columns='id,institution_id,url,is_active,is_verified,last_404_at',
                 order='id.asc',
             )
             if not isinstance(rows, list):
@@ -264,6 +267,16 @@ class SyncVectorWorker:
                 entry["staging_id"].lower(): entry
                 for entry in cohort_manifest.payload["entries"]
             }
+            discovery_by_staging = {
+                row["staging_id"].lower(): row
+                for row in cohort_manifest.payload.get("discovery_rows", [])
+            }
+            alias_resolution_by_staging = {
+                str(resolution.get("selected_staging_id") or "").lower(): resolution
+                for resolution in cohort_manifest.payload.get("resolved_staging_aliases", [])
+                if isinstance(resolution, dict)
+                and resolution.get("basis") == "versioned_owner_decision"
+            }
             # Cleansing can reject a refreshed source while leaving its prior
             # synced/pending descendants intact. Those historical descendants
             # are not work for this run and must never reach the sync writer.
@@ -277,14 +290,15 @@ class SyncVectorWorker:
                 if raw.get("status") != "discarded":
                     continue
                 entry = entry_by_staging.get(str(raw.get("id", "")).lower())
-                metadata = raw.get("metadata") or {}
-                if isinstance(metadata, str):
-                    metadata = json.loads(metadata)
-                reason = raw.get("discard_reason") or metadata.get("discard_reason")
-                if (entry is None or raw.get("institution_id") != entry["institution_id"]
-                    or raw.get("content_hash") != entry["content_sha256"]
-                    or url_sha256(raw.get("url", "")) != entry["url_sha256"]
-                    or not isinstance(reason, str) or not reason.strip()):
+                discovery = discovery_by_staging.get(str(raw.get("id", "")).lower())
+                terminal_evidence = (
+                    verified_current_terminal_cleansing_exclusion(
+                        raw, entry=entry, discovery=discovery
+                    )
+                    if entry is not None and discovery is not None
+                    else None
+                )
+                if terminal_evidence is None:
                     raise InvalidControlledRun("sync terminal cleansing rejection has no exact evidence")
                 rejected.add(raw["id"].lower())
             approved_course_by_staging = {}
@@ -379,6 +393,15 @@ class SyncVectorWorker:
                 row["_fg2_manifest_staging_id"] = staging_by_cleansed[cleansed_id]
                 row["_fg2_manifest_cleansed_id"] = row["cleansed_id"]
                 row["_fg2_manifest_content_sha256"] = content_by_cleansed[cleansed_id]
+                alias_resolution = alias_resolution_by_staging.get(
+                    str(staging_by_cleansed[cleansed_id]).lower()
+                )
+                if alias_resolution is not None:
+                    if str(alias_resolution.get("course_id") or "").lower() != str(
+                        approved_course_by_cleansed[cleansed_id] or ""
+                    ).lower():
+                        raise InvalidControlledRun("sync scheduled alias course binding changed")
+                    row["_fg2_scheduled_alias_resolution"] = alias_resolution
                 identity_by_id = getattr(self, "_fg2_manifest_identity_by_enriched_id", None)
                 if identity_by_id is None:
                     identity_by_id = self._fg2_manifest_identity_by_enriched_id = {}
@@ -392,7 +415,9 @@ class SyncVectorWorker:
                         "_fg2_manifest_staging_id",
                         "_fg2_manifest_cleansed_id",
                         "_fg2_manifest_content_sha256",
+                        "_fg2_scheduled_alias_resolution",
                     )
+                    if key in row
                 }
             return records[:limit] if limit is not None else records
         if not self.ready_inst_ids:
@@ -728,7 +753,55 @@ class SyncVectorWorker:
                 if isinstance(row, dict)
                 and course_identity_url(row.get('url') or '') == course_identity_url(source_url)
             ]
-            if (
+            alias_resolution = enriched.get("_fg2_scheduled_alias_resolution")
+            if alias_resolution is not None:
+                ignored_course_ids = alias_resolution.get("ignored_course_ids")
+                selected_course_id = str(alias_resolution.get("course_id") or "").lower()
+                if (
+                    alias_resolution.get("basis") != "versioned_owner_decision"
+                    or selected_course_id != approved_course_id.lower()
+                    or str(alias_resolution.get("selected_staging_id") or "").lower()
+                    != str(enriched.get("_fg2_manifest_staging_id") or "").lower()
+                    or str(alias_resolution.get("cleansed_id") or "").lower()
+                    != str(enriched.get("cleansed_id") or "").lower()
+                    or str(alias_resolution.get("enriched_id") or "").lower()
+                    != str(enriched.get("id") or "").lower()
+                    or not re.fullmatch(
+                        r"[0-9a-f]{64}",
+                        str(alias_resolution.get("reviewed_lineage_sha256") or ""),
+                    )
+                    or not isinstance(ignored_course_ids, list)
+                    or any(not isinstance(value, str) for value in ignored_course_ids)
+                    or selected_course_id in {value.lower() for value in ignored_course_ids}
+                    or len({value.lower() for value in ignored_course_ids}) != len(ignored_course_ids)
+                ):
+                    raise InvalidControlledRun("scheduled alias course decision is malformed at sync")
+                try:
+                    current_course_bindings = sorted(
+                        [scheduled_alias_course_binding(row) for row in source_aliases],
+                        key=lambda item: item["course_id"],
+                    )
+                except InvalidControlledRun as exc:
+                    raise InvalidControlledRun("scheduled alias course inventory is malformed at sync") from exc
+                expected_course_ids = {
+                    selected_course_id,
+                    *(value.lower() for value in ignored_course_ids),
+                }
+                current_course_ids = {item["course_id"] for item in current_course_bindings}
+                current_course_sha = stable_json_sha256(current_course_bindings)
+                if (
+                    current_course_ids != expected_course_ids
+                    or current_course_sha != alias_resolution.get("observed_course_inventory_sha256")
+                    or alias_resolution.get("course_inventory_sha256") != current_course_sha
+                ):
+                    raise InvalidControlledRun("scheduled alias course inventory drifted at sync")
+                selected_aliases = [
+                    row for row in source_aliases
+                    if str(row.get("id") or "").lower() == selected_course_id
+                ]
+                if len(selected_aliases) != 1:
+                    raise InvalidControlledRun("scheduled alias selected course is missing at sync")
+            elif (
                 len(source_aliases) != 1
                 or str(source_aliases[0].get('id', '')).lower() != approved_course_id.lower()
             ):
@@ -738,7 +811,18 @@ class SyncVectorWorker:
                 if isinstance(row, dict)
                 and course_identity_url(row.get('url') or '') == course_identity_url(validated_url)
             ]
-            if canonical_aliases and (
+            if alias_resolution is not None:
+                canonical_bindings = sorted(
+                    [scheduled_alias_course_binding(row) for row in canonical_aliases],
+                    key=lambda item: item["course_id"],
+                )
+                if (
+                    canonical_bindings != current_course_bindings
+                    or stable_json_sha256(canonical_bindings)
+                    != alias_resolution.get("observed_course_inventory_sha256")
+                ):
+                    raise InvalidControlledRun("canonical scheduled alias course inventory drifted at sync")
+            elif canonical_aliases and (
                 len(canonical_aliases) != 1
                 or str(canonical_aliases[0].get('id', '')).lower() != approved_course_id.lower()
             ):

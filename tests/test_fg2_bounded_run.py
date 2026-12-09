@@ -34,6 +34,7 @@ from scripts.core.fg2_bounded_run import (
     manifest_file_sha256,
     load_manifest_b64,
     require_manifest_sha256,
+    scheduled_alias_identity_binding,
     stable_json_sha256,
     uuid_in_filter,
     update_manifest_institution,
@@ -1172,6 +1173,50 @@ def test_profile_preflight_checks_all_gates_and_normalizes_seeds_without_network
     profile_as_json["seed_urls"] = json.dumps(profile["seed_urls"])
     json_result = validate_controlled_profile(institution, profile_as_json)
     assert json_result["profile_sha256"] == result["profile_sha256"]
+
+
+def test_scheduled_alias_decision_digest_is_bound_to_profile_only_for_scheduled_runs() -> None:
+    institution, profile = _eligible_institution_and_profile()
+    baseline = validate_controlled_profile(institution, profile, scheduled_cohort=True)
+    decision_a = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="a" * 64
+    )
+    decision_b = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="b" * 64
+    )
+
+    assert baseline["profile_sha256"] != decision_a["profile_sha256"]
+    assert decision_a["profile_sha256"] != decision_b["profile_sha256"]
+    assert decision_a["seed_sha256"] == decision_b["seed_sha256"] == baseline["seed_sha256"]
+    with pytest.raises(InvalidControlledRun, match="scheduled alias decision binding is invalid"):
+        validate_controlled_profile(
+            institution, profile, scheduled_alias_decisions_sha256="a" * 64
+        )
+
+
+def test_scheduled_alias_identity_binding_survives_refresh_state_but_not_identity_drift() -> None:
+    row = {
+        "id": "40000000-0000-0000-0000-000000000021",
+        "institution_id": INSTITUTION_ID,
+        "url": "https://institution.example/programs/offer",
+        "status": "processed",
+        "content_hash": "a" * 64,
+        "effective_url": "https://institution.example/programs/offer",
+        "canonical_url": "https://institution.example/programs/offer",
+    }
+    initial = scheduled_alias_identity_binding(row)
+    refreshed = scheduled_alias_identity_binding({
+        **row,
+        "status": "processed",
+        "content_hash": "b" * 64,
+    })
+    drifted = scheduled_alias_identity_binding({
+        **row,
+        "canonical_url": "https://institution.example/programs/another-offer",
+    })
+
+    assert initial == refreshed
+    assert initial != drifted
 
 
 def test_controlled_preflight_does_not_infer_discovery_from_pipeline_ready() -> None:
