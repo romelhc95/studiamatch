@@ -148,6 +148,7 @@ state = initialize_shared_effect_budget(
         "www.newhorizons.edu.pe",
         "www.ulima.edu.pe",
         "posgrado.utec.edu.pe",
+        "www.certus.edu.pe",
     },
     max_openai_calls=int(openai),
     max_cloudflare_calls=int(cloudflare),
@@ -186,7 +187,7 @@ PY
     --env FG2_REAL_EGRESS_MODE=1 --env FG2_REAL_EGRESS_APPROVED=1
     --env FG2_REAL_EFFECT_PHASE="$effect_phase" --env FG2_REAL_DB_TARGET=snapshot_seeded_pg17_postgrest
     --env FG2_REAL_DB_WRITE_MODE="$db_write_mode"
-    --env FG2_REAL_WEB_HOSTS=educacioncontinua.cibertec.edu.pe,www.newhorizons.edu.pe,www.ulima.edu.pe,posgrado.utec.edu.pe
+    --env FG2_REAL_WEB_HOSTS=educacioncontinua.cibertec.edu.pe,www.newhorizons.edu.pe,www.ulima.edu.pe,posgrado.utec.edu.pe,www.certus.edu.pe
     --env FG2_REAL_OPENAI_MAX_CALLS="$openai_budget"
     --env FG2_PROVIDER_BUDGET_ROOT=/budget
     --env "FG2_PROVIDER_RUN_ID=$FG2_PROVIDER_RUN_ID"

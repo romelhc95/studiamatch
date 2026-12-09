@@ -144,9 +144,9 @@
     "integration_projection": {
       "name": "bootstrap inicial del primer Admin — candidato local 2026-11-05",
       "source_set": "Base main 96eb696d53a7f90279afdc4d37fadec10c2056c4 más cinco fuentes nuevas exactas del paquete bootstrap, el path existente del scope guard reclasificado como candidate-only por su cambio y cinco fuentes nuevas exactas del candidato local FG2 H1: scripts/core/fg2_bounded_run.py y sus cuatro pruebas. Las ediciones del manifest y tests existentes siguen asignadas una sola vez en sus grupos originales; no se incorpora otro WIP.; isolated FG3 atomic follow-up adds exactly five new paths: one migration and four PG17/static test paths. Reconciliación 2026-11-18: base desarrollo 9435bdfd5121e804ef5bfe361cc94db6f5481c6b (tree 12087f431ccdc6c3c89d20e784c0170cd1b81067), igual a main 0037f11d0b058158b244d1bb2e1d8a487e2f62c5; cinco paths FG3 nuevos sobre esa base. Los conteos anteriores 328/774/446 siguen siendo el corte histórico 2026-11-15.",
-      "candidate_only_path_count_at_cut": 409,
+      "candidate_only_path_count_at_cut": 424,
       "note": "Corte historico local 2026-11-22: 790 fuentes, 344 candidate-only y 446 relevantes en la proyeccion. Reconciliacion 2026-11-24 del candidato local FG2: 793 fuentes, 347 candidate-only y 446 relevantes. En este candidato de correccion #283, `scripts/shared/site_profile_policy.py` agrega una fuente compartida del runtime; el corte actual se recalcula a 795 fuentes, 348 candidate-only y 447 fuentes proyectadas. Los helpers sinteticos post-#272 siguen siendo candidate-only y no son runtime ni evidencia remota. Los valores 328/774/446 del corte historico 2026-11-15 se conservan como historia. El FAIL integral historico se compara por separado y no se convierte en PASS. El candidato fill-only local del 2026-11-28 agrega siete fuentes candidate-only: el corte vigente queda en 802 fuentes, 355 candidate-only y 447 proyectadas; no altera los cortes históricos anteriores. El candidato FG1 de evaluación local del 2026-12-02 agrega once fuentes de prueba y fixture; el snapshot de metadatos se clasifica como artefacto de evidencia excluido del inventario de fuentes; corte candidate-only 369, proyección relevante 447; no modifica fuentes de FG2 ni estados remotos.",
-      "refresh": "El candidato FG1 local del 2026-12-02 agrega once fuentes candidate-only de pruebas y fixtures, además de un snapshot de Pro registrado como artefacto de evidencia; el corte entonces vigente era 816 fuentes asignadas, 369 candidate-only y 447 proyectadas. El WIP FG2 de paridad local del 2026-12-03 agrega 21 fuentes de pruebas y adaptador local, todas asignadas en el grupo tests-fg2-full-pipeline-pg17-postgrest; el corte candidate-only actual es 837 fuentes asignadas, 390 candidate-only y 447 proyectadas. Los cortes anteriores y sus diagnósticos se conservan; el checker no los convierte en PASS. Reconciliación del WIP FG2 #291 2026-12-03: el corte previo detectó 853 fuentes asignadas, 406 candidate-only y 447 proyectadas. El checkpoint del 2026-12-04 añade el helper local de ensayo del SQL status-only y `summarize_offline_cohort_completion.py` a ese grupo; la matriz schedule-variable permanece registrada como artefacto de evidencia, no como fuente. El corte candidate-only vigente queda en 408; FAIL348 no se convierte en PASS. La revisión del 2026-12-04 asigna además `tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py` al grupo PG17/PostgREST; el corte final queda en 856 fuentes asignadas, 409 candidate-only y 448 proyectadas. La matriz schedule-variable sigue registrada como artefacto de evidencia, no como fuente. Corte 2026-12-05: seis fuentes nuevas OpenAI/replay asignadas; projected_relevant=453; ninguna aprobación de ejecución remota por esta clasificación.",
+      "refresh": "El candidato FG1 local del 2026-12-02 agrega once fuentes candidate-only de pruebas y fixtures, además de un snapshot de Pro registrado como artefacto de evidencia; el corte entonces vigente era 816 fuentes asignadas, 369 candidate-only y 447 proyectadas. El WIP FG2 de paridad local del 2026-12-03 agrega 21 fuentes de pruebas y adaptador local, todas asignadas en el grupo tests-fg2-full-pipeline-pg17-postgrest; el corte candidate-only actual es 837 fuentes asignadas, 390 candidate-only y 447 proyectadas. Los cortes anteriores y sus diagnósticos se conservan; el checker no los convierte en PASS. Reconciliación del WIP FG2 #291 2026-12-03: el corte previo detectó 853 fuentes asignadas, 406 candidate-only y 447 proyectadas. El checkpoint del 2026-12-04 añade el helper local de ensayo del SQL status-only y `summarize_offline_cohort_completion.py` a ese grupo; la matriz schedule-variable permanece registrada como artefacto de evidencia, no como fuente. El corte candidate-only vigente queda en 408; FAIL348 no se convierte en PASS. La revisión del 2026-12-04 asigna además `tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py` al grupo PG17/PostgREST; el corte final queda en 856 fuentes asignadas, 409 candidate-only y 448 proyectadas. La matriz schedule-variable sigue registrada como artefacto de evidencia, no como fuente. Corte 2026-12-05: seis fuentes nuevas OpenAI/replay asignadas; projected_relevant=453; ninguna aprobación de ejecución remota por esta clasificación. Corte local 2026-12-08: se asignan dos migrations aditivas de continuidad/recibo sitemap y un fixture sintético de dos ventanas; el corte queda en 877 fuentes asignadas, 424 candidate-only y 453 en la proyección runtime; operación Pro pendiente.",
       "projected_relevant_source_paths_at_cut": 453
     }
   },
@@ -22016,6 +22016,532 @@
           "path:.context/componentes/datos_pipeline.md"
         ]
       }
+    },
+    {
+      "id": "h2-current-observation-verifier",
+      "component": "database",
+      "purpose": "Additive H2 Verify-only observation of frozen history, current eligible rows and the effective public view.",
+      "status": "diagnostic-wip",
+      "inline_comment": "none",
+      "comment_target": null,
+      "contracts": {
+        "state": "verified",
+        "note": "The additive function reports historical, eligible and effective identities separately and checks RLS/direct privileges; it does not mutate cohort or course rows.",
+        "evidence": [
+          "path:db/migrations/20261206_h2_pro_verify_current_observation.sql",
+          "path:tests/test_h2_pro_migration_controls.py"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "The closed DB Sync manifest/report and parity verifier consume the migration metadata; no standalone apply path is added.",
+        "evidence": [
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:scripts/maintenance/pro_h3_migration_manifest.py",
+          "path:scripts/maintenance/h2_pro_preflight_report.py",
+          "path:tests/test_h2_pro_migration_controls.py"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "The function reads aggregate identities/counts and IDs needed for comparison. The local report does not expose course content or credentials.",
+        "evidence": [
+          "path:db/migrations/20261206_h2_pro_verify_current_observation.sql",
+          "path:tests/sql/h2_pro_pg17_harness.sql",
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "The PG17 harness reproduced 224 historical, 224 current eligible with different digest, 222 effective, two pending new and two inactive historical rows; rollback of the public reader was rejected. This is local evidence only.",
+        "evidence": [
+          "path:tests/sql/h2_pro_pg17_harness.sql",
+          "path:tests/test_h2_pro_migration_controls.py",
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "Candidate SQL and local PG17 evidence only; the additive migration is not installed or verified in Pro.",
+        "evidence": [
+          "path:db/migrations/20261206_h2_pro_verify_current_observation.sql",
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:.context/componentes/database_migrations.md"
+        ],
+        "resolution": "A separately authorized exact JIT installation and a fresh protected Verify are required before claiming remote installation."
+      },
+      "provenance": {
+        "state": "not_applicable",
+        "note": "New candidate-only migration; no prior production provenance is asserted.",
+        "evidence": [
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "paths": [
+        "db/migrations/20261206_h2_pro_verify_current_observation.sql"
+      ],
+      "source_document": {
+        "path": ".context/componentes/database_migrations.md",
+        "anchor": "estado-local-h2-verify-2026-12-06"
+      },
+      "candidate_only_paths": [
+        "db/migrations/20261206_h2_pro_verify_current_observation.sql"
+      ]
+    },
+    {
+      "id": "h2-v2-verify-adapter",
+      "component": "seguridad-tooling",
+      "purpose": "Candidate-only adapter that derives a sanitized current Verify attestation from the exact legacy v1 workflow artifact and validates its source evidence.",
+      "status": "diagnostic-wip",
+      "inline_comment": "none",
+      "comment_target": null,
+      "contracts": {
+        "state": "verified",
+        "note": "The adapter pins repository, workflow SHA, run/job/step conclusions, legacy artifact members/digests, online zero-pending Report and ancestry; malformed or incomplete evidence fails closed.",
+        "evidence": [
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:scripts/security/build_h2_verify_v2_payload.py",
+          "path:scripts/security/fetch_h2_v1_job_log_markers.py",
+          "path:scripts/security/h2_pro_evidence_v2.py",
+          "path:scripts/security/h2_v1_adapter.py",
+          "path:scripts/security/package_h2_verify_v2_evidence.py",
+          "path:scripts/security/validate_h2_main_evidence_v2.py",
+          "path:tests/test_h2_pro_migration_controls.py"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "The DB Sync workflow remains the producer; the adapter and validator consume only its exact run/log/artifact evidence. GitHub token use is restricted to the approved API origin and path.",
+        "evidence": [
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:scripts/security/build_h2_verify_v2_payload.py",
+          "path:scripts/security/fetch_h2_v1_job_log_markers.py",
+          "path:scripts/security/h2_pro_evidence_v2.py",
+          "path:scripts/security/h2_v1_adapter.py",
+          "path:scripts/security/package_h2_verify_v2_evidence.py",
+          "path:scripts/security/validate_h2_main_evidence_v2.py",
+          "path:tests/test_h2_evidence_v2.py",
+          "path:tests/test_h2_v1_job_log_fetcher.py",
+          "path:tests/test_h2_v1_legacy_bootstrap.py",
+          "path:tests/test_h2_v1_workflow_wiring.py"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "Only allowlisted log markers, SHA-256 values and Advisor counts enter the sanitized envelope; raw log bodies, Advisor bodies and secrets are not written to the envelope or Git.",
+        "evidence": [
+          "path:scripts/security/fetch_h2_v1_job_log_markers.py",
+          "path:scripts/security/h2_pro_evidence_v2.py",
+          "path:scripts/security/h2_v1_adapter.py",
+          "path:scripts/security/package_h2_verify_v2_evidence.py",
+          "path:scripts/security/validate_h2_main_evidence_v2.py"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "Offline adapter, ZIP, log, workflow wiring, credential-origin and fail-closed tests were run in the candidate; they do not claim a live GitHub or Pro Verify.",
+        "evidence": [
+          "path:tests/test_h2_pro_migration_controls.py",
+          "path:tests/test_h2_evidence_v2.py",
+          "path:tests/test_h2_v1_job_log_fetcher.py",
+          "path:tests/test_h2_v1_legacy_bootstrap.py",
+          "path:tests/test_h2_v1_workflow_wiring.py"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "No workflow dispatch, GitHub artifact download, Pro read/write or Advisor review was performed by this local candidate.",
+        "evidence": [
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:scripts/security/package_h2_verify_v2_evidence.py",
+          "path:.context/componentes/seguridad_tooling.md"
+        ],
+        "resolution": "Revalidate exact Certification source and obtain separate authorization before a protected Verify."
+      },
+      "provenance": {
+        "state": "not_applicable",
+        "note": "New candidate-only verifier scripts; this records no historical deployment or remote adoption.",
+        "evidence": [
+          "path:.context/componentes/seguridad_tooling.md"
+        ]
+      },
+      "paths": [
+        "scripts/security/build_h2_verify_v2_payload.py",
+        "scripts/security/fetch_h2_v1_job_log_markers.py",
+        "scripts/security/h2_pro_evidence_v2.py",
+        "scripts/security/h2_v1_adapter.py",
+        "scripts/security/package_h2_verify_v2_evidence.py",
+        "scripts/security/validate_h2_main_evidence_v2.py"
+      ],
+      "source_document": {
+        "path": ".context/componentes/seguridad_tooling.md",
+        "anchor": "fuentes-y-relaciones"
+      },
+      "candidate_only_paths": [
+        "scripts/security/build_h2_verify_v2_payload.py",
+        "scripts/security/fetch_h2_v1_job_log_markers.py",
+        "scripts/security/h2_pro_evidence_v2.py",
+        "scripts/security/h2_v1_adapter.py",
+        "scripts/security/package_h2_verify_v2_evidence.py",
+        "scripts/security/validate_h2_main_evidence_v2.py"
+      ]
+    },
+    {
+      "id": "h2-v2-verify-tests",
+      "component": "pruebas-evidencia",
+      "purpose": "Offline contract and bootstrap tests for H2 Verify v2; tests validate evidence parsing and do not simulate a Pro installation.",
+      "status": "diagnostic-wip",
+      "inline_comment": "none",
+      "comment_target": null,
+      "contracts": {
+        "state": "verified",
+        "note": "Tests reject artifact tampering, mismatched refs, Apply execution, incomplete or offline Report, failed jobs/steps, expired artifacts and missing post-run review.",
+        "evidence": [
+          "path:tests/test_h2_evidence_v2.py",
+          "path:tests/test_h2_v1_job_log_fetcher.py",
+          "path:tests/test_h2_v1_legacy_bootstrap.py",
+          "path:tests/test_h2_v1_workflow_wiring.py"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "These tests invoke the candidate adapter, fetcher and validator; they are not production callers.",
+        "evidence": [
+          "path:tests/test_h2_evidence_v2.py",
+          "path:tests/test_h2_v1_job_log_fetcher.py",
+          "path:tests/test_h2_v1_legacy_bootstrap.py",
+          "path:tests/test_h2_v1_workflow_wiring.py",
+          "path:scripts/security/build_h2_verify_v2_payload.py",
+          "path:scripts/security/fetch_h2_v1_job_log_markers.py",
+          "path:scripts/security/h2_pro_evidence_v2.py",
+          "path:scripts/security/h2_v1_adapter.py",
+          "path:scripts/security/package_h2_verify_v2_evidence.py",
+          "path:scripts/security/validate_h2_main_evidence_v2.py"
+        ]
+      },
+      "data": {
+        "state": "not_applicable",
+        "note": "Fixtures contain synthetic/sanitized evidence only; no Pro rows or secrets are included.",
+        "evidence": [
+          "path:tests/test_h2_evidence_v2.py",
+          "path:tests/test_h2_v1_legacy_bootstrap.py"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "Focused tests for the changed H2 evidence adapter passed offline in Docker; previously closed unchanged tests are reused.",
+        "evidence": [
+          "path:tests/test_h2_evidence_v2.py",
+          "path:tests/test_h2_v1_job_log_fetcher.py",
+          "path:tests/test_h2_v1_legacy_bootstrap.py",
+          "path:tests/test_h2_v1_workflow_wiring.py"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "Local test results do not evidence a hosted workflow or Pro state.",
+        "evidence": [
+          "path:tests/test_h2_evidence_v2.py",
+          "path:.github/workflows/db-sync-to-pro.yml"
+        ],
+        "resolution": "Keep the Verify gate and obtain live run evidence separately."
+      },
+      "provenance": {
+        "state": "not_applicable",
+        "note": "New candidate-only tests; no prior remote runtime is claimed.",
+        "evidence": [
+          "path:tests/test_h2_evidence_v2.py"
+        ]
+      },
+      "paths": [
+        "tests/test_h2_evidence_v2.py",
+        "tests/test_h2_v1_job_log_fetcher.py",
+        "tests/test_h2_v1_legacy_bootstrap.py",
+        "tests/test_h2_v1_workflow_wiring.py"
+      ],
+      "source_document": {
+        "path": ".context/componentes/pruebas_evidencia.md",
+        "anchor": "suites-python-de-contrato"
+      },
+      "candidate_only_paths": [
+        "tests/test_h2_evidence_v2.py",
+        "tests/test_h2_v1_job_log_fetcher.py",
+        "tests/test_h2_v1_legacy_bootstrap.py",
+        "tests/test_h2_v1_workflow_wiring.py"
+      ]
+    },
+    {
+      "id": "h2-v2-verify-proposal-doc",
+      "component": "database",
+      "purpose": "Local operational proposal documenting historical evidence limits, current cohort drift, local verifier state and protected next steps.",
+      "status": "diagnostic-wip",
+      "inline_comment": "none",
+      "comment_target": null,
+      "contracts": {
+        "state": "verified",
+        "note": "The proposal distinguishes historical Apply v1, the new current Verify observation and their separate identities.",
+        "evidence": [
+          "path:.context/componentes/database_migrations.md",
+          "path:.context/decisiones/ADR-0029_h2_production_evidence_v2.md"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "The proposal links the local migration, workflow and evidence adapter without changing their runtime selection.",
+        "evidence": [
+          "path:.context/componentes/database_migrations.md",
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:db/migrations/20261206_h2_pro_verify_current_observation.sql"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "The document contains aggregate counts/digests and no raw course records, secrets, ZIP bodies or Advisor bodies.",
+        "evidence": [
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "The document cites the local PG17 harness and focal control tests with their scope limits.",
+        "evidence": [
+          "path:.context/componentes/database_migrations.md",
+          "path:tests/sql/h2_pro_pg17_harness.sql",
+          "path:tests/test_h2_pro_migration_controls.py"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "The proposal is not installed or dispatched in Pro.",
+        "evidence": [
+          "path:.context/componentes/database_migrations.md",
+          "path:db/migrations/20261206_h2_pro_verify_current_observation.sql"
+        ],
+        "resolution": "Require exact human JIT authorization for installation and a separately gated Verify."
+      },
+      "provenance": {
+        "state": "not_applicable",
+        "note": "Candidate-only operational proposal; not a record of an executed Pro operation.",
+        "evidence": [
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "paths": [
+        "docs/operations/h2-production-evidence-v2-proposal.md"
+      ],
+      "source_document": {
+        "path": ".context/componentes/database_migrations.md",
+        "anchor": "estado-local-h2-verify-2026-12-06"
+      },
+      "candidate_only_paths": [
+        "docs/operations/h2-production-evidence-v2-proposal.md"
+      ]
+    },
+    {
+      "component": "database",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "id": "database-migration-20261208-fg2-sitemap-window",
+      "purpose": "Checkpoint privado con CAS para continuar detalles pendientes de sitemap entre runs programados.",
+      "paths": [
+        "db/migrations/20261208_fg2_sitemap_window.sql"
+      ],
+      "candidate_only_paths": [
+        "db/migrations/20261208_fg2_sitemap_window.sql"
+      ],
+      "source_document": {
+        "path": ".context/componentes/database_migrations.md",
+        "anchor": "migration-20261208-fg2-sitemap-window"
+      },
+      "contracts": {
+        "state": "verified",
+        "note": "Tabla per-institution con state JSON, RLS y grants service_role-only; binding/cursor guardan hashes e identidad de lineage, no cuerpos HTML.",
+        "evidence": [
+          "path:db/migrations/20261208_fg2_sitemap_window.sql",
+          "path:.context/componentes/database_migrations.md",
+          "path:.context/componentes/pipeline.md"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "UniversalHarvester reclama/libera el estado mediante token CAS y revalida cada detalle completado antes de reanudarlo.",
+        "evidence": [
+          "path:scripts/core/universal_harvester.py",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "El estado vincula institución, fuente, perfil, seeds y URLs detalle por digest; la migration no inserta filas operativas ni se ha aplicado en Pro.",
+        "evidence": [
+          "path:db/migrations/20261208_fg2_sitemap_window.sql",
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "Replay local PG17/PostgREST de dos run IDs con base persistente, límite 10/20, selección de pendientes hasta Admin; no demuestra cobertura institucional real.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/run.sh",
+          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+          "path:.context/componentes/pipeline.md"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "Migration no está en el manifest DB Sync vigente ni instalada en Pro. No existe rollback probado con checkpoint remoto; se requiere manifest protegido, JIT DDL y rollback que preserve estado válido.",
+        "evidence": [
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:scripts/maintenance/pro_h3_migration_manifest.py",
+          "path:db/migrations/20261208_fg2_sitemap_window.sql"
+        ],
+        "resolution": "Agregar el SQL al conjunto/mecanismo protegido aprobado y definir rollback con verificación de checkpoints antes de cualquier instalación; no ejecutar por este registro."
+      },
+      "provenance": {
+        "state": "verified",
+        "note": "Fuente añadida al WIP FG2/H1REQ1; evidencia de schema y comportamiento solo local.",
+        "evidence": [
+          "path:AGENTS.md",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      }
+    },
+    {
+      "component": "database",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "id": "database-migration-20261208-fg2-sitemap-pending-receipt",
+      "purpose": "Recibo JSON ligado a staging para reconstrucción idempotente del manifest tras una caída dentro del mismo run programado.",
+      "paths": [
+        "db/migrations/20261208_fg2_sitemap_pending_receipt.sql"
+      ],
+      "candidate_only_paths": [
+        "db/migrations/20261208_fg2_sitemap_pending_receipt.sql"
+      ],
+      "source_document": {
+        "path": ".context/componentes/database_migrations.md",
+        "anchor": "migration-20261208-fg2-sitemap-pending-receipt"
+      },
+      "contracts": {
+        "state": "verified",
+        "note": "Columna JSON nullable con check object; el recibo liga contexto de run y hashes de identidad y solo se acepta tras revalidar aliases/lineage actuales.",
+        "evidence": [
+          "path:db/migrations/20261208_fg2_sitemap_pending_receipt.sql",
+          "path:.context/componentes/database_migrations.md",
+          "path:.context/componentes/pipeline.md"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "UniversalHarvester adjunta el recibo en el PATCH pending y reconstruye discovery/manifest para ese mismo run tras caída; no lo transfiere a otro run.",
+        "evidence": [
+          "path:scripts/core/universal_harvester.py",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "La columna conserva contexto, entrada, discovery y hash de aliases; la migration no cambia filas ni se ha aplicado en Pro.",
+        "evidence": [
+          "path:db/migrations/20261208_fg2_sitemap_pending_receipt.sql",
+          "path:.context/componentes/database_migrations.md"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "El modo de crash PG17 comprueba el corte posterior al PATCH, reinicia el harvester con el mismo run_id y valida una reconstrucción exacta antes de downstream local.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/run.sh",
+          "path:scripts/core/universal_harvester.py",
+          "path:.context/componentes/pipeline.md"
+        ]
+      },
+      "operations": {
+        "state": "pending",
+        "note": "Migration no está en el manifest DB Sync vigente ni instalada en Pro. No existe rollback probado con recibos remotos; se requiere manifest protegido, JIT DDL y plan que preserve/resuelva recibos.",
+        "evidence": [
+          "path:.github/workflows/db-sync-to-pro.yml",
+          "path:scripts/maintenance/pro_h3_migration_manifest.py",
+          "path:db/migrations/20261208_fg2_sitemap_pending_receipt.sql"
+        ],
+        "resolution": "Agregar el SQL al conjunto/mecanismo protegido aprobado y definir rollback con verificación de recibos antes de cualquier instalación; no ejecutar por este registro."
+      },
+      "provenance": {
+        "state": "verified",
+        "note": "Fuente añadida al WIP FG2/H1REQ1; crash boundary se reprodujo únicamente en fixture local.",
+        "evidence": [
+          "path:AGENTS.md",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      }
+    },
+    {
+      "component": "pruebas-evidencia",
+      "status": "current",
+      "inline_comment": "none",
+      "comment_target": null,
+      "id": "tests-fg2-sitemap-window-continuation",
+      "purpose": "Generador y verificador del fixture sintético de dos ventanas de sitemap con continuación entre run IDs y revisión de Admin.",
+      "paths": [
+        "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+      ],
+      "candidate_only_paths": [
+        "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+      ],
+      "source_document": {
+        "path": ".context/componentes/pipeline.md",
+        "anchor": "fg2-sitemap-window-continuation-2026-12-08"
+      },
+      "contracts": {
+        "state": "verified",
+        "note": "Genera respuestas sintéticas para 11 detalles y comprueba ventana 1 deferred con 9 detalles, ventana 2 con los 2 restantes y postflight completo por IDs.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+          "path:.context/componentes/pipeline.md"
+        ]
+      },
+      "consumers": {
+        "state": "verified",
+        "note": "tests/fg2_full_pipeline_pg17/run.sh genera respuestas y ejecuta las comprobaciones first/second/admin del fixture.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/run.sh",
+          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+        ]
+      },
+      "data": {
+        "state": "verified",
+        "note": "Usa institución, cursos y contenido sintéticos dentro de PG17/PostgREST efímero; no lee Pro ni altera datos remotos.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+          "path:tests/fg2_full_pipeline_pg17/run.sh"
+        ]
+      },
+      "tests_evidence": {
+        "state": "verified",
+        "note": "E2E local sintético confirma 11 pending_review, cero duplicados, cero cursos públicos y cierre del checkpoint tras dos run IDs.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/run.sh",
+          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+        ]
+      },
+      "operations": {
+        "state": "verified",
+        "note": "Solo runner local con red interna sin egress; no ejecuta HTTP institucional, proveedores reales ni operaciones Pro.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/run.sh",
+          "path:AGENTS.md"
+        ]
+      },
+      "provenance": {
+        "state": "verified",
+        "note": "Fixture nuevo candidate-only para validar el contrato de continuación de sitemap solicitado.",
+        "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+          "path:.context/componentes/pipeline.md"
+        ]
+      }
     }
   ],
   "active_documents": [
@@ -22061,6 +22587,7 @@
     ".context/database.md",
     ".context/decisiones/ADR-0026_cutoff_h1_y_baseline_sprint1.md",
     ".context/decisiones/ADR-0028_target_release_governance.md",
+    ".context/decisiones/ADR-0029_h2_production_evidence_v2.md",
     ".context/decisiones/README.md",
     ".context/estado_del_proyecto.md",
     ".context/evidencia/fg2_field_use_review_2026-12-01.md",

@@ -6,6 +6,49 @@
 
 ## Corte vigente
 
+### FG2/H1REQ1 — continuación local de sitemap y estado del PR #607 — 2026-12-09
+
+La copia candidata sobre `c90544a011526a462361806b0caa4dd0e3c013fc` integra
+la continuación durable de sitemap entre ejecuciones y la recuperación del
+manifest tras una caída dentro del mismo run. En la ruta programada, una fila
+protegida o ambigua conserva su evidencia de bloqueo/alias y libera la reserva
+del transporte de detalle; no se convierte en cubierta ni se cambia su estado.
+Los motivos de fallo para deriva, lease ocupado, identidad completada divergente
+y detalle fuera del plan usan códigos allowlisted y no imprimen el texto crudo
+de excepción. La verificación correspondiente añadió cuatro casos y reutiliza
+las regresiones cerradas sin cambios.
+
+El replay estricto PG17/PostgREST del 2026-12-09 terminó
+`PASS_LOCAL_SYNTHETIC_ONLY`, dos pasadas naturales hasta Admin y cobertura
+completa del manifest sintético. Usó 69 respuestas archivadas, 26 inicios web
+locales y 25 respuestas OpenAI de loopback en la primera pasada; la segunda
+usó 15 inicios web y 15 respuestas OpenAI de loopback. Egress HTTP externo,
+proveedores reales, Cloudflare y escrituras Pro fueron cero. Se conservaron
+editorial, cero duplicados y cero autopublicación. La cobertura de fuentes
+reales sigue `NOT_PROVEN`; este replay no cierra C08. Log completo:
+`/tmp/fg2-291-pro-inputs-20261203/current-selector-evidence/offline-full-current-snapshot-20261209T065519Z-b491a4a5`.
+
+C08 real permanece **FAIL parcial**: el ensayo previo de OpenAI fue rechazado
+con `429 rate_limit_exceeded` de tipo `tokens`; no se repitió tráfico real.
+Las capturas posteriores de Certus solo sirven para replay offline, no para
+afirmar dos pasadas reales. H2 también sigue bloqueado: el último check remoto
+falló porque expiró el artefacto `h2-production-expand-verify-17d2d9b...`.
+El contrato nativo v2 conserva revisión humana posterior ligada al ZIP,
+atestación, PR y HEAD; legacy v1 mantiene `APPROVED`. No se ejecutó Verify en
+Production ni se generó el artefacto vigente requerido. El mismo PR #607 sigue
+Draft y no hay GO para aprobación/merge mientras esos controles no estén
+verdes y C08 no cumpla su aceptación funcional.
+
+El candidato local suma los cuatro motivos allowlisted, la liberación segura de
+reserva y las regresiones, además de la validación H2 v2. Suites cerradas con
+inputs idénticos: selección Python de `security-audit` 945 PASS + 8 subtests;
+callback 40 PASS; H2 43 PASS + 32 subtests; replay PG17 estricto PASS local.
+Guard de alcance, escáner de credenciales y whitespace PASS para el snapshot
+local; documentación `DOC_GATE_PASS`. Estas cifras son validación local, no
+checks del nuevo HEAD remoto. Próximo paso: consolidar la huella completa en el
+mismo #607, ejecutar CI para ese HEAD y conservar como pendientes el Verify
+protegido de H2 y la aceptación real C08.
+
 ### FG2 uso de campos y cierre documental WIP 2026-12-01
 
 Se cerró el trabajo local del mismo WIP en

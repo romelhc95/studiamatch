@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 from typing import Any
+from urllib.parse import urljoin
 
 from scripts.core.fg2_bounded_run import course_identity_url
 from scripts.shared.utils import normalize_url
@@ -608,6 +609,8 @@ def build_schedule_variable_matrix(
             elif name in {"RUNNER_TEMP", "GITHUB_OUTPUT", "GITHUB_ENV", "GITHUB_STEP_SUMMARY"}:
                 local_value = paths.get(name, "unset")
                 source = "isolated stage-specific file inside mounted RUNNER_TEMP"
+            elif name == "FG2_291_SELECTOR":
+                local_value, source = "/input/selector.json", "read-only active pass selector; runtime selection checked before source effects"
             elif name == "JOB_START_TIME":
                 if stage in {"harvesting", "harvesting_job_start", "second_pass_harvesting", "second_pass_harvesting_job_start"}:
                     epoch_key = "second_pass_harvesting" if stage.startswith("second_pass_") else stage
@@ -827,6 +830,8 @@ def assess_real_schedule_readiness(
             seeds = []
         else:
             configured_seeds = profile.get("seed_urls")
+            if profile.get("discovery_mode") == "sitemap_bfs":
+                configured_seeds = [urljoin(profile_row["website_url"], "/sitemap.xml")]
             if not isinstance(configured_seeds, list) or not configured_seeds:
                 unsafe_reasons.append("profile_seed_snapshot_missing")
             else:

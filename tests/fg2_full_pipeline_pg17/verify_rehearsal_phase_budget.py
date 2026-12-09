@@ -74,11 +74,15 @@ def main(argv: list[str]) -> int:
         frozen_workload = provider_workloads.get(institution_id.lower())
         if (
             not isinstance(frozen_workload, dict)
-            or frozen_workload.get("discovery_mode") != "hardcoded_urls"
+            or frozen_workload.get("discovery_mode") not in {"hardcoded_urls", "sitemap_bfs"}
             or frozen_workload.get("seed_urls") != seed_urls
         ):
             return reject("provider_workload_profile_or_seed_drift")
-        seeds += len(frozen_workload["seed_urls"])
+        mode = frozen_workload["discovery_mode"]
+        demand = len(seed_urls) if mode == "hardcoded_urls" else 10
+        if mode == "sitemap_bfs" and frozen_workload.get("max_provider_work_items") != demand:
+            return reject("provider_discovery_bound_missing")
+        seeds += demand
         source_hosts = set()
         for url in seed_urls:
             try:

@@ -212,6 +212,9 @@ def main() -> None:
     require_real_source_coverage = os.environ.get(
         "FG2_REQUIRE_REAL_SOURCE_COVERAGE", ""
     ).strip().lower() in {"1", "true", "yes"}
+    require_complete_offline = os.environ.get("FG2_OFFLINE_REQUIRE_COMPLETE_COVERAGE") == "1"
+    if require_complete_offline and manifest_coverage_status != "PASS":
+        fail("offline_manifest_coverage_" + (real_source_coverage_errors or ["not_proven"])[0])
     if require_real_source_coverage and real_source_coverage_errors:
         fail("real_source_coverage_" + real_source_coverage_errors[0])
     if require_real_source_coverage and real_source_coverage_status != "PASS":

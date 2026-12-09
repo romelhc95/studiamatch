@@ -329,3 +329,32 @@ def test_real_schedule_preflight_reselects_after_local_repair_before_freeze():
     assert repair < reselect < readiness < freeze
     assert 'cmp -s "$selector_before_repair" "$selector_after_repair"' in text
     assert "POST_REPAIR_SELECTOR_SHA_INVALID" in text
+
+
+def test_runtime_selection_guard_rejects_drift_before_sender():
+    from run_entrypoint import assert_current_selection
+    plan = {'selected': [{'institution_id': 'a', 'profile_sha256': 'p', 'seed_sha256': 's', 'seed_urls': ['https://allowed.example/course']}]}
+    row = {'id': 'a', '_controlled_profile_sha256': 'p', '_controlled_seed_sha256': 's', '_controlled_seed_urls': ['https://allowed.example/course']}
+    assert_current_selection(plan, [row], {'allowed.example'})
+    for change in ({'id': 'b'}, {'_controlled_profile_sha256': 'changed'}, {'_controlled_seed_sha256': 'changed'}, {'_controlled_seed_urls': ['https://foreign.example/course']}):
+        with pytest.raises(SystemExit, match='natural_selection_drift'):
+            assert_current_selection(plan, [{**row, **change}], {'allowed.example'})
+    with pytest.raises(SystemExit, match='natural_selection_drift'):
+        assert_current_selection(plan, [row, {**row, 'id': 'extra'}], {'allowed.example'})
+    with pytest.raises(SystemExit, match='host_not_authorized'):
+        assert_current_selection(plan, [row], {'different.example'})
+
+
+@pytest.mark.parametrize('kind,window', [('freshness', timedelta(days=3)), ('circuit', timedelta(hours=24))])
+def test_selector_temporal_boundaries_use_explicit_observation(kind, window):
+    as_of = datetime(2026, 12, 6, 20, tzinfo=timezone.utc)
+    row = {'id': '10000000-0000-0000-0000-000000000001', 'name': 'a', 'slug': 'a', 'website_url': 'https://a.example/', 'staging_row_count': 51, 'profile': {}}
+    row['profile'] = {'profile_status': 'active', 'discovery_enabled': True, 'pipeline_enabled': True, 'production_enabled': False, 'site_type': 'traditional_ssr', 'discovery_mode': 'hardcoded_urls', 'seed_urls': ['https://a.example/course'], 'requires_stealth': False, 'requires_cloudflare_bypass': False, 'exclusion_patterns': []}
+    if kind == 'freshness':
+        row['last_harvest_at'] = as_of.isoformat()
+        expected = 'freshness_guard_recent_harvest_gt_50_rows'
+    else:
+        row['profile'].update(circuit_open=True, circuit_opened_at=as_of.isoformat())
+        expected = 'circuit_open'
+    assert rotation_capture.exclusion_reason(row, as_of + window - timedelta(seconds=1)) == expected
+    assert rotation_capture.exclusion_reason(row, as_of + window) == 'eligible_but_outside_limit'

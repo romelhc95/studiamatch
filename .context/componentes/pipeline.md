@@ -400,7 +400,7 @@ un nuevo runtime productivo.
 | `scripts/core/master_orchestrator.py` | `get_institutions()` resuelve cohortes/gates/recencia/circuit breaker; `run_script()` lanza workers por subprocess con timeout; `main()` aplica límites y flags. | Job FG2 en `production_pipeline.yml`; sus subprocessos y jobs siguientes son etapas separadas. | Lee perfiles/estado y lanza subprocessos; los procesos hijos pueden tocar DB/red. `--limit`, exclusiones y modo canario cambian el lote. |
 | `scripts/core/universal_harvester.py` | `UniversalHarvester` obtiene sitemap/BFS, aplica hosts/gates/exclusiones, extrae HTML/metadata y calcula hash del contenido antes de registrar la URL. | Job de orquestación FG2; `cleansing_worker.py` consume `staging_raw`. | Web externa y `staging_raw`; escribe usando identidad de pipeline autorizada. `content_hash` evita repetir contenido igual, no representa identidad única de curso. |
 | `scripts/core/cleansing_worker.py` | `CleansingWorker` comprueba exclusiones antes de colapsar URLs: conserva precedencia canonical/effective/requested, comparte solo patrones globales, limita reglas extra al institution_id y falla cerrado para perfil malformado. Limpia/consolida páginas válidas, registra estado por fila y promueve con RPC atómica. | Job separado de `production_pipeline.yml`; RPC lock/promote en el ledger DB. | `staging_raw → cleansed_programs`; el estado discarded se asigna a la fila excluida, un hermano válido conserva su ruta de promoción; writer de pipeline. |
-| `scripts/core/enrichment_worker.py` | `EnrichmentWorker` prepara prompt/contexto, llama OpenAI Responses como proveedor primario, conserva Cloudflare como fallback y normaliza la respuesta; `process_enrichment_records()` limita/agrupa intentos. | Job separado de `production_pipeline.yml`; `OPENAI_API_KEY` llega solo al paso backend de Enrichment. El health check revisa configuración local y no envía una solicitud de prueba. | `cleansed_programs → enriched_programs`; requiere `OPENAI_API_KEY` más `CF_ACCOUNT_ID`/`CF_API_TOKEN` para fallback. Un proveedor real usa red/costo; ninguna llamada real se ejecutó. |
+| `scripts/core/enrichment_worker.py` | `EnrichmentWorker` prepara prompt/contexto y usa solo OpenAI Responses para FG2; la lista del orquestador contiene un proveedor y el adaptador Cloudflare de este recorrido falla cerrado. `process_enrichment_records()` limita/agrupa intentos. | Job separado de `production_pipeline.yml`; `OPENAI_API_KEY` llega solo al paso backend de Enrichment. La verificación de salud revisa configuración local y no envía una solicitud de prueba. | `cleansed_programs → enriched_programs`; FG2 usa `OPENAI_API_KEY`. La presencia de bindings Cloudflare no habilita llamadas, health checks ni fallback en este recorrido. Un proveedor real usa red/costo; la validación local no acredita una llamada real. |
 | `scripts/core/sync_vector_worker.py` | `SyncVectorWorker` valida datos normalizados/calidad/guards y persiste cursos, respetando ownership editorial. El nombre no prueba que embeddings estén activos. | Job separado de `production_pipeline.yml`; `roi_engine.py` calcula campos ROI. | `enriched_programs → courses`; writer normal final, requiere permisos de pipeline y preflight de modo. |
 | `scripts/core/integrity_ping.py` | `run_integrity_ping()` selecciona desde `courses_public_effective`, lee la base solo para esos IDs y llama `fg3_apply_public_course_transition` para revalidar y escribir en una transacción. Cada probe valida/pinea DNS público, HTTPS y redirects; aplica HEAD/GET y retry bounded. | `.github/workflows/fg3_integrity.yml` (comando desde `scripts/core`); `production_canary.yml` lo usa con límites canario. | Lee URLs efectivas públicas y snapshots base de IDs seleccionados; el RPC solo cambia `last_404_at` o `is_active`. `stale` es NO-OP. La revisión local no acredita que la migration esté aplicada en Pro. |
 
@@ -1165,9 +1165,51 @@ reversión al código anterior vuelve a rechazar un manifiesto `processed` antes
 de escribir; requiere manifiesto nuevo solo después de resolver la causa y
 obtener la autorización operativa correspondiente.
 
-## Proveedores, simulación y discrepancia documental
+### fg2-sitemap-window-continuation-2026-12-08
 
-La ruta de enriquecimiento de este candidato sustituye OpenCode por OpenAI API:
+La migration [`20261208_fg2_sitemap_window.sql`](../../db/migrations/20261208_fg2_sitemap_window.sql)
+agrega un estado privado por institución para continuar una lista de detalles
+de sitemap entre ejecuciones programadas. El binding cubre institución,
+dominio, digest de fuente, perfil, seeds y conjunto de detalles. Un token CAS y
+un `claimed_until` de seis horas evitan dos procesadores simultáneos; antes de
+reutilizar un detalle completado el harvester vuelve a comprobar la identidad y
+la cadena staging→cleansing→enrichment→course. Si cambian el perfil, las seeds,
+el sitemap o las filas enlazadas, la continuación falla cerrada.
+
+La migration [`20261208_fg2_sitemap_pending_receipt.sql`](../../db/migrations/20261208_fg2_sitemap_pending_receipt.sql)
+agrega a `staging_raw` un recibo JSON escrito junto con la promoción a
+`pending`. El recibo liga run, institución, IDs, URLs solicitada/efectiva/
+canónica, contenido y manifest; permite reconstruir la entrada del mismo run
+si el proceso cae después del PATCH y antes de cerrar su manifest. El recibo
+no se traslada entre runs. La tabla de ventanas es el registro separado que
+permite reanudar los detalles aún pendientes en el run siguiente.
+
+El replay PG17/PostgREST sintético probó dos run IDs con la misma base local:
+la primera ventana cerró nueve detalles con el límite de diez URLs/veinte
+inicios HTTP; la segunda seleccionó los dos restantes y ambos llegaron por
+Cleansing, Enrichment y Sync a Admin. El postflight confirmó once cursos
+`pending_review`, cero duplicados, cero cursos públicos y checkpoint cerrado.
+La ruta de caída tras el PATCH reconstruyó una entrada del mismo run. Estas
+pruebas usan perfiles y respuestas sintéticos sin egress: no acreditan
+cobertura de fuentes reales, instalación de migrations ni escritura en Pro.
+
+Las dos migrations son aditivas y están aplicadas solo al fixture PG17 de este
+candidato. No se ha instalado el schema en Pro ni se ha ensayado rollback con
+datos remotos; retirar la columna o la tabla requiere un plan separado que
+verifique recibos/checkpoints existentes y autorización DDL específica. El
+registro de cada migration mantiene la operación remota pendiente.
+
+La inspección de sitemap no reserva presupuesto de detalle para una identidad
+ya examinada, protegida o ambigua que no dispara transporte. Se conserva el
+blocker/alias correspondiente y se libera únicamente esa reserva; el tope
+global de transporte permanece igual. Los diagnósticos de plan alterado, lease
+ocupado, fila completada divergente y URL fuera del plan son cuatro códigos
+allowlisted sin texto crudo de excepción. Sus regresiones se ejecutan con la
+selección Python de `security-audit`; no acreditan cobertura real.
+
+## Enrichment FG2: OpenAI como único proveedor
+
+La ruta FG2 de enriquecimiento usa exclusivamente la API OpenAI:
 `gpt-6-luna` es el modelo fijo del código y usa `POST /v1/responses` con
 Structured Outputs JSON Schema estricto. El esquema conserva el contrato de
 salida existente del prompt de 14 pilares (18 propiedades incluidas sus
@@ -1180,8 +1222,8 @@ para completar el contrato existente de 14 pilares, no una reducción del esquem
 Referencias: [modelo GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna),
 [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs).
 
-El contrato local común para ambos proveedores fija un prompt de hasta 24.000
-bytes UTF-8, salida solicitada de hasta 2.048 tokens, cuerpo HTTP de respuesta
+El contrato FG2 fija un prompt de hasta 24.000 bytes UTF-8, salida solicitada de
+hasta 2.048 tokens y cuerpo HTTP de respuesta
 de hasta 256.000 bytes, timeout de conexión de 5 segundos, timeout de lectura
 por inactividad de 30 segundos y un presupuesto de 30 segundos para consumir el
 cuerpo streaming, cero reintentos y redirects rechazados. El presupuesto del
@@ -1202,40 +1244,39 @@ siguiente timeout de inactividad. Por tanto, los 30 segundos acotan el consumo
 del cuerpo después de recibir la respuesta, no garantizan la duración total del
 POST. El límite de bytes se aplica también a contenido descomprimido y la lectura
 falla cerrada al agotarse cualquiera de los dos presupuestos.
-El fallback Cloudflare vuelve a validar el tipo y tamaño del prompt
-y no puede eludir ese límite. Las respuestas de ambos proveedores se validan
-contra el mismo JSON Schema local de 18 propiedades; un JSON sintácticamente
-válido pero incompleto o con tipos/campos inesperados se trata como fallo del
-provider y no puede llegar a persistencia. El health check revisa solo la
+Las respuestas se validan contra el JSON Schema local de 18 propiedades; un JSON
+sintácticamente válido pero incompleto o con tipos/campos inesperados se trata
+como fallo y no llega a persistencia. La verificación de salud revisa solo la
 presencia de configuración y no hace un POST de prueba facturable. La entrada
 excedida, credencial ausente, rechazo, timeout, cuerpo excesivo, respuesta
-incompleta, refusal, esquema/JSON inválido o error de transporte produce fallo
-sanitizado y permite un único intento con Cloudflare; el orquestador no reintenta
-el mismo proveedor. Cloudflare permanece como fallback con el adapter directo
-existente y sus bindings `CF_ACCOUNT_ID` y `CF_API_TOKEN`.
-No existe un selector de modelo por variable, alias configurable ni ruta nueva
-de Admin: `OPENAI_API_KEY` es el único secreto nuevo de configuración; modelo y
-presupuesto permanecen fijados por código.
+incompleta, refusal, esquema/JSON inválido o error de transporte produce un
+fallo sanitizado y conserva el trabajo pendiente; no hay reintento de proveedor,
+fallback, probe ni falso `complete`. `EnrichmentWorker` registra solo OpenAI en
+su `ProviderOrchestrator`, y `_call_cloudflare()` rechaza las llamadas directas
+de este recorrido incluso si hay bindings Cloudflare presentes. Esto no elimina
+integraciones Cloudflare que pertenecen a otros recorridos.
+No existe un selector de modelo por variable ni alias configurable. Para FG2,
+`OPENAI_API_KEY` es el único secreto de proveedor; modelo, pacing y presupuesto
+permanecen fijados por el contrato del candidato.
 
 La página de modelo publica la tarifa estándar de USD 0,10/M tokens de entrada
 y USD 0,50/M de salida. Como estimación de una fila se asumen conservadoramente
 30.000 tokens de entrada (incluido el esquema) y el límite de 2.048 de salida:
 USD 0,004024 por intento OpenAI; diez intentos serían USD 0,04024. No es un
 tope de facturación: los 24.000 bytes no equivalen a un conteo garantizado de
-tokens, el costo real sigue el uso facturado y el fallback de Cloudflare tiene
-costo separado. Por decisión operativa del responsable, no se agrega un máximo
-arbitrario de registros de enrichment por corrida: se permite procesar todo el
-trabajo elegible que seleccione el modo vigente hasta agotar esa entrada, alcanzar
-el guard temporal o detenerse por un bloqueo/error institucional conforme a la
-política de cosecha. Un run-scoped manifest limita cada estación a la cohorte
-congelada; el despacho manual ordinario sin ese manifiesto puede seleccionar la
-cola global pendiente y su costo total es variable. Esa semántica debe quedar
-visible al aprobar cada ejecución; no hay un límite agregado de facturación en el
-código. El cálculo de diez cursos es solo una estimación ilustrativa, no un
-presupuesto ni una cota. Antes de la primera llamada real se debe verificar acceso
-y saldo del proyecto API; ChatGPT no implica por sí mismo créditos API. No se
-leyó ni configuró una clave, no hubo POST real y no se modificaron los diez IDs
-originales del lote aprobado.
+tokens y el costo real sigue el uso facturado. El workflow FG2 configura un
+máximo de 50 intentos por corrida; el helper comparte esa reserva por `run_id`,
+con pacing de hasta 10 RPM y 60.000 TPM. Su archivo privado bajo `RUNNER_TEMP`
+es estado efímero de esa corrida, no una reserva diaria global ni una medición
+del consumo de la cuenta. El máximo de intentos limita los envíos de esa corrida,
+pero no fija un tope monetario. Un run-scoped manifest limita cada estación a la
+cohorte congelada; sin ese manifiesto, el despacho manual ordinario puede procesar
+la selección de hasta diez instituciones elegibles y el costo total es variable.
+No hay un límite agregado de facturación en el código. El cálculo de diez cursos
+es una estimación ilustrativa, no un presupuesto ni una cota. Antes de la primera
+llamada real se debe verificar acceso y saldo del proyecto API; ChatGPT no implica
+por sí mismo créditos API. El texto de preparación a continuación describe el
+procedimiento histórico propuesto y no sustituye el ledger de una ejecución real.
 
 El caller manda la clave solo en `Authorization` desde el proceso backend y el
 workflow la expone exclusivamente al paso `Multicloud AI Enrichment` mediante
@@ -1247,7 +1288,14 @@ secret con ese mismo nombre. No usar Repository secrets, variables `vars`,
 solicita `store:false`; esto no verifica las políticas de retención del proyecto
 ni elimina los controles de datos que debe comprobar su propietario.
 
-**Preparación de la prueba real acotada (no ejecutada):** tras integrar a main,
+### Propuesta histórica de smoke de una llamada
+
+El siguiente procedimiento fue propuesto antes de los ensayos posteriores. No
+describe una ejecución actual, no sustituye sus ledgers y no autoriza tráfico,
+gasto, credenciales nuevas ni activación del schedule. Los resultados reales
+posteriores deben leerse en sus paquetes de efectos y evidencias propios.
+
+**Procedimiento propuesto en ese momento:** tras integrar a main,
 crear la clave en el proyecto de API aprobado y guardarla como Environment
 secret `OPENAI_API_KEY` primero en `Production` (el secreto del Environment
 programado requiere su propia decisión). Para el smoke de una sola llamada,
@@ -1262,30 +1310,29 @@ no lo ejecutó ni autoriza el piloto, nuevas credenciales o activación del
 schedule. La elegibilidad para créditos API no se infiere de la suscripción
 ChatGPT; verificarlo en el proyecto de API antes de aprobar gasto.
 
-El nombre persistido por el worker es `provider_used=OpenAI`; la allowlist de
-Sync compara en minúsculas y acepta `openai`. Cloudflare se registra como
-`Cloudflare`. La provenance histórica `DeepSeek` se conserva únicamente para
-filas reales existentes; este worker no la produce. La barrera que rechaza
-`is_mock_data` y proveedores mock, y la protección editorial existente, no
-cambian. El modo de producción aún aborta antes de `enriched_programs` si
-ningún proveedor real genera JSON válido.
+El nombre persistido por el worker es `provider_used=OpenAI`; Sync compara en
+minúsculas y admite `openai`, `cloudflare` y `deepseek` para provenance real
+histórica. Este recorrido de Enrichment solo emite `OpenAI`. La barrera que
+rechaza `is_mock_data` y proveedores mock, y la protección editorial existente,
+se mantienen. Si OpenAI no está configurado, falla o devuelve JSON inválido,
+el worker aborta antes de persistir `enriched_programs` y conserva el trabajo
+pendiente.
 
-Todos los entrypoints productivos del worker requieren un proveedor real por
-defecto, tengan o no `--cohort-manifest` o `FG2_REQUIRE_REAL_PROVIDER`. La flag
-de workflow y el manifiesto son controles adicionales; su ausencia nunca
-autoriza persistir un smart mock. Si todos fallan el health check, el fallback
-devuelve un resultado vacío o la orquestación declara degradación total,
-`enrichment_worker.py` termina con el evento estable `FG2_ENRICHMENT_ABORT` y
-código no cero antes de guardar `enriched_programs`. Los logs de fallo de
-proveedor conservan proveedor, categoría sanitizada y estado HTTP cuando existe;
-omiten mensaje de excepción, cuerpo, prompt, respuesta, URL, headers y
-credenciales. OpenAI clasifica falta de binding, tamaño excesivo, auth/permission,
-rate limit, timeout, HTTP transitorio, respuesta incompleta/refusal e inválida;
-Cloudflare conserva sus categorías de binding, auth/permission, model/endpoint,
-rate limit, HTTP transitorio, timeout y respuesta inválida. Ninguno reintenta ni
-sigue redirects. Las pruebas E2E sustituyen explícitamente la frontera del
-proveedor por una respuesta sintética dentro de Docker sin egress; no habilitan
-el fallback smart-mock ni acreditan proveedores reales.
+Los entrypoints productivos requieren un resultado de proveedor real,
+independientemente de `--cohort-manifest` o `FG2_REQUIRE_REAL_PROVIDER`. El
+manifiesto y la flag añaden controles de alcance; su ausencia no habilita
+persistir un smart mock. El orquestador del worker contiene un único proveedor:
+OpenAI. La comprobación de salud valida la configuración local y no envía un
+probe pagado. Un fallo de OpenAI termina con un evento `FG2_ENRICHMENT_ABORT`
+y código no cero antes de guardar `enriched_programs`; no se intenta Cloudflare
+ni se persiste una respuesta smart-mock. Los logs conservan proveedor,
+categoría sanitizada y estado HTTP cuando existe, y omiten mensaje de excepción,
+cuerpo, prompt, respuesta, URL, headers y credenciales. OpenAI clasifica falta
+de configuración, entrada excesiva, auth/permission, rate limit, timeout, HTTP
+transitorio, respuesta incompleta/refusal e inválida. El adaptador Cloudflare
+del recorrido FG2 falla cerrado. Las pruebas E2E sustituyen explícitamente la
+frontera de OpenAI por una respuesta sintética dentro de Docker sin egress; no
+acreditan una llamada real.
 
 Cuando el worker recibe un manifiesto, sus eventos `FG2_ENRICHMENT_SCOPE` y
 `FG2_ENRICHMENT_BATCH` informan `mode=cohort_manifest`, cantidad de instituciones,
@@ -1301,8 +1348,8 @@ si `is_mock_data` es `true` o está ausente, devuelve fallo antes de escribir
 fallo futuro en la propagación del estado del proveedor tampoco convierte un
 resultado mock en escritura. La provenance debe corresponder a un proveedor
 permitido; una excepción sintética solo existe dentro del harness local y se
-desactiva para Production. La ausencia de manifiesto o flag no restaura el
-fallback legacy.
+desactiva para Production. La ausencia de manifiesto o flag no habilita una ruta
+alternativa de proveedor.
 
 **Transición y recuperación:** `expand` hace fail-closed por defecto los
 entrypoints productivos sin cambiar tablas, RPC ni estados. En
@@ -1319,10 +1366,12 @@ La reversión de código requiere PR protegido y la pausa debe seguir cerrada;
 no despachar mientras la versión revertida permita guardar mocks en una
 cohorte controlada.
 
-AGENTS.md y notas históricas describen CF → GitHub → Gemini. Ese orden no
-coincide con este caller OpenAI → Cloudflare. El orden ahora es explícito en
-código y documentación; la instalación de clave, permisos de API, comportamiento
-facturable real y preservación de datos con el proveedor siguen sin verificarse.
+AGENTS.md y notas históricas conservan secuencias de proveedores anteriores.
+El contrato FG2 vigente configura únicamente OpenAI; esta documentación refleja
+ese recorrido y mantiene intactas las integraciones de Cloudflare de otros
+flujos. La instalación de la clave, los permisos API y el comportamiento
+facturable se verifican mediante evidencias específicas de cada ejecución, no
+mediante este resumen arquitectónico.
 
 ## Writers, schedules y límites
 
@@ -1343,7 +1392,7 @@ revisar cada callgraph y obtener JIT antes de ejecutar.
 
 Tablas/RPC están descritas en [database.md](../database.md). `tests/test_fase121_extractors.py` cubre extractores/selectores declarativos; `tests/test_h2_pipeline_contract.py` comprueba contratos de campos y estados entre workers; `tests/test_h3req1_local_pipeline_walk.py` cubre el recorrido sintético y recuperación; R18 conserva una suite histórica de URL/esquema/host/gates, pero su fuente `tests/test_h3req1_pipeline_discovery_boundaries.py` no existe en este checkout; el modo acotado actual se cubre con `tests/test_fg2_bounded_orchestration.py` y `tests/test_fg2_bounded_run.py`; `tests/h3req1_pipeline_postgrest_pg17_integration.py` y `tests/sql/h3req1_pipeline_*_r1.*` recorren persistencia en fixture local. `tests/test_harvester.py` es una suite distinta de cuatro consultas Supabase live, con opt-in y credenciales, no un parser unitario; en R160 sus cuatro casos quedaron skipped y no se consultó servicio live. El mapa fuente→caso→resultado, límites de hash y alcance de búsqueda está en [relaciones locales del pipeline](../evidencia/h3req1_sem_pipeline_relaciones_locales_2026-10-13_r11.md). R178 conserva resultados funcionales locales históricos; no se repitió suite funcional porque las fuentes de producto no cambiaron durante esta documentación.
 
-Al cambiar filtros/config de discovery, renovar `test_fg2_bounded_orchestration.py` y `test_fg2_bounded_run.py`, revisar tests de canario por path y conservar R18 solo como evidencia histórica mientras falte su fuente; extracción, `test_fase121_extractors.py`/pipeline walk (no `test_harvester.py`, que es live); locking/estados/promoción, harnesses de persistencia y atomicidad; proveedor, validación sintética de prompt/fallback sin credenciales reales; sync/publicación, consumidores ROI/editoriales y el contrato efectivo H2/H3. Schema nuevo: migration expand, compatibilidad mientras se promociona, contracción con rollback verificable y permiso SQL separado.
+Al cambiar filtros/config de discovery, renovar `test_fg2_bounded_orchestration.py` y `test_fg2_bounded_run.py`, revisar tests de canario por path y conservar R18 solo como evidencia histórica mientras falte su fuente; extracción, `test_fase121_extractors.py`/pipeline walk (no `test_harvester.py`, que es live); locking/estados/promoción, harnesses de persistencia y atomicidad; proveedor, validación sintética del prompt y errores con Cloudflare deshabilitado, sin credenciales reales; sync/publicación, consumidores ROI/editoriales y el contrato efectivo H2/H3. Schema nuevo: migration expand, compatibilidad mientras se promociona, contracción con rollback verificable y permiso SQL separado.
 
 ## FG2 recuperación general fill-only — candidato local 2026-11-28
 

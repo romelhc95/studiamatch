@@ -187,6 +187,8 @@ expected_fg2_full_paths = {
     "db/migrations/20261120120000_fg2_profile_onboarding_state.sql",
     "db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql",
     "db/migrations/20261128000100_fg2_fill_only_recovery.sql",
+    "db/migrations/20261208_fg2_sitemap_pending_receipt.sql",
+    "db/migrations/20261208_fg2_sitemap_window.sql",
     "scripts/core/fg2_bounded_run.py",
     "scripts/core/master_orchestrator.py",
     "scripts/core/fg2_fill_only_recovery.py",
@@ -257,6 +259,7 @@ expected_fg2_full_paths = {
     "scripts/shared/openai_capacity.py",
     "tests/fg2_full_pipeline_pg17/fg2_stored_response_replay.py",
     "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
+    "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
     "tests/fg2_local_auth_adapter/fg2_openai_capacity.py",
     "tests/test_fg2_offline_replay_runner_contract.py",
     "tests/test_fg2_openai_capacity.py",
@@ -288,7 +291,7 @@ expected_fg2_full_paths = {
 }
 fg2_full_records = [line.strip() for line in fg2_full_match.group("body").splitlines() if line.strip()]
 fg2_full_paths = set(fg2_full_records)
-if len(fg2_full_records) != 130 or fg2_full_paths != expected_fg2_full_paths:
+if len(fg2_full_records) != 133 or fg2_full_paths != expected_fg2_full_paths:
     raise SystemExit("protected path integration test: full-FG2 allowlist differs from exact candidate inventory")
 if any(any(char in path for char in "*?[]") or path.startswith("/") or ".." in path.split("/") for path in fg2_full_paths):
     raise SystemExit("protected path integration test: full-FG2 allowlist contains a wildcard or unsafe path")
@@ -1175,7 +1178,7 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
     if result.returncode == 0:
         raise SystemExit("protected path candidate regression: invalid baseline scope did not fail closed")
 
-print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H1_exact_paths=22|FG2_full_exact_paths=130|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|expanded_FG2_package=admitted|schedule_path_neighbors=3_rejected|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
+print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H1_exact_paths=22|FG2_full_exact_paths=133|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|expanded_FG2_package=admitted|schedule_path_neighbors=3_rejected|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
 PY
 
 printf '%s\n' 'protected-path-scope-regressions=PASS|ordinary=3|newline=1|controls=1|malformed=3|unmanifested_h3=2'

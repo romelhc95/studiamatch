@@ -34,6 +34,7 @@ WEB_HOSTS = {
     "www.newhorizons.edu.pe",
     "www.ulima.edu.pe",
     "posgrado.utec.edu.pe",
+    "www.certus.edu.pe",
 }
 SHARED_BUDGET_CAPS = {
     phase: CAPS[phase]

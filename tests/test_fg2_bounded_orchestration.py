@@ -973,6 +973,28 @@ def test_local_failure_trace_uses_safe_codes_and_never_emits_exception_text(tmp_
         assert forbidden not in trace
 
 
+@pytest.mark.parametrize(
+    ("message", "reason_code"),
+    [
+        ("scheduled sitemap window plan drifted", "scheduled_sitemap_window_plan_drift"),
+        ("scheduled sitemap window already claimed", "scheduled_sitemap_window_already_claimed"),
+        ("scheduled sitemap completed detail drifted", "scheduled_sitemap_completed_detail_drift"),
+        ("scheduled sitemap detail outside continuation plan", "scheduled_sitemap_detail_outside_plan"),
+    ],
+)
+def test_scheduled_sitemap_failure_trace_classifies_only_allowlisted_messages(
+    tmp_path, monkeypatch, message, reason_code
+):
+    trace_path = tmp_path / "scheduled-sitemap-failure.trace"
+    monkeypatch.setenv("FG2_FIXTURE_TRACE_FAILURE_FILE", str(trace_path))
+
+    harvester_module._emit_failure_for_exception("source_discovery", HarvesterRunError(message))
+
+    trace = trace_path.read_text(encoding="utf-8")
+    assert f"reason_code={reason_code}" in trace
+    assert message not in trace
+
+
 def test_scheduled_cohort_rejects_selected_staging_row_owned_by_another_institution():
     foreign_row = {
         "id": STAGING_B,
@@ -1497,6 +1519,7 @@ def test_scheduled_cohort_stops_after_blocked_sitemap_without_queueing_partial_l
     harvester.sitemap_budget_reached = False
     harvester.controlled_stop_reason = None
     harvester.course_urls = set()
+    harvester._controlled_examined_urls = set()
     harvester.visited_urls = set()
     harvester._load_existing_urls = AsyncMock(return_value=set())
     harvester.check_time_guard = Mock(return_value=False)
@@ -2691,6 +2714,248 @@ def test_parent_prefers_reasoned_stop_after_legacy_failure_event() -> None:
     }
 
 
+def test_parent_rejects_invalid_diagnostic_after_valid_stop_across_streams() -> None:
+    stop = {
+        "version": 1,
+        "phase": "source_discovery",
+        "category": "source_request_error",
+        "outcome": "deferred",
+        "reason_code": "retry_after_exceeds_limit",
+        "http_requests": 1,
+        "unique_urls": 1,
+        "run_id": "123456789",
+        "source_sha": SOURCE_SHA,
+    }
+    invalid = {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+        "diagnostic_code": "PRIVATE_EXCEPTION_AND_SECRET",
+    }
+
+    parsed = orchestrator._parse_child_diagnostic(
+        "[FG2_DIAGNOSTIC] " + json.dumps(invalid),
+        "[FG2_DIAGNOSTIC] " + json.dumps(stop),
+    )
+
+    assert parsed == {
+        "phase": "staging_write",
+        "category": "invalid_controlled_child_diagnostic",
+        "invalid": True,
+    }
+
+
+def test_parent_rejects_unknown_code_after_valid_stop_in_any_stream_order() -> None:
+    stop = {
+        "version": 1,
+        "phase": "source_discovery",
+        "category": "source_request_error",
+        "outcome": "deferred",
+        "reason_code": "retry_after_exceeds_limit",
+        "http_requests": 1,
+        "unique_urls": 1,
+        "run_id": "123456789",
+        "source_sha": SOURCE_SHA,
+    }
+    unknown = {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+        "diagnostic_code": "unreviewed_failure_code",
+    }
+    stop_line = "[FG2_DIAGNOSTIC] " + json.dumps(stop, separators=(",", ":"))
+    unknown_line = "[FG2_DIAGNOSTIC] " + json.dumps(unknown, separators=(",", ":"))
+    cases = (
+        (stop_line + "\n" + unknown_line, ""),
+        (unknown_line + "\n" + stop_line, ""),
+        (stop_line, unknown_line),
+        (unknown_line, stop_line),
+        ("", stop_line + "\n" + unknown_line),
+        ("", unknown_line + "\n" + stop_line),
+    )
+
+    expected = {
+        "phase": "staging_write",
+        "category": "invalid_controlled_child_diagnostic",
+        "invalid": True,
+    }
+    assert all(orchestrator._parse_child_diagnostic(stdout, stderr) == expected
+               for stdout, stderr in cases)
+
+
+def test_parent_keeps_v1_legacy_event_after_valid_stop_as_compatible_fallback() -> None:
+    stop = {
+        "version": 1,
+        "phase": "source_discovery",
+        "category": "source_request_error",
+        "outcome": "deferred",
+        "reason_code": "retry_after_exceeds_limit",
+        "http_requests": 1,
+        "unique_urls": 1,
+        "run_id": "123456789",
+        "source_sha": SOURCE_SHA,
+    }
+    legacy = {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+    }
+
+    parsed = orchestrator._parse_child_diagnostic(
+        "[FG2_DIAGNOSTIC] " + json.dumps(legacy),
+        "[FG2_DIAGNOSTIC] " + json.dumps(stop),
+    )
+
+    assert parsed == {
+        "phase": "source_discovery",
+        "category": "source_request_error",
+        "outcome": "deferred",
+        "reason_code": "retry_after_exceeds_limit",
+        "http_requests": 1,
+        "unique_urls": 1,
+        "run_id": "123456789",
+        "source_sha": SOURCE_SHA,
+    }
+
+
+def test_parent_prefers_confirmed_failure_over_stop_in_either_stream_order() -> None:
+    stop = {
+        "version": 1,
+        "phase": "source_discovery",
+        "category": "source_request_error",
+        "outcome": "deferred",
+        "reason_code": "retry_after_exceeds_limit",
+        "http_requests": 1,
+        "unique_urls": 1,
+        "run_id": "123456789",
+        "source_sha": SOURCE_SHA,
+    }
+    failure = {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+        "diagnostic_code": "cas_exact_one_zero_rows",
+        "cause_code": "database_api_error",
+        "table": "staging_raw",
+        "http_status": 409,
+    }
+    stop_line = "[FG2_DIAGNOSTIC] " + json.dumps(stop, separators=(",", ":"))
+    failure_line = "[FG2_DIAGNOSTIC] " + json.dumps(failure, separators=(",", ":"))
+
+    expected = {
+        **{key: value for key, value in failure.items() if key != "version"},
+        "confirmed_failure": True,
+    }
+    cases = (
+        (failure_line, stop_line),
+        (stop_line, failure_line),
+        (failure_line + "\n" + stop_line, ""),
+        (stop_line + "\n" + failure_line, ""),
+        ("", failure_line + "\n" + stop_line),
+        ("", stop_line + "\n" + failure_line),
+    )
+    assert all(orchestrator._parse_child_diagnostic(stdout, stderr) == expected
+               for stdout, stderr in cases)
+
+
+def test_parent_selects_confirmed_failure_deterministically_when_multiple_exist() -> None:
+    later_phase = {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+        "diagnostic_code": "cas_exact_one_zero_rows",
+        "cause_code": "database_api_error",
+        "table": "staging_raw",
+        "http_status": 409,
+    }
+    earlier_phase = {
+        "version": 1,
+        "phase": "course_detail",
+        "category": "harvester_rejected",
+        "diagnostic_code": "harvester_run_error",
+        "cause_code": "timeout",
+    }
+    later_line = "[FG2_DIAGNOSTIC] " + json.dumps(later_phase, separators=(",", ":"))
+    earlier_line = "[FG2_DIAGNOSTIC] " + json.dumps(earlier_phase, separators=(",", ":"))
+    expected = {
+        **{key: value for key, value in earlier_phase.items() if key != "version"},
+        "confirmed_failure": True,
+    }
+    cases = (
+        (later_line + "\n" + earlier_line, ""),
+        (earlier_line + "\n" + later_line, ""),
+        (later_line, earlier_line),
+        (earlier_line, later_line),
+    )
+
+    assert all(orchestrator._parse_child_diagnostic(stdout, stderr) == expected
+               for stdout, stderr in cases)
+
+
+def test_success_exit_with_stop_and_confirmed_failure_is_not_success(caplog) -> None:
+    stop = {
+        "version": 1,
+        "phase": "source_discovery",
+        "category": "source_request_error",
+        "outcome": "deferred",
+        "reason_code": "retry_after_exceeds_limit",
+        "http_requests": 1,
+        "unique_urls": 1,
+        "run_id": "123456789",
+        "source_sha": SOURCE_SHA,
+    }
+    failure = {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+        "diagnostic_code": "cas_exact_one_zero_rows",
+        "cause_code": "database_api_error",
+        "table": "staging_raw",
+        "http_status": 409,
+    }
+    child = subprocess.CompletedProcess(
+        args=["worker"],
+        returncode=0,
+        stdout="[FG2_DIAGNOSTIC] " + json.dumps(failure, separators=(",", ":")),
+        stderr="[FG2_DIAGNOSTIC] " + json.dumps(stop, separators=(",", ":")),
+    )
+    caplog.set_level(logging.INFO)
+
+    with (
+        patch.dict(os.environ, {"FG2_CONTROLLED_FIRST_RUN": "true"}, clear=False),
+        patch.object(orchestrator.subprocess, "run", return_value=child),
+    ):
+        assert orchestrator.run_script("scripts/core/universal_harvester.py", []) is False
+
+    assert "failure_class=harvester_rejected" in caplog.text
+    assert "diagnostic_code=cas_exact_one_zero_rows" in caplog.text
+    assert "[STAGE SUCCESS]" not in caplog.text
+
+
+def test_controlled_stop_exception_chain_requires_matching_typed_reason() -> None:
+    expected_stop = harvester_module.RunBudgetExceeded(
+        "budget reached", reason_code="url_budget_exhausted"
+    )
+    wrapped = harvester_module.HarvesterPartialError("detail wrapper")
+    wrapped.__cause__ = expected_stop
+    harvester = SimpleNamespace(
+        controlled_stop_reason="RunBudgetExceeded",
+        controlled_stop_reason_code="url_budget_exhausted",
+    )
+
+    assert harvester_module._is_expected_controlled_stop_error(wrapped, harvester)
+
+    unrelated = harvester_module.HarvesterPartialError("unrelated parser failure")
+    unrelated.__cause__ = ValueError("parse failure")
+    assert not harvester_module._is_expected_controlled_stop_error(unrelated, harvester)
+
+    mismatched = harvester_module.HarvesterPartialError("wrong budget stop")
+    mismatched.__cause__ = harvester_module.RunBudgetExceeded(
+        "other budget", reason_code="http_budget_exhausted"
+    )
+    assert not harvester_module._is_expected_controlled_stop_error(mismatched, harvester)
+
+
 def test_success_exit_with_invalid_stop_diagnostic_fails_closed(caplog) -> None:
     child = subprocess.CompletedProcess(
         args=["worker"],
@@ -2869,6 +3134,118 @@ def test_child_database_failure_emits_safe_phase_category_and_parent_preserves_i
         assert sentinel not in message
 
 
+def test_staging_write_failure_emits_allowlisted_cause_without_exception_text(
+    capsys, caplog, tmp_path: Path
+) -> None:
+    private_cause = (
+        "DB patch expected exactly one row for staging_raw, got 0 "
+        "PRIVATE_SENTINEL https://private.example/?token=SECRET_SENTINEL"
+    )
+    cause = harvester_module.DatabaseAPIError(
+        private_cause,
+        table="staging_raw",
+        status_code=409,
+    )
+    error = HarvesterRunError(
+        "wrapper PRIVATE_WRAPPER https://private.example/body=BODY_SENTINEL"
+    )
+    error.__cause__ = cause
+    caplog.set_level(logging.INFO)
+
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "FG2_CONTROLLED_FIRST_RUN": "true",
+                "FG2_FIXTURE_TRACE_FAILURE_FILE": str(tmp_path / "trace.log"),
+                "GITHUB_RUN_ID": "48105706842",
+                "GITHUB_SHA": SOURCE_SHA,
+            },
+            clear=False,
+        ),
+    ):
+        harvester_module._emit_failure_for_exception("staging_write", error)
+
+    child_stderr = capsys.readouterr().err
+    diagnostic_line = next(
+        line for line in child_stderr.splitlines() if line.startswith("[FG2_DIAGNOSTIC] ")
+    )
+    diagnostic = json.loads(diagnostic_line.removeprefix("[FG2_DIAGNOSTIC] "))
+    assert diagnostic == {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+        "diagnostic_code": "cas_exact_one_zero_rows",
+        "cause_code": "database_api_error",
+        "table": "staging_raw",
+        "http_status": 409,
+    }
+
+    child = subprocess.CompletedProcess(
+        args=["worker"],
+        returncode=1,
+        stdout="",
+        stderr=child_stderr,
+    )
+    with (
+        patch.dict(os.environ, {"FG2_CONTROLLED_FIRST_RUN": "true"}, clear=False),
+        patch.object(orchestrator.subprocess, "run", return_value=child),
+    ):
+        assert orchestrator.run_script("scripts/core/universal_harvester.py", []) is False
+
+    assert "diagnostic_code=cas_exact_one_zero_rows" in caplog.text
+    assert "cause_code=database_api_error" in caplog.text
+    assert "table=staging_raw" in caplog.text
+    assert "http_status=409" in caplog.text
+    for sentinel in (
+        "PRIVATE_SENTINEL",
+        "PRIVATE_WRAPPER",
+        "private.example",
+        "SECRET_SENTINEL",
+        "BODY_SENTINEL",
+    ):
+        assert sentinel not in child_stderr
+        assert sentinel not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("diagnostic_code", "private exception message https://secret.example/?token=SECRET"),
+        ("cause_code", "unapproved provider response BODY_SENTINEL"),
+    ],
+)
+def test_parent_rejects_unallowlisted_failure_diagnostic_codes_without_echo(
+    field, value, caplog
+) -> None:
+    payload = {
+        "version": 1,
+        "phase": "staging_write",
+        "category": "harvester_rejected",
+        field: value,
+    }
+    child = subprocess.CompletedProcess(
+        args=["worker"],
+        returncode=0,
+        stdout="",
+        stderr="[FG2_DIAGNOSTIC] " + json.dumps(payload, separators=(",", ":")),
+    )
+    caplog.set_level(logging.INFO)
+
+    with (
+        patch.dict(os.environ, {"FG2_CONTROLLED_FIRST_RUN": "true"}, clear=False),
+        patch.object(orchestrator.subprocess, "run", return_value=child),
+    ):
+        assert orchestrator.run_script("scripts/core/universal_harvester.py", []) is False
+
+    assert "invalid_controlled_child_diagnostic" in caplog.text
+    assert "[STAGE SUCCESS]" not in caplog.text
+    assert "private exception message" not in caplog.text
+    assert "secret.example" not in caplog.text
+    assert "SECRET" not in caplog.text
+    assert "BODY_SENTINEL" not in caplog.text
+
+
 def test_browser_start_failure_reports_its_phase_without_exception_details(
     capsys, caplog
 ) -> None:
@@ -2914,6 +3291,8 @@ def test_browser_start_failure_reports_its_phase_without_exception_details(
         "version": 1,
         "phase": "browser_initialization",
         "category": "unexpected_exception",
+        "diagnostic_code": "unexpected_exception",
+        "cause_code": "none",
     }
     assert "BROWSER_START_SENTINEL" not in child_stderr
     assert "private.example" not in child_stderr
@@ -5530,3 +5909,219 @@ def test_redirect_unchanged_coverage_postflight_rejects_downstream_drift(tmp_pat
     elif field=='owner':db.course_rows[0]['institution_id']=INSTITUTION_A
     else:db.cleansed_rows[0]['id']='50000000-0000-0000-0000-000000000099'
     assert check()==['redirect_canonical_lineage_unproven']
+
+
+def test_scheduled_sitemap_existing_processed_uses_shared_refresh_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harvester = object.__new__(UniversalHarvester)
+    harvester.institution = {"website_url": "https://b.example"}
+    harvester.profile = {"discovery_mode": "sitemap_bfs"}
+    harvester.controlled = True
+    harvester.scheduled_cohort = True
+    harvester.approved_lot = None
+    harvester.db = Mock()
+    harvester.db.select_all_pipeline.return_value = []
+    harvester.controlled_seed_urls = [
+        "https://b.example/sitemap-one.xml",
+        "https://b.example/sitemap-two.xml",
+    ]
+    harvester.sitemap_budget_reached = False
+    harvester.controlled_stop_reason = None
+    harvester.course_urls = set()
+    harvester._controlled_examined_urls = set()
+    harvester.visited_urls = set()
+    harvester._load_existing_urls = AsyncMock(return_value={"https://b.example/partial-course"})
+    harvester._staging_rows_by_url = {"https://b.example/partial-course": {"status": "processed"}}
+    harvester._record_existing_staging_blocker = Mock()
+    harvester.check_time_guard = Mock(return_value=False)
+    harvester._can_discover_more = Mock(return_value=True)
+    harvester._is_valid_crawl_url = Mock(return_value=True)
+    harvester._mark_controlled_url_examined = Mock(return_value=True)
+    harvester._queue_discovered_candidate = Mock(return_value={"status": "discovered"})
+    harvester._merge_resumable_urls = lambda urls: list(urls)
+    harvester._limit_urls = lambda urls: list(urls)
+    fetches: list[str] = []
+
+    async def blocked_sitemap(_session, url):
+        fetches.append(url)
+        harvester.controlled_stop_reason = None
+        return ["https://b.example/partial-course"]
+
+    harvester._fetch_sitemap = AsyncMock(side_effect=blocked_sitemap)
+
+    class OfflineSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(harvester_module, "AsyncSession", OfflineSession)
+
+    result = asyncio.run(harvester.discover_courses())
+
+    assert result == ["https://b.example/partial-course"]
+    assert fetches == ["https://b.example/sitemap-one.xml", "https://b.example/sitemap-two.xml"]
+    assert harvester._queue_discovered_candidate.call_count == 2
+    harvester._record_existing_staging_blocker.assert_not_called()
+    assert harvester._mark_controlled_url_examined.call_count == 2
+
+
+def test_scheduled_sitemap_recovers_pending_receipt_after_manifest_write_failure(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts.core import universal_harvester as harvest_module
+
+    path = tmp_path / "cohort.json"
+    initialize_manifest(
+        path, run_id="123456789", run_attempt=1, source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_B, "profile_sha256": "a" * 64,
+            "seed_sha256": "b" * 64, "http_requests": 0, "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    database = FakeDB()
+    raw = database.staging_rows[0]
+    raw.update(status="discovered", url=URL_B)
+
+    def worker():
+        h = object.__new__(UniversalHarvester)
+        h.db = database
+        h.controlled = h.scheduled_cohort = True
+        h.discovery_mode = "sitemap_bfs"
+        h.institution = {"id": INSTITUTION_B, "_controlled_profile_sha256": "a" * 64}
+        h.controlled_seed_urls = ["https://b.example/sitemap.xml"]
+        h.approved_lot = None
+        h.cohort_manifest_path = path
+        h._controlled_manifest = FG2CohortManifest.load(path, allow_empty=True)
+        h._discovered_rows_by_url = {URL_B: {
+            "id": STAGING_B, "url": URL_B, "status": "discovered",
+            "kind": "new_discovery", "course_id": None,
+        }}
+        h._course_for_refresh = lambda _: {"kind": "new_discovery", "course_id": None}
+        h._verify_resolved_staging_identity = lambda *args: None
+        h._scheduled_staging_alias_inventory = lambda *args, **kwargs: [dict(raw)]
+        return h
+
+    html = "<html><body>New program</body></html>"
+    item = {
+        "url": URL_B, "institution_id": INSTITUTION_B, "status": "pending",
+        "raw_html": html, "raw_name": "New program", "metadata": {"original": True},
+        "content_hash": hashlib.sha256(html.encode()).hexdigest(),
+    }
+
+    def lose_manifest_write(*args):
+        raise OSError("simulated interruption after PATCH")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(harvest_module, "append_manifest_entry", lose_manifest_write)
+        with pytest.raises(OSError, match="interruption after PATCH"):
+            worker()._save_to_staging(item)
+    assert raw["status"] == "pending"
+    assert raw["metadata"] == {"original": True}
+    assert not FG2CohortManifest.load(path, allow_empty=True).payload["entries"]
+
+    resumed = worker()
+    resumed.db = SimpleNamespace(select_pipeline_raise=lambda *args, **kwargs: [dict(raw)])
+    assert resumed._recover_sitemap_pending(dict(raw), URL_B)
+    assert resumed._recover_sitemap_pending(dict(raw), URL_B)
+    assert len(FG2CohortManifest.load(path, allow_empty=True).payload["entries"]) == 1
+
+    drifted = worker()
+    drifted.db = resumed.db
+    drifted.institution["_controlled_profile_sha256"] = "c" * 64
+    assert not drifted._recover_sitemap_pending(dict(raw), URL_B)
+
+    resumed._scheduled_staging_alias_inventory = lambda *args, **kwargs: [
+        dict(raw),
+        {**raw, "id": "99999999-9999-4999-8999-999999999999"},
+    ]
+    with pytest.raises(HarvesterRunError, match="receipt identity drifted"):
+        resumed._recover_sitemap_pending(dict(raw), URL_B)
+    assert len(FG2CohortManifest.load(path, allow_empty=True).payload["entries"]) == 1
+
+
+@pytest.mark.parametrize("drift", ["profile", "sitemap", "owner", "already_claimed", "none"])
+def test_scheduled_sitemap_window_filters_completed_only_on_unchanged_binding(drift):
+    from types import SimpleNamespace
+    from scripts.core.fg2_bounded_run import stable_json_sha256
+
+    owner = INSTITUTION_B
+    source_url = "https://b.example/"
+    seeds = ["https://b.example/sitemap.xml"]
+    urls = ["https://b.example/programs/first", "https://b.example/programs/second"]
+    profile_sha = "a" * 64
+    binding = stable_json_sha256({
+        "institution_id": owner, "website_url": source_url, "source_sha": SOURCE_SHA,
+        "profile_sha256": profile_sha, "seeds_sha256": stable_json_sha256(seeds),
+        "details": urls,
+    })
+    state = {
+        "version": 1, "binding": binding, "token": "first", "claimed_until": None,
+        "completed": {url_sha256(urls[0]): {
+            "staging_id": STAGING_B, "identity_sha256": "b" * 64,
+        }},
+    }
+    h = object.__new__(UniversalHarvester)
+    h.controlled = h.scheduled_cohort = True
+    h.discovery_mode = "sitemap_bfs"
+    h.controlled_seed_urls = seeds
+    h._controlled_manifest = SimpleNamespace(payload={"run_id": "2", "source_sha": SOURCE_SHA})
+    h.institution = {"id": owner, "website_url": source_url, "_controlled_profile_sha256": profile_sha}
+    h.db = SimpleNamespace(
+        select_service_raise=lambda *args, **kwargs: [{"id": owner, "state": state}],
+        select_pipeline_raise=lambda *args, **kwargs: [{"id": STAGING_B, "institution_id": "foreign"}],
+    )
+    claims = []
+    h._patch_sitemap_window = lambda old, new: claims.append((old, new))
+    if drift != "owner":
+        h._sitemap_progress_proof = lambda *args, **kwargs: "b" * 64
+    if drift == "profile":
+        h.institution["_controlled_profile_sha256"] = "d" * 64
+    elif drift == "sitemap":
+        urls.append("https://b.example/programs/new")
+    elif drift == "already_claimed":
+        state["claimed_until"] = "2099-01-01T00:00:00+00:00"
+    if drift != "none":
+        with pytest.raises(HarvesterRunError):
+            h._prepare_sitemap_window(urls)
+        assert claims == []
+    else:
+        assert h._prepare_sitemap_window(urls) == [urls[1]]
+        assert len(claims) == 1
+        assert claims[0][0]["token"] == "first"
+        assert claims[0][1]["token"] != "first"
+
+
+@pytest.mark.parametrize("canonical_owner", [None, COURSE_B, "00000000-0000-4000-8000-000000000099"])
+def test_sitemap_continuation_preserves_existing_course_url_after_canonical_refresh(canonical_owner):
+    from types import SimpleNamespace
+
+    requested = "https://b.example/programs/old"
+    canonical = "https://b.example/programs/canonical"
+    stage = {
+        "id": STAGING_B, "institution_id": INSTITUTION_B, "url": requested,
+        "status": "processed", "canonical_url": canonical, "effective_url": canonical,
+        "content_hash": "d" * 64,
+    }
+    clean = {"id": "clean", "institution_id": INSTITUTION_B, "url": canonical, "status": "enriched"}
+    historical = {**clean, "id": "historical", "url": requested}
+    enriched = {"institution_id": INSTITUTION_B, "url": canonical, "status": "synced"}
+    h = object.__new__(UniversalHarvester)
+    h.institution = {"id": INSTITUTION_B}
+    h.db = SimpleNamespace(select_pipeline_raise=lambda table, **_: {
+        "staging_raw": [stage], "cleansed_programs": [historical, clean], "enriched_programs": [enriched],
+    }[table])
+    h._scheduled_staging_alias_inventory = lambda *args, **kwargs: [stage]
+    h._course_for_refresh = lambda url: {
+        "kind": "refresh_existing" if url == requested or canonical_owner else "new_discovery",
+        "course_id": COURSE_B if url == requested else canonical_owner,
+    }
+    if canonical_owner not in (None, COURSE_B):
+        with pytest.raises(HarvesterRunError, match="course identity drifted"):
+            h._sitemap_progress_proof(requested, STAGING_B, require_downstream=True, course_id=COURSE_B)
+    else:
+        assert len(h._sitemap_progress_proof(
+            requested, STAGING_B, require_downstream=True, course_id=COURSE_B
+        )) == 64

@@ -137,6 +137,104 @@ FG2_FILL_ONLY_RECOVERY_MIGRATION = "20261128000100_fg2_fill_only_recovery"
 FG2_FILL_ONLY_RECOVERY_MIGRATIONS = (FG2_FILL_ONLY_RECOVERY_MIGRATION,)
 FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256 = "7a997ed025a16674033716198b593b35479d6bb1f6787ca1ea98bfcc2739bad1"
 
+# The original H2 expansion remains an immutable five-migration cohort capture.
+# This additive verifier is installed only after that baseline is already present.
+H2_EXPAND_BASELINE_MIGRATIONS = (
+    "20260827_h2_pro_expand_schema_compat",
+    "20260827_h2_pro_seed_editorial_field_definitions",
+    "20260827_h2_pro_backfill_editorial_state",
+    "20260827_h2_pro_capture_legacy_cohort",
+    "20260827_h2_pro_enable_legacy_cohort_rls",
+)
+H2_CURRENT_OBSERVATION_MIGRATION = "20261206_h2_pro_verify_current_observation"
+H2_CURRENT_OBSERVATION_MIGRATION_SHA256 = "f75e96570633fa2da69bbbf7c97ea0085019b2844277009a12531c94bbd2da70"
+H2_EXPAND_MIGRATIONS = (*H2_EXPAND_BASELINE_MIGRATIONS, H2_CURRENT_OBSERVATION_MIGRATION)
+
+
+def validate_h2_current_observation_manifest_tree(migrations_dir: str | Path) -> str:
+    """Fail closed unless the additive H2 verifier SQL matches its closed manifest pin."""
+    root = Path(migrations_dir)
+    path = root / f"{H2_CURRENT_OBSERVATION_MIGRATION}.sql"
+    if not path.is_file():
+        raise ValueError("H2 current-observation migration is missing from its pinned manifest")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if H2_CURRENT_OBSERVATION_MIGRATION_SHA256 == "TO_BE_PINNED_AFTER_SQL_VALIDATION":
+        raise ValueError("H2 current-observation migration hash has not been pinned")
+    if digest != H2_CURRENT_OBSERVATION_MIGRATION_SHA256:
+        raise ValueError("H2 current-observation migration hash differs from its pinned manifest")
+    return digest
+
+
+def validate_h2_verification_result(
+    result: object,
+    expected_count: int,
+    expected_digest: str,
+    *,
+    expected_direct_courses_public: bool,
+) -> list[str]:
+    """Validate frozen history and live view identity without equating their counts."""
+    import re
+
+    if not isinstance(result, dict):
+        return ["H2 verification result must be an object"]
+
+    errors: list[str] = []
+    integer_fields = (
+        "historical_cohort_count",
+        "cohort_count",
+        "cohort_metadata_mismatch_count",
+        "current_eligible_count",
+        "eligible_count",
+        "expected_effective_count",
+        "effective_count",
+        "missing_count",
+        "unexpected_count",
+        "new_eligible_not_strict_public_count",
+        "inactive_frozen_legacy_count",
+        "public_column_count",
+        "private_column_count",
+        "rls_tables_count",
+    )
+    for field in integer_fields:
+        value = result.get(field)
+        if type(value) is not int or value < 0:
+            errors.append(f"H2 verification result has invalid {field}")
+
+    if result.get("historical_cohort_count") != expected_count or result.get("cohort_count") != expected_count:
+        errors.append("H2 frozen historical cohort count differs from the approved snapshot")
+    if result.get("cohort_digest") != expected_digest:
+        errors.append("H2 frozen historical cohort digest differs from the approved snapshot")
+    if result.get("cohort_metadata_mismatch_count") != 0:
+        errors.append("H2 frozen cohort metadata is inconsistent")
+    if result.get("eligible_count") != result.get("current_eligible_count"):
+        errors.append("H2 current eligible count aliases disagree")
+
+    digest_fields = (
+        "cohort_digest",
+        "current_eligible_digest",
+        "expected_effective_digest",
+        "effective_digest",
+    )
+    for field in digest_fields:
+        value = result.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", value):
+            errors.append(f"H2 verification result has invalid {field}")
+
+    if result.get("effective_count") != result.get("expected_effective_count"):
+        errors.append("H2 effective view count differs from current expected visibility")
+    if result.get("effective_digest") != result.get("expected_effective_digest"):
+        errors.append("H2 effective view digest differs from current expected visibility")
+    if result.get("missing_count") != 0 or result.get("unexpected_count") != 0:
+        errors.append("H2 effective view identity has missing or unexpected course IDs")
+
+    if result.get("public_column_count") != 28 or result.get("private_column_count") != 0:
+        errors.append("H2 public view column contract differs")
+    if result.get("security_invoker") is not True or result.get("rls_tables_count") != 3:
+        errors.append("H2 public view security contract differs")
+    if result.get("direct_courses_public") is not expected_direct_courses_public:
+        errors.append("H2 direct public courses privilege differs from the requested stage")
+    return errors
+
 
 # Shared by the runtime migrator and the dependency-free workflow preflight.
 # Importing this registry never loads database clients, environment files or keys.
@@ -144,13 +242,7 @@ PRO_MIGRATION_MANIFESTS = {
     "f10-8-atomic-cleansing-provenance": (
         "20260808_fase10_8_atomic_cleansing_provenance",
     ),
-    "h2-expand-compat": (
-        "20260827_h2_pro_expand_schema_compat",
-        "20260827_h2_pro_seed_editorial_field_definitions",
-        "20260827_h2_pro_backfill_editorial_state",
-        "20260827_h2_pro_capture_legacy_cohort",
-        "20260827_h2_pro_enable_legacy_cohort_rls",
-    ),
+    "h2-expand-compat": H2_EXPAND_MIGRATIONS,
     "h2-contract-public-reader": (
         "20260827_h2_pro_contract_public_reader",
     ),

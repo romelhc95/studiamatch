@@ -2922,6 +2922,7 @@ def test_manual_approved_page_seed_in_sitemap_mode_is_not_parsed_as_xml() -> Non
     harvester.approved_lot = object()
     harvester.approved_lot_scope = {page_seed: {"snapshot": {"staging_rows": [], "course_rows": []}}}
     harvester.course_urls = set()
+    harvester._controlled_examined_urls = set()
     harvester.check_time_guard = lambda: False
     harvester._can_discover_more = lambda: True
     harvester._load_existing_urls = lambda: asyncio.sleep(0, result=set())
@@ -3114,6 +3115,10 @@ def test_controlled_sitemap_skips_protected_prefix_before_applying_url_cap(tmp_p
 
         def queue_candidate(url: str) -> dict[str, Any]:
             queued_urls.append(url)
+            protected_row = next((row for row in protected_rows if row["url"] == url), None)
+            if protected_row is not None:
+                harvester._record_refresh_blocker(protected_row)
+                return protected_row
             return {"id": f"synthetic-{len(queued_urls)}", "url": url, "status": "discovered"}
 
         harvester._queue_discovered_candidate = queue_candidate
@@ -3127,7 +3132,7 @@ def test_controlled_sitemap_skips_protected_prefix_before_applying_url_cap(tmp_p
     assert {row["staging_id"] for row in blockers} == {
         row["id"] for row in protected_rows[:10]
     }
-    assert queued_urls == candidate_urls
+    assert queued_urls == [row["url"] for row in protected_rows] + candidate_urls
     assert len(harvester._controlled_examined_urls) == 10
     assert [row["status"] for row in protected_rows] == ["processed"] * 12
 

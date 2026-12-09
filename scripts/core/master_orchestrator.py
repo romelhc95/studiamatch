@@ -78,6 +78,39 @@ FG2_DIAGNOSTIC_TABLES = frozenset({
     "cleansed_programs",
     "enriched_programs",
 })
+FG2_DIAGNOSTIC_CODES = frozenset({
+    "cas_exact_one_zero_rows",
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "os_error",
+    "pending_promotion_payload_mismatch",
+    "scheduled_staging_identity_ambiguous",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
+})
+FG2_CAUSE_CODES = frozenset({
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "none",
+    "os_error",
+    "scheduled_staging_identity_ambiguous",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
+})
 
 
 def _is_f10_production_canary():
@@ -177,9 +210,18 @@ def _safe_stage_label(script_path):
 
 
 def _parse_child_diagnostic(stdout, stderr):
-    """Prefer a bounded stop event, retaining a legacy failure event as fallback."""
-    fallback = None
+    """Validate both complete streams before applying deterministic precedence.
+
+    Invalid controlled diagnostics fail closed; otherwise confirmed failures win
+    over conflicting/valid stops, and legacy v1 diagnostics remain a fallback.
+    When a class contains multiple events, a stable key makes the result
+    independent of stdout/stderr ordering.
+    """
+    fallbacks = []
+    confirmed_failures = []
+    stop_events = []
     invalid_stop_event = False
+    invalid_failure_phases = set()
     for stream in (stderr, stdout):
         if not isinstance(stream, str):
             continue
@@ -203,6 +245,17 @@ def _parse_child_diagnostic(stdout, stderr):
             ):
                 continue
             diagnostic = {"phase": phase, "category": category}
+            for field, allowed_values in (
+                ("diagnostic_code", FG2_DIAGNOSTIC_CODES),
+                ("cause_code", FG2_CAUSE_CODES),
+            ):
+                if field not in payload:
+                    continue
+                value = payload.get(field)
+                if not isinstance(value, str) or value not in allowed_values:
+                    invalid_failure_phases.add(phase)
+                    continue
+                diagnostic[field] = value
             table = payload.get("table")
             if isinstance(table, str) and table in FG2_DIAGNOSTIC_TABLES:
                 diagnostic["table"] = table
@@ -254,16 +307,57 @@ def _parse_child_diagnostic(stdout, stderr):
                     "run_id": run_id,
                     "source_sha": source_sha,
                 })
-                return diagnostic
-            if fallback is None:
-                fallback = diagnostic
+                stop_events.append(diagnostic)
+                continue
+            fallbacks.append(diagnostic)
+            if "diagnostic_code" in diagnostic or "cause_code" in diagnostic:
+                confirmed_failures.append({**diagnostic, "confirmed_failure": True})
     if invalid_stop_event:
         return {
             "phase": "source_discovery",
             "category": "invalid_controlled_stop_diagnostic",
             "invalid": True,
         }
-    return fallback
+    if invalid_failure_phases:
+        return {
+            "phase": min(invalid_failure_phases),
+            "category": "invalid_controlled_child_diagnostic",
+            "invalid": True,
+        }
+    if confirmed_failures:
+        return min(
+            confirmed_failures,
+            key=lambda event: (
+                event.get("phase", ""),
+                event.get("category", ""),
+                event.get("diagnostic_code", ""),
+                event.get("cause_code", ""),
+                event.get("table", ""),
+                event.get("http_status", 0),
+            ),
+        )
+    if stop_events:
+        first_stop = stop_events[0]
+        if any(event != first_stop for event in stop_events[1:]):
+            return {
+                "phase": "source_discovery",
+                "category": "conflicting_controlled_stop_diagnostics",
+                "invalid": True,
+            }
+        return first_stop
+    if fallbacks:
+        return min(
+            fallbacks,
+            key=lambda event: (
+                event.get("phase", ""),
+                event.get("category", ""),
+                event.get("diagnostic_code", ""),
+                event.get("cause_code", ""),
+                event.get("table", ""),
+                event.get("http_status", 0),
+            ),
+        )
+    return None
 
 
 def _get_db():
@@ -543,6 +637,19 @@ def run_script(script_path, args=None, timeout=None):
                 diagnostic["category"],
             )
             return False
+        if diagnostic and diagnostic.get("confirmed_failure") is True:
+            logger.error(
+                "[STAGE FAILURE] stage=%s phase=%s failure_class=%s "
+                "diagnostic_code=%s cause_code=%s table=%s http_status=%s exit_code=0",
+                safe_stage,
+                diagnostic["phase"],
+                diagnostic["category"],
+                diagnostic.get("diagnostic_code", "unknown"),
+                diagnostic.get("cause_code", "unknown"),
+                diagnostic.get("table", "unknown"),
+                diagnostic.get("http_status", "unknown"),
+            )
+            return False
         if diagnostic and "outcome" in diagnostic:
             expected_run_id = os.getenv("GITHUB_RUN_ID", "")
             expected_source_sha = os.getenv("GITHUB_SHA", "").lower()
@@ -588,6 +695,8 @@ def run_script(script_path, args=None, timeout=None):
             failure_class = diagnostic["category"] if diagnostic else "child_process_exit"
             table = diagnostic.get("table", "unknown") if diagnostic else "unknown"
             http_status = diagnostic.get("http_status", "unknown") if diagnostic else "unknown"
+            diagnostic_code = diagnostic.get("diagnostic_code", "unknown") if diagnostic else "unknown"
+            cause_code = diagnostic.get("cause_code", "unknown") if diagnostic else "unknown"
             outcome = diagnostic.get("outcome", "unknown") if diagnostic else "unknown"
             reason_code = diagnostic.get("reason_code", "unknown") if diagnostic else "unknown"
             http_requests = diagnostic.get("http_requests", "unknown") if diagnostic else "unknown"
@@ -596,6 +705,7 @@ def run_script(script_path, args=None, timeout=None):
             source_sha = diagnostic.get("source_sha", "unknown") if diagnostic else "unknown"
             logger.error(
                 "[STAGE FAILURE] stage=%s phase=%s failure_class=%s table=%s http_status=%s "
+                "diagnostic_code=%s cause_code=%s "
                 "outcome=%s reason_code=%s http_requests=%s unique_urls=%s run_id=%s source_sha=%s "
                 "exit_code=%s stdout_lines=%s stderr_lines=%s",
                 safe_stage,
@@ -603,6 +713,8 @@ def run_script(script_path, args=None, timeout=None):
                 failure_class,
                 table,
                 http_status,
+                diagnostic_code,
+                cause_code,
                 outcome,
                 reason_code,
                 http_requests,

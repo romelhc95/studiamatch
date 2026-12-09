@@ -292,7 +292,7 @@ class SyncVectorWorker:
                 if "course_id" not in entry:
                     raise InvalidControlledRun("sync cohort entry has no approved course identity")
                 approved_course_by_staging[entry["staging_id"].lower()] = entry["course_id"]
-            eligible_cleansed = []
+            current_cleansed_by_staging = {}
             for row in cleansed_rows:
                 raw_id = row["staging_id"].lower()
                 if raw_id in rejected:
@@ -303,10 +303,27 @@ class SyncVectorWorker:
                 expected_cleaned_url_sha = entry.get(
                     "cleansed_url_sha256", entry["url_sha256"]
                 )
-                if url_sha256(row.get("url", "")) != expected_cleaned_url_sha:
+                actual_url_sha = url_sha256(row.get("url", ""))
+                if actual_url_sha != expected_cleaned_url_sha:
+                    # A URL-keyed promotion can leave the old, already enriched
+                    # raw-URL descendant alongside its new canonical descendant.
+                    if (
+                        entry.get("kind") == "refresh_existing"
+                        and entry.get("course_id")
+                        and row.get("status") == "enriched"
+                        and actual_url_sha == entry["url_sha256"]
+                    ):
+                        continue
                     raise InvalidControlledRun("sync cleansed cohort URL identity changed")
-                if row.get("status") == "enriched":
-                    eligible_cleansed.append(row)
+                if raw_id in current_cleansed_by_staging:
+                    raise InvalidControlledRun("sync cleansed cohort identity is ambiguous")
+                current_cleansed_by_staging[raw_id] = row
+            if set(current_cleansed_by_staging) != set(entry_by_staging) - rejected:
+                raise InvalidControlledRun("sync cleansed cohort current identity missing")
+            eligible_cleansed = [
+                row for row in current_cleansed_by_staging.values()
+                if row.get("status") == "enriched"
+            ]
             cleansed_ids = [row["id"] for row in eligible_cleansed]
             if not cleansed_ids:
                 return []

@@ -174,9 +174,23 @@ class _SyntheticResponse:
         self.closed = True
 
 
+_capture_occurrences_used = {}
+
+
 def _lookup_response(url: str, *, boundary: str, pinned: bool):
     key = _fixture_url_key(url)
     value = _responses.get(key)
+    capture_key = key
+    if value is None and urlsplit(key).hostname == "www.certus.edu.pe":
+        # Resolve only a trailing-slash fixture alias within the captured host.
+        # The exact key takes priority, and query data stays unchanged.
+        parsed = urlsplit(key)
+        alternate_path = parsed.path.rstrip("/") if parsed.path.endswith("/") else parsed.path + "/"
+        alternate = parsed._replace(path=alternate_path or "/").geturl()
+        candidate = _responses.get(alternate)
+        if candidate and candidate.get("certus_capture") is True:
+            value = candidate
+            capture_key = alternate
     if value is None:
         return _SyntheticResponse(
             url,
@@ -184,6 +198,13 @@ def _lookup_response(url: str, *, boundary: str, pinned: bool):
             pinned=pinned,
             boundary=boundary,
         )
+    if "occurrences" in value:
+        used = _capture_occurrences_used.get(capture_key, 0)
+        _capture_occurrences_used[capture_key] = used + 1
+        occurrences = value["occurrences"]
+        value = occurrences[used] if used < len(occurrences) else {
+            "status": 599, "content_type": "text/plain", "body": "capture occurrences exhausted"
+        }
     return _SyntheticResponse(url, value, pinned=pinned, boundary=boundary)
 
 
@@ -597,3 +618,11 @@ class _DiagnosticClock:
 
 
 _diagnostics.time = _DiagnosticClock()
+
+
+if os.environ.get("FG2_FIXTURE_CRASH_AFTER_SITEMAP_PATCH") == "1":
+    def _interrupt_before_manifest_entry(path, entry):
+        print("phase=scheduled_sitemap_receipt_fault|action=exit_before_manifest_append", flush=True)
+        os._exit(79)
+
+    _bounded.append_manifest_entry = _interrupt_before_manifest_entry

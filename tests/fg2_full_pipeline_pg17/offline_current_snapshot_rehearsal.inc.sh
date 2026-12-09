@@ -281,7 +281,7 @@ offline_run_harvest() {
   offline_run_app "${pass}-admin-postflight" "$run_id" "$snapshot" "$selector" "$response" \
     "FG2_291_SNAPSHOT=/input/snapshot.json" "FG2_291_SELECTOR=/input/selector.json" \
     "FG2_291_MANIFEST=/run/$(basename "$manifest")" "FG2_291_PROVIDER_BOUNDARY=$admin_provider_boundary" \
-    FG2_REQUIRE_REAL_SOURCE_COVERAGE=0 FG2_ALLOW_JUSTIFIED_NOOP=1 FG2_ALLOW_VERIFIED_REPLAY_BLOCKERS=1 -- \
+    "FG2_OFFLINE_REQUIRE_COMPLETE_COVERAGE=${FG2_OFFLINE_REQUIRE_COMPLETE_COVERAGE:-0}" FG2_REQUIRE_REAL_SOURCE_COVERAGE=0 FG2_ALLOW_JUSTIFIED_NOOP=1 FG2_ALLOW_VERIFIED_REPLAY_BLOCKERS=1 -- \
     /workspace/tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py
   offline_run_app "${pass}-protected-postflight" "$run_id" "$snapshot" "$selector" "$response" -- \
     /workspace/tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_postflight.py \
@@ -324,7 +324,7 @@ run_current_snapshot_offline_rehearsal() {
   [[ -s "$pass2_snapshot" && -s "$pass2_selector" ]] || offline_fail SECOND_PASS_SELECTOR_SNAPSHOT_MISSING
   local pass2_sha
   pass2_sha="$(sha256sum "$pass2_snapshot" | cut -d' ' -f1)"
-  python3 "$ROOT/tests/fg2_full_pipeline_pg17/build_current_snapshot_responses.py" \
+  FG2_CAPTURED_WEB_ORIGINAL_SELECTOR="$pass1_selector" python3 "$ROOT/tests/fg2_full_pipeline_pg17/build_current_snapshot_responses.py" \
     "$pass2_snapshot" "$pass2_selector" "$pass2_sha" pass-two "$pass2_responses"
   chmod 600 "$pass2_snapshot" "$pass2_selector" "$pass2_responses"
   offline_run_harvest second 291123002 "$pass2_snapshot" "$pass2_selector" "$pass2_responses"

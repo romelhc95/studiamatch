@@ -6,7 +6,8 @@ import re
 import sys
 import hashlib
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 from urllib.parse import quote, urljoin, urlparse, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -75,9 +76,50 @@ _FG2_DIAGNOSTIC_TABLES = frozenset({
     "cleansed_programs",
     "enriched_programs",
 })
+_FG2_DIAGNOSTIC_CODES = frozenset({
+    "cas_exact_one_zero_rows",
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "os_error",
+    "pending_promotion_payload_mismatch",
+    "scheduled_staging_identity_ambiguous",
+    "scheduled_sitemap_completed_detail_drift",
+    "scheduled_sitemap_detail_outside_plan",
+    "scheduled_sitemap_window_already_claimed",
+    "scheduled_sitemap_window_plan_drift",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
+})
+_FG2_CAUSE_CODES = frozenset({
+    "database_api_error",
+    "database_write_outcome_unknown",
+    "harvester_partial_error",
+    "harvester_run_error",
+    "invalid_controlled_run",
+    "json_decode_error",
+    "none",
+    "os_error",
+    "scheduled_staging_identity_ambiguous",
+    "source_request_error",
+    "timeout",
+    "type_error",
+    "unexpected_exception",
+    "value_error",
+})
 _FG2_TRACE_REASON_CODES = frozenset({
     "cas_exact_one_zero_rows",
     "pending_promotion_payload_mismatch",
+    "scheduled_sitemap_completed_detail_drift",
+    "scheduled_sitemap_detail_outside_plan",
+    "scheduled_sitemap_window_already_claimed",
+    "scheduled_sitemap_window_plan_drift",
     "unclassified_failure",
 })
 
@@ -96,6 +138,8 @@ def _emit_fg2_diagnostic(
     *,
     table=None,
     http_status=None,
+    diagnostic_code=None,
+    cause_code=None,
     outcome=None,
     reason_code=None,
     http_requests=None,
@@ -119,6 +163,14 @@ def _emit_fg2_diagnostic(
         and 100 <= http_status <= 599
     ):
         payload["http_status"] = http_status
+    if diagnostic_code is not None:
+        if not isinstance(diagnostic_code, str) or diagnostic_code not in _FG2_DIAGNOSTIC_CODES:
+            return
+        payload["diagnostic_code"] = diagnostic_code
+    if cause_code is not None:
+        if not isinstance(cause_code, str) or cause_code not in _FG2_CAUSE_CODES:
+            return
+        payload["cause_code"] = cause_code
     stop_values = (outcome, reason_code, http_requests, unique_urls, run_id, source_sha)
     if any(value is not None for value in stop_values):
         if (
@@ -468,6 +520,45 @@ class HarvesterPartialError(HarvesterRunError):
     """Raised for a per-URL failure that must preserve the source state."""
 
 
+def _is_expected_controlled_stop_error(error, harvester, *, max_depth=4):
+    """Match only a typed, reason-identical stop wrapped by a detail parser."""
+    reason = getattr(harvester, "controlled_stop_reason", None)
+    reason_code = getattr(harvester, "controlled_stop_reason_code", None)
+    stop_types = {
+        "OriginDeferred": OriginDeferred,
+        "ResponseBodyTooLarge": ResponseBodyTooLarge,
+        "RunBudgetExceeded": RunBudgetExceeded,
+        "SourceBlocked": SourceBlocked,
+    }
+    expected_type = stop_types.get(reason)
+    if (
+        expected_type is None
+        or not isinstance(reason_code, str)
+        or reason_code not in _FG2_STOP_REASON_CODES
+        or isinstance(max_depth, bool)
+        or not isinstance(max_depth, int)
+        or max_depth < 1
+    ):
+        return False
+
+    seen = set()
+    current = error
+    for _ in range(max_depth):
+        if current is None or id(current) in seen:
+            return False
+        seen.add(id(current))
+        if type(current) is expected_type and getattr(current, "reason_code", None) == reason_code:
+            return True
+        cause = getattr(current, "__cause__", None)
+        if cause is not None:
+            current = cause
+        elif not getattr(current, "__suppress_context__", False):
+            current = getattr(current, "__context__", None)
+        else:
+            current = None
+    return False
+
+
 def _emit_failure_for_exception(phase, error):
     if isinstance(error, DatabaseWriteOutcomeUnknown):
         category = "database_write_outcome_unknown"
@@ -493,37 +584,110 @@ def _emit_failure_for_exception(phase, error):
     else:
         category = "unexpected_exception"
 
+    cause = getattr(error, "__cause__", None)
+    diagnostic_codes = {
+        DatabaseWriteOutcomeUnknown: "database_write_outcome_unknown",
+        DatabaseAPIError: "database_api_error",
+        InvalidControlledRun: "invalid_controlled_run",
+        ScheduledStagingIdentityAmbiguous: "scheduled_staging_identity_ambiguous",
+        HarvesterPartialError: "harvester_partial_error",
+        HarvesterRunError: "harvester_run_error",
+        TimeoutError: "timeout",
+        OSError: "os_error",
+        json.JSONDecodeError: "json_decode_error",
+        requests.RequestException: "source_request_error",
+        TypeError: "type_error",
+        ValueError: "value_error",
+    }
+    diagnostic_code = next(
+        (
+            code
+            for exception_class, code in diagnostic_codes.items()
+            if isinstance(error, exception_class)
+        ),
+        "unexpected_exception",
+    )
+    cause_codes = {
+        DatabaseWriteOutcomeUnknown: "database_write_outcome_unknown",
+        DatabaseAPIError: "database_api_error",
+        InvalidControlledRun: "invalid_controlled_run",
+        ScheduledStagingIdentityAmbiguous: "scheduled_staging_identity_ambiguous",
+        HarvesterPartialError: "harvester_partial_error",
+        HarvesterRunError: "harvester_run_error",
+        TimeoutError: "timeout",
+        OSError: "os_error",
+        json.JSONDecodeError: "json_decode_error",
+        requests.RequestException: "source_request_error",
+        TypeError: "type_error",
+        ValueError: "value_error",
+    }
+    cause_code = next(
+        (
+            code
+            for exception_class, code in cause_codes.items()
+            if isinstance(cause, exception_class)
+        ),
+        "none" if cause is None else "unexpected_exception",
+    )
+    diagnostic_table = getattr(error, "table", None)
+    diagnostic_status = getattr(error, "status_code", None)
+    cause_table = getattr(cause, "table", None) if isinstance(cause, DatabaseAPIError) else None
+    cause_status = getattr(cause, "status_code", None) if isinstance(cause, DatabaseAPIError) else None
+    if diagnostic_table not in _FG2_DIAGNOSTIC_TABLES:
+        diagnostic_table = cause_table
+    if (
+        not isinstance(diagnostic_status, int)
+        or isinstance(diagnostic_status, bool)
+        or not 100 <= diagnostic_status <= 599
+    ):
+        diagnostic_status = cause_status
+
+    # Preserve the historical fixture-trace exception class separately from
+    # the more specific operational diagnostic code below.
+    trace_exception_types = {
+        DatabaseWriteOutcomeUnknown: "database_write_outcome_unknown",
+        DatabaseAPIError: "database_api_error",
+        InvalidControlledRun: "invalid_controlled_run",
+        HarvesterRunError: "harvester_run_error",
+        TimeoutError: "timeout",
+        OSError: "os_error",
+        json.JSONDecodeError: "json_decode_error",
+        TypeError: "type_error",
+        ValueError: "value_error",
+    }
+    trace_exception_type = next(
+        (
+            name
+            for exception_class, name in trace_exception_types.items()
+            if isinstance(error, exception_class)
+        ),
+        "other",
+    )
+    trace_reason_code = "unclassified_failure"
+    cause_message = str(cause) if isinstance(cause, DatabaseAPIError) else ""
+    if (
+        isinstance(cause, DatabaseAPIError)
+        and getattr(cause, "table", None) == "staging_raw"
+        and re.match(r"^DB patch expected exactly one row for staging_raw, got 0(?:\s|$)", cause_message)
+    ):
+        trace_reason_code = "cas_exact_one_zero_rows"
+    elif type(error) is HarvesterRunError:
+        safe_harvester_errors = {
+            "pending promotion result is ambiguous": "pending_promotion_payload_mismatch",
+            "scheduled sitemap window plan drifted": "scheduled_sitemap_window_plan_drift",
+            "scheduled sitemap window already claimed": "scheduled_sitemap_window_already_claimed",
+            "scheduled sitemap completed detail drifted": "scheduled_sitemap_completed_detail_drift",
+            "scheduled sitemap detail outside continuation plan": "scheduled_sitemap_detail_outside_plan",
+        }
+        trace_reason_code = safe_harvester_errors.get(str(error), trace_reason_code)
+    if trace_reason_code != "unclassified_failure":
+        diagnostic_code = trace_reason_code
+
     trace_path = os.getenv("FG2_FIXTURE_TRACE_FAILURE_FILE")
     if trace_path:
-        cause = getattr(error, "__cause__", None)
-        cause_message = str(cause) if isinstance(cause, DatabaseAPIError) else ""
-        reason_code = "unclassified_failure"
-        if (
-            isinstance(cause, DatabaseAPIError)
-            and getattr(cause, "table", None) == "staging_raw"
-            and re.match(r"^DB patch expected exactly one row for staging_raw, got 0(?:\s|$)", cause_message)
-        ):
-            reason_code = "cas_exact_one_zero_rows"
-        elif type(error) is HarvesterRunError and str(error) == "pending promotion result is ambiguous":
-            reason_code = "pending_promotion_payload_mismatch"
-        reason_code = reason_code if reason_code in _FG2_TRACE_REASON_CODES else "unclassified_failure"
+        reason_code = trace_reason_code
 
-        exception_types = {
-            DatabaseWriteOutcomeUnknown: "database_write_outcome_unknown",
-            DatabaseAPIError: "database_api_error",
-            InvalidControlledRun: "invalid_controlled_run",
-            HarvesterRunError: "harvester_run_error",
-            TimeoutError: "timeout",
-            OSError: "os_error",
-            json.JSONDecodeError: "json_decode_error",
-            TypeError: "type_error",
-            ValueError: "value_error",
-        }
-        exception_type = next(
-            (safe_name for exception_class, safe_name in exception_types.items()
-             if isinstance(error, exception_class)),
-            "other",
-        )
+        exception_type = trace_exception_type
         cause_type = (
             "database_write_outcome_unknown"
             if isinstance(cause, DatabaseWriteOutcomeUnknown)
@@ -545,9 +709,14 @@ def _emit_failure_for_exception(phase, error):
                 )
         except OSError:
             pass
-    table = getattr(error, "table", None)
-    http_status = getattr(error, "status_code", None)
-    _emit_fg2_diagnostic(phase, category, table=table, http_status=http_status)
+    _emit_fg2_diagnostic(
+        phase,
+        category,
+        table=diagnostic_table,
+        http_status=diagnostic_status,
+        diagnostic_code=diagnostic_code,
+        cause_code=cause_code,
+    )
 
 
 class UniversalHarvester:
@@ -2002,6 +2171,7 @@ class UniversalHarvester:
                 ):
                     raise HarvesterRunError("approved staging URL identity changed before promotion")
         patch_payload["url"] = expected_staging_url
+        receipt = patch_payload.get("fg2_sitemap_pending_receipt")
         filters = (
             f"id=eq.{quote(str(expected_id), safe='')}"
             f"&institution_id=eq.{quote(str(self.institution['id']), safe='')}"
@@ -2022,6 +2192,7 @@ class UniversalHarvester:
                 and candidate.get("url") == patch_payload.get("url")
                 and normalize_url(candidate.get("url") or "") == normalize_url(item["url"])
                 and candidate.get("content_hash") == item.get("content_hash")
+                and (receipt is None or candidate.get("fg2_sitemap_pending_receipt") == receipt)
                 and all(candidate.get(field) == patch_payload.get(field)
                         for field in ("effective_url", "canonical_url") if field in patch_payload)
             )
@@ -2037,7 +2208,10 @@ class UniversalHarvester:
                 rows = self.db.select_pipeline_raise(
                     "staging_raw",
                     filters=f"id=eq.{quote(str(expected_id), safe='')}",
-                    columns="id,url,status,institution_id,content_hash,effective_url,canonical_url",
+                    columns=(
+                        "id,url,status,institution_id,content_hash,effective_url,canonical_url"
+                        + (",fg2_sitemap_pending_receipt" if receipt is not None else "")
+                    ),
                     limit=2,
                 )
             except Exception as read_error:
@@ -2527,29 +2701,46 @@ class UniversalHarvester:
                 # partial links are queued. Scheduled mode preserves links
                 # already read before its run budget is exhausted.
                 return []
+            if (
+                getattr(self, "scheduled_cohort", False)
+                and getattr(self, "_controlled_manifest", None) is not None
+                and self._gate_enabled("pipeline_enabled")
+                and not stop_reason
+                and not getattr(self, "sitemap_budget_reached", False)
+                and self._discovery_fetch_successes
+            ):
+                candidates = list(dict.fromkeys(
+                    normalize_url(link) for link in sitemap_links if self._is_valid_crawl_url(link)
+                ))
+                sitemap_links = self._prepare_sitemap_window(candidates)
+            selected_urls = []
             for link in sitemap_links:
                 if self.check_time_guard() or not self._can_discover_more():
                     break
                 if not self._is_valid_crawl_url(link):
                     continue
                 normalized = normalize_url(link)
-                if normalized in existing_urls:
-                    existing = self._staging_rows_by_url.get(normalized, {})
-                    if existing.get("status") == DISCOVERED_STATUS:
-                        if not self._mark_controlled_url_examined(normalized):
-                            break
-                        row = self._save_discovered_url(normalized)
-                        if row["status"] == DISCOVERED_STATUS:
-                            self.course_urls.add(normalized)
-                    else:
-                        self._record_existing_staging_blocker(normalized)
-                    continue
+                # Existing sitemap URLs use the same ownership, alias and CAS
+                # refresh contract as hardcoded/catalog discovery. Protected
+                # rows still return their original status from this helper.
+                was_already_counted = (
+                    normalized in self.course_urls
+                    or normalized in self._controlled_examined_urls
+                )
                 if not self._mark_controlled_url_examined(normalized):
                     break
                 row = self._queue_discovered_candidate(normalized)
                 if row["status"] == DISCOVERED_STATUS:
                     self.course_urls.add(normalized)
-            return self._limit_urls(self._merge_resumable_urls(self.course_urls))
+                    selected_urls.append(normalized)
+                elif self.controlled and not was_already_counted:
+                    # Protected or ambiguous staging identities do not trigger
+                    # a course-detail request. Keep their blocker/alias evidence,
+                    # but return the reservation so later eligible sitemap URLs
+                    # can still use this window's bounded transport budget.
+                    self._controlled_examined_urls.discard(normalized)
+            chosen_urls = selected_urls if hasattr(self, "_sitemap_window_plan") else self.course_urls
+            return self._limit_urls(self._merge_resumable_urls(chosen_urls))
 
         if discovery_mode == 'hardcoded_urls':
             hardcoded_result = await self.discover_hardcoded_urls()
@@ -3230,7 +3421,8 @@ class UniversalHarvester:
                 if owner != self.institution.get("id"):
                     raise HarvesterRunError(f"cross-institution URL collision for {normalized}")
                 if status in PROTECTED_STAGING_STATUSES and status != "processed":
-                    self._record_refresh_blocker(row)
+                    if not self._recover_sitemap_pending(row, normalized):
+                        self._record_refresh_blocker(row)
                     return {"id": row["id"], "url": normalized, "status": status}
         course = self._course_for_refresh(normalized) if self.controlled else {}
         if self.controlled and self.approved_lot is not None:
@@ -3406,6 +3598,252 @@ class UniversalHarvester:
         })
         return promoted
 
+    def _patch_sitemap_window(self, expected, target):
+        institution_id = self.institution["id"]
+        if not self._sitemap_window_row_exists:
+            if target is None:
+                return
+            [row] = self.db.insert_once_raise(
+                "fg2_sitemap_windows", {"id": institution_id, "state": target}
+            )
+            self._sitemap_window_row_exists = True
+        else:
+            filters = f"id=eq.{quote(str(institution_id), safe='')}"
+            filters += (
+                "&state=is.null" if expected is None else
+                f"&state->>token=eq.{quote(expected['token'], safe='')}"
+            )
+            row = self.db.patch_exact_one_raise(
+                "fg2_sitemap_windows", filters=filters, data={"state": target},
+                expected_id=institution_id,
+            )
+        if row.get("id") != institution_id or row.get("state") != target:
+            raise HarvesterRunError("scheduled sitemap window CAS did not persist")
+
+    def _sitemap_progress_proof(self, url, staging_id, *, require_downstream=False, course_id=None):
+        owner = self.institution["id"]
+        targets = self.db.select_pipeline_raise(
+            "staging_raw",
+            filters=f"id=eq.{quote(str(staging_id), safe='')}",
+            columns="id,url,status,institution_id,content_hash,effective_url,canonical_url",
+            limit=2,
+        )
+        if len(targets) != 1 or targets[0].get("institution_id") != owner:
+            raise HarvesterRunError("scheduled sitemap window target identity drifted")
+        target = targets[0]
+        rows = self._scheduled_staging_alias_inventory(
+            [url, target.get("url"), target.get("effective_url"), target.get("canonical_url")],
+            course_aliases=True, error_context="window",
+        )
+        if not rows or len(rows) > 2 or any(row.get("institution_id") != owner for row in rows):
+            raise HarvesterRunError("scheduled sitemap window staging ownership drifted")
+        matches = [row for row in rows if row.get("id") == staging_id]
+        if len(matches) != 1 or matches[0] != target or target.get("status") not in {"pending", "processed"}:
+            raise HarvesterRunError("scheduled sitemap window staging identity drifted")
+        if require_downstream:
+            selected = matches[0]
+            if selected["status"] != "processed":
+                raise HarvesterRunError("scheduled sitemap window prior detail is still pending")
+            canonical = normalize_url(selected.get("canonical_url") or selected.get("effective_url") or url)
+            expected_url = course_identity_url(canonical)
+            clean = self.db.select_pipeline_raise(
+                "cleansed_programs",
+                filters=f"staging_id=eq.{quote(str(staging_id), safe='')}",
+                columns="id,staging_id,institution_id,url,status", limit=3,
+            )
+            if any(row.get("institution_id") != owner for row in clean):
+                raise HarvesterRunError("scheduled sitemap window has foreign cleansed lineage")
+            current_clean = [row for row in clean if course_identity_url(row.get("url") or "") == expected_url]
+            if len(clean) >= 3 or len(current_clean) != 1 or current_clean[0].get("status") != "enriched":
+                raise HarvesterRunError("scheduled sitemap window cleansed lineage drifted")
+            enriched = self.db.select_pipeline_raise(
+                "enriched_programs",
+                filters=f"cleansed_id=eq.{quote(str(current_clean[0]['id']), safe='')}",
+                columns="id,cleansed_id,institution_id,url,status", limit=2,
+            )
+            if (
+                len(enriched) != 1
+                or enriched[0].get("institution_id") != owner
+                or enriched[0].get("status") != "synced"
+                or course_identity_url(enriched[0].get("url") or "") != expected_url
+            ):
+                raise HarvesterRunError("scheduled sitemap window synced lineage drifted")
+            # Sync preserves an existing course URL during fill-only writes,
+            # even when the current cleansed/enriched identity is canonical.
+            identities = [self._course_for_refresh(alias).get("course_id") for alias in dict.fromkeys(
+                (canonical, normalize_url(selected["url"]))
+            )]
+            resolved = {identity for identity in identities if identity is not None}
+            if len(resolved) != 1 or (course_id is not None and resolved != {course_id}):
+                raise HarvesterRunError("scheduled sitemap window course identity drifted")
+        return stable_json_sha256([
+            {**{field: row.get(field) for field in (
+                "id", "institution_id", "url", "effective_url", "canonical_url", "content_hash"
+            )}, "state": "promoted" if row["id"] == staging_id else row.get("status")}
+            for row in rows
+        ])
+
+    def _prepare_sitemap_window(self, urls):
+        context = self._sitemap_receipt_context()
+        binding = stable_json_sha256({
+            "institution_id": self.institution["id"],
+            "website_url": self.institution["website_url"],
+            "source_sha": context["source_sha"],
+            "profile_sha256": context["profile_sha256"],
+            "seeds_sha256": context["seeds_sha256"],
+            "details": urls,
+        })
+        institution_id = self.institution["id"]
+        rows = self.db.select_service_raise(
+            "fg2_sitemap_windows", filters=f"id=eq.{quote(str(institution_id), safe='')}",
+            columns="id,state", limit=2,
+        )
+        if len(rows) > 1 or (rows and rows[0].get("id") != institution_id):
+            raise HarvesterRunError("scheduled sitemap window institution changed")
+        self._sitemap_window_row_exists = bool(rows)
+        current = rows[0]["state"] if rows else None
+        self._sitemap_window_plan = {url_sha256(url): url for url in urls}
+        self._sitemap_window_binding = binding
+        self._sitemap_window_completed = {}
+        self._sitemap_window_claim = None
+        if current is None:
+            return urls
+        now = datetime.now(timezone.utc)
+        if (
+            current.get("version") != 1 or current.get("binding") != binding
+            or not isinstance(current.get("completed"), dict)
+        ):
+            raise HarvesterRunError("scheduled sitemap window plan drifted")
+        if current.get("claimed_until") and datetime.fromisoformat(current["claimed_until"]) > now:
+            raise HarvesterRunError("scheduled sitemap window already claimed")
+        for digest, proof in current["completed"].items():
+            url = self._sitemap_window_plan.get(digest)
+            if not url or self._sitemap_progress_proof(
+                url, proof["staging_id"], require_downstream=True, course_id=proof.get("course_id")
+            ) != proof["identity_sha256"]:
+                raise HarvesterRunError("scheduled sitemap completed detail drifted")
+        claim = {
+            **current, "token": uuid4().hex,
+            "claimed_until": (now + timedelta(hours=6)).isoformat(),
+        }
+        self._patch_sitemap_window(current, claim)
+        self._sitemap_window_claim = claim
+        self._sitemap_window_completed = dict(current["completed"])
+        return [url for url in urls if url_sha256(url) not in self._sitemap_window_completed]
+
+    def _record_sitemap_window_detail(self, url, promoted):
+        if not hasattr(self, "_sitemap_window_plan"):
+            return
+        digest = url_sha256(url)
+        if digest not in self._sitemap_window_plan:
+            raise HarvesterRunError("scheduled sitemap detail outside continuation plan")
+        if promoted.get("status") not in {"pending", "processed"}:
+            return
+        staging_id = promoted["id"]
+        manifest = FG2CohortManifest.load(self.cohort_manifest_path, allow_empty=True).payload
+        entry = next((row for row in manifest["entries"] if row["staging_id"] == staging_id), None)
+        self._sitemap_window_completed[digest] = {
+            "staging_id": staging_id,
+            "course_id": entry.get("course_id") if entry else None,
+            "identity_sha256": self._sitemap_progress_proof(url, staging_id),
+        }
+
+    def _save_sitemap_window(self, *, deferred):
+        if not hasattr(self, "_sitemap_window_plan"):
+            return
+        claim = self._sitemap_window_claim
+        if not deferred and claim is None:
+            return
+        completed = self._sitemap_window_completed
+        remaining = self._sitemap_window_plan.keys() - completed.keys()
+        target = None
+        if remaining:
+            target = {
+                "version": 1, "binding": self._sitemap_window_binding,
+                "token": uuid4().hex, "claimed_until": None, "completed": completed,
+            }
+        self._patch_sitemap_window(claim, target)
+
+    def _sitemap_receipt_context(self):
+        if not (
+            self.controlled
+            and getattr(self, "scheduled_cohort", False)
+            and getattr(self, "discovery_mode", None) == "sitemap_bfs"
+        ):
+            return None
+        manifest = self._controlled_manifest.payload
+        return {
+            "schema_version": 1,
+            "run_id": manifest["run_id"],
+            "source_sha": manifest["source_sha"],
+            "profile_sha256": self.institution["_controlled_profile_sha256"],
+            "seeds_sha256": stable_json_sha256(list(self.controlled_seed_urls)),
+        }
+
+    def _recover_sitemap_pending(self, row, url):
+        context = self._sitemap_receipt_context()
+        if context is None or row["status"] != "pending":
+            return False
+        matches = self.db.select_pipeline_raise(
+            "staging_raw",
+            filters=f"id=eq.{quote(str(row['id']), safe='')}",
+            columns="id,url,status,institution_id,content_hash,effective_url,canonical_url,fg2_sitemap_pending_receipt",
+            limit=2,
+        )
+        if len(matches) != 1 or any(matches[0].get(key) != row.get(key) for key in (
+            "id", "url", "status", "institution_id", "content_hash", "effective_url", "canonical_url"
+        )):
+            raise HarvesterRunError("scheduled sitemap pending identity drifted")
+        receipt = matches[0].get("fg2_sitemap_pending_receipt")
+        if receipt is None:
+            return False
+        if not isinstance(receipt, dict) or receipt.get("context") != context:
+            return False
+        entry = receipt.get("entry")
+        discovery = receipt.get("discovery")
+        if not isinstance(entry, dict) or not isinstance(discovery, dict):
+            raise HarvesterRunError("scheduled sitemap receipt is malformed")
+        expected = {
+            "institution_id": self.institution["id"],
+            "staging_id": row["id"],
+            "url_sha256": url_sha256(row["url"]),
+        }
+        aliases = (row["url"], row.get("effective_url"), row.get("canonical_url"))
+        inventory = self._scheduled_staging_alias_inventory(
+            aliases, course_aliases=True, error_context="receipt"
+        )
+        if (
+            any(entry.get(key) != value or discovery.get(key) != value for key, value in expected.items())
+            or entry.get("content_sha256") != row["content_hash"]
+            or entry.get("cleansed_url_sha256") != cleansed_url_sha256_for_record(
+                url, effective_url=row.get("effective_url"), canonical_url=row.get("canonical_url")
+            )
+            or receipt.get("aliases_sha256") != stable_json_sha256(list(aliases))
+            or len(inventory) != 1
+            or any(inventory[0].get(key) != row.get(key) for key in (
+                "id", "url", "status", "institution_id", "content_hash", "effective_url", "canonical_url"
+            ))
+            or row.get("institution_id") != expected["institution_id"]
+        ):
+            raise HarvesterRunError("scheduled sitemap receipt identity drifted")
+        course = self._course_for_refresh(url)
+        if (
+            entry.get("kind") != course.get("kind")
+            or entry.get("course_id") != course.get("course_id")
+            or discovery.get("kind") != entry["kind"]
+            or discovery.get("course_id") != entry.get("course_id")
+        ):
+            raise HarvesterRunError("scheduled sitemap receipt course drifted")
+        append_manifest_discovery_row(self.cohort_manifest_path, discovery)
+        manifest = FG2CohortManifest.load(self.cohort_manifest_path, allow_empty=True).payload
+        existing = [record for record in manifest["entries"] if record["staging_id"] == row["id"]]
+        if existing and existing != [entry]:
+            raise HarvesterRunError("scheduled sitemap receipt conflicts with manifest")
+        if not existing:
+            append_manifest_entry(self.cohort_manifest_path, entry)
+            self._recovered_sitemap_pending = getattr(self, "_recovered_sitemap_pending", 0) + 1
+        return True
+
     def _save_to_staging(self, item):
         normalized_url = normalize_url(item.get("url") or "")
         row = self._discovered_rows_by_url.get(normalized_url)
@@ -3445,6 +3883,23 @@ class UniversalHarvester:
                 "content_sha256": item["content_hash"],
                 "kind": row.get("kind") or "new_discovery",
             }
+        context = self._sitemap_receipt_context()
+        if context is not None and manifest_entry is not None:
+            discovery = {
+                key: manifest_entry[key]
+                for key in ("institution_id", "staging_id", "url_sha256", "kind", "course_id")
+            }
+            discovery["initial_status"] = row.get("original_status") or DISCOVERED_STATUS
+            if discovery["initial_status"] == "processed":
+                discovery["content_sha256"] = row["previous_content_hash"]
+            item = {**item, "fg2_sitemap_pending_receipt": {
+                "context": context,
+                "entry": manifest_entry,
+                "discovery": discovery,
+                "aliases_sha256": stable_json_sha256([
+                    manifest_url, item.get("effective_url"), item.get("canonical_url")
+                ]),
+            }}
         promoted = self._promote_discovered_to_pending(row, item)
         if manifest_entry is not None and promoted.get("status") == "pending":
             append_manifest_entry(self.cohort_manifest_path, manifest_entry)
@@ -3626,7 +4081,7 @@ async def main(argv=None):
             return 0
 
         failures = []
-        promoted_count = 0
+        promoted_count = getattr(harvester, "_recovered_sitemap_pending", 0)
         phase = "course_detail"
         async with AsyncSession() as session:
             for i, url in enumerate(urls):
@@ -3655,17 +4110,34 @@ async def main(argv=None):
                         item["status"] = "pending"
                         phase = "staging_write"
                         promoted = harvester._save_to_staging(item)
+                        if hasattr(harvester, "_sitemap_window_plan"):
+                            harvester._record_sitemap_window_detail(url, promoted)
                         if promoted.get("status") == "pending":
                             promoted_count += 1
                 except Exception as exc:
-                    _emit_failure_for_exception(phase, exc)
+                    expected_controlled_stop = _is_expected_controlled_stop_error(exc, harvester)
+                    if not expected_controlled_stop:
+                        _emit_failure_for_exception(phase, exc)
                     failures.append((url, type(exc).__name__))
-                    logger.error(f"Partial harvesting failure for {_safe_url_label(url)}: {type(exc).__name__}")
+                    if expected_controlled_stop:
+                        logger.info(
+                            "FG2 detail stopped by the active bounded control: reason=%s",
+                            harvester.controlled_stop_reason_code,
+                        )
+                    else:
+                        logger.error(
+                            f"Partial harvesting failure for {_safe_url_label(url)}: {type(exc).__name__}"
+                        )
                     if harvester.controlled_stop_reason:
                         break
                 finally:
                     if page:
                         await harvester._close_browser_page(page)
+
+        if hasattr(harvester, "_sitemap_window_plan"):
+            harvester._save_sitemap_window(deferred=(
+                harvester.controlled_stop_reason == "RunBudgetExceeded"
+            ))
 
         if failures:
             if harvester.controlled_stop_reason and not cohort_scoped:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
+from urllib.parse import urlsplit
 import os
 import runpy
 import sys
@@ -59,6 +61,24 @@ def export_manifest_for_host() -> None:
     print("phase=manifest_export|result=PASS|binding=local_workflow_handoff|mode=0644")
 
 
+def assert_current_selection(plan: dict, rows: list[dict], allowed_hosts: set[str]) -> None:
+    """Compare the actual runtime selection before the master starts any worker."""
+    def binding(items, runtime=False):
+        return [(
+            str(x.get("id" if runtime else "institution_id", "")).lower(),
+            x.get("_controlled_profile_sha256" if runtime else "profile_sha256"),
+            x.get("_controlled_seed_sha256" if runtime else "seed_sha256"),
+            x.get("_controlled_seed_urls" if runtime else "seed_urls"),
+        ) for x in items]
+    if binding(plan.get("selected", [])) != binding(rows, True):
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=natural_selection_drift")
+    for row in rows:
+        for url in row.get("_controlled_seed_urls", []):
+            if urlsplit(url).hostname not in allowed_hosts:
+                raise SystemExit("phase=selection_pre_egress|result=FAIL|code=host_not_authorized")
+    print("phase=selection_pre_egress|result=PASS|clock=runtime_current|external_requests=0")
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         raise SystemExit("phase=entrypoint|result=FAIL|code=missing_target")
@@ -89,6 +109,35 @@ def main() -> None:
                 raise SystemExit("phase=entrypoint|result=FAIL|code=sync_fixture_entrypoint_unavailable")
             worker_class._fg2_fixture_provider_allowed = True
             entrypoint_main()
+        elif script_path.name == "master_orchestrator.py" and os.environ.get("FG2_REAL_EGRESS_MODE") == "1":
+            plan = json.loads(Path(os.environ["FG2_291_SELECTOR"]).read_text())
+            allowed = set(os.environ["FG2_REAL_WEB_HOSTS"].split(","))
+            namespace = runpy.run_path(str(script_path), run_name="fg2_local_master")
+            entrypoint = namespace["main"]
+            original = entrypoint.__globals__["get_institutions"]
+            def guarded_selection(*args, **kwargs):
+                rows = original(*args, **kwargs)
+                assert_current_selection(plan, rows, allowed)
+                return rows
+            entrypoint.__globals__["get_institutions"] = guarded_selection
+            raise SystemExit(entrypoint())
+        elif (
+            script_path.name == "master_orchestrator.py"
+            and os.environ.get("FG2_FIXTURE_SITEMAP_WINDOW_CLOCK") == "later"
+            and os.environ.get("FG2_FIXTURE_PROVIDER_ADAPTER") == "1"
+        ):
+            from datetime import datetime, timedelta, timezone
+
+            namespace = runpy.run_path(str(script_path), run_name="fg2_fixture_sitemap_window")
+            entrypoint = namespace["main"]
+            selector = entrypoint.__globals__["get_institutions"]
+
+            def select_in_later_window(*args, **kwargs):
+                kwargs["now"] = datetime.now(timezone.utc) + timedelta(days=4)
+                return selector(*args, **kwargs)
+
+            entrypoint.__globals__["get_institutions"] = select_in_later_window
+            raise SystemExit(entrypoint())
         else:
             runpy.run_path(str(script_path), run_name="__main__")
     except SystemExit as exc:

@@ -92,6 +92,18 @@ APPROVED_BEARERS = {
         "provider_env": "GITHUB_TOKEN",
         "derivation_marker": "GITHUB_TOKEN: ${{ github.token }}",
     },
+    "scripts/security/fetch_h2_v1_job_log_markers.py": {
+        "identities": {"token"},
+        "provider": "github-actions-api",
+        "provider_marker": 'API_ORIGIN = "https://api.github.com"',
+        "provider_env": "GITHUB_TOKEN",
+        "derivation_marker": 'os.environ.get("GITHUB_TOKEN", "")',
+        "required_markers": (
+            'api_url = f"{API_ORIGIN}/repos/{repository}/actions/jobs/{job_id}/logs"',
+            '"Authorization": f"Bearer {token}"',
+            'download_request = Request(download_url, headers={"Accept": "text/plain"})',
+        ),
+    },
     ".github/workflows/fg2-fill-only-recovery.yml": {
         "identities": {"token"},
         "provider": "github-actions-api",
@@ -176,6 +188,7 @@ APPROVED_BEARERS = {
 
 APPROVED_BEARER_TEST_LITERALS = {
     "tests/test_frontend_public_surfaces_playwright.py": {"blocked"},
+    "tests/test_h2_v1_job_log_fetcher.py": {"github-app-token-never-returned"},
     # This generated JWT exists only for the isolated PG17/PostgREST harness;
     # its single construction and local proxy path are pinned below.
     "tests/h3req1_pipeline_postgrest_pg17_integration.py": {"token"},
@@ -189,6 +202,19 @@ APPROVED_BEARER_TEST_LITERALS = {
 }
 
 APPROVED_TEST_BEARER_TRANSPORTS = {
+    "tests/test_h2_v1_job_log_fetcher.py": {
+        "identity": "github-app-token-never-returned",
+        "expected_occurrences": 1,
+        "required_markers": (
+            'API_ORIGIN, fetch_h2_v1_job_log_markers',
+            'f"https://api.github.com/repos/romelhc95/studiamatch/actions/jobs/{job_id}/logs"',
+            'self.assertEqual(request.get_header("Authorization"), "Bearer github-app-token-never-returned")',
+            'for request, _timeout in (opener.requests[1], opener.requests[3], opener.requests[5]):',
+            'self.assertIsNone(request.get_header("Authorization"))',
+            'request.full_url.startswith("https://signed.example.test/")',
+            'request.full_url.startswith("https://api.github.com/repos/")',
+        ),
+    },
     "tests/h3req1_pipeline_postgrest_pg17_integration.py": {
         "identity": "token",
         "expected_occurrences": 1,
@@ -532,6 +558,11 @@ def _bearer_source_findings(relative: str, source: str) -> tuple[list[str], bool
             or provider_contract.get("provider_marker") not in source
         ):
             findings.append(f"{relative}: approved provider marker is absent for {identity}")
+        findings.extend(
+            f"{relative}: approved provider transport marker missing for {identity}"
+            for marker in provider_contract.get("required_markers", ())
+            if marker not in source
+        )
         if (
             not provider_contract.get("provider_env")
             or provider_contract["provider_env"] not in source
@@ -1201,6 +1232,48 @@ def test_bearer_contract_rejects_wrong_provider_host_and_unapproved_identity():
     unauthorized = source + '\nheaders = {"Authorization": f"Bearer UNAPPROVED_TOKEN"}\n'
     identity_findings, _ = _bearer_source_findings(relative, unauthorized)
     assert any("unapproved Bearer identity UNAPPROVED_TOKEN" in item for item in identity_findings)
+
+
+def test_h2_job_log_bearer_is_pinned_to_github_api_and_exact_log_path():
+    relative = "scripts/security/fetch_h2_v1_job_log_markers.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+    baseline_findings, has_bearer = _bearer_source_findings(relative, source)
+    assert has_bearer
+    assert baseline_findings == []
+
+    wrong_host = source.replace('API_ORIGIN = "https://api.github.com"', 'API_ORIGIN = "https://egress.invalid"')
+    host_findings, _ = _bearer_source_findings(relative, wrong_host)
+    assert any("approved provider marker is absent" in item for item in host_findings)
+
+    wrong_path = source.replace(
+        '/repos/{repository}/actions/jobs/{job_id}/logs',
+        '/repos/{repository}/contents/{job_id}',
+    )
+    path_findings, _ = _bearer_source_findings(relative, wrong_path)
+    assert any("approved provider transport marker missing" in item for item in path_findings)
+
+    wrong_token = source + '\nheaders = {"Authorization": f"Bearer WRONG_GITHUB_TOKEN"}\n'
+    token_findings, _ = _bearer_source_findings(relative, wrong_token)
+    assert any("unapproved Bearer identity WRONG_GITHUB_TOKEN" in item for item in token_findings)
+
+
+def test_h2_job_log_test_fixture_rejects_unapproved_token_identity_and_transport_drift():
+    relative = "tests/test_h2_v1_job_log_fetcher.py"
+    source = (ROOT / relative).read_text(encoding="utf-8-sig")
+    baseline_findings, has_bearer = _bearer_source_findings(relative, source)
+    assert has_bearer
+    assert baseline_findings == []
+
+    wrong_host_expectation = source.replace(
+        'request.full_url.startswith("https://api.github.com/repos/")',
+        'request.full_url.startswith("https://egress.invalid/repos/")',
+    )
+    host_findings, _ = _bearer_source_findings(relative, wrong_host_expectation)
+    assert any("test bearer transport marker missing" in item for item in host_findings)
+
+    unauthorized = source + '\nheaders = {"Authorization": "Bearer UNLISTED_FIXTURE_TOKEN"}\n'
+    identity_findings, _ = _bearer_source_findings(relative, unauthorized)
+    assert any("path is not approved for Bearer auth" in item for item in identity_findings)
 
 
 def test_bearer_test_transport_rejects_wrong_host_and_new_identity():

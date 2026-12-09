@@ -40,7 +40,9 @@ def captured_routes(artifact_dir: Path, snapshot: dict, selector: dict) -> dict:
     ledger = [json.loads(line) for line in (phase / "egress-ledger.jsonl").read_text().splitlines()]
     bodies = {}
     candidates = set()
-    for source in selector["selected"]:
+    original_selector = os.environ.get("FG2_CAPTURED_WEB_ORIGINAL_SELECTOR")
+    captured_sources = json.loads(Path(original_selector).read_bytes())["selected"] if original_selector else []
+    for source in [*selector["selected"], *captured_sources]:
         candidates.update(source["seed_urls"])
     for row in snapshot.get("staging", []):
         candidates.update(row[k] for k in ("url", "canonical_url", "effective_url") if row.get(k))
@@ -202,6 +204,17 @@ def main() -> int:
     captured_dir = os.environ.get("FG2_CAPTURED_WEB_ARTIFACT_DIR")
     if captured_dir:
         responses = captured_routes(Path(captured_dir), snapshot, selector)
+        supplement = os.environ.get("FG2_CAPTURED_WEB_SUPPLEMENT")
+        if supplement:
+            raw = Path(supplement).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != os.environ.get("FG2_CAPTURED_WEB_SUPPLEMENT_SHA256"):
+                raise ValueError("capture supplement digest mismatch")
+            extra = json.loads(raw)
+            if any(not url.startswith("https://www.certus.edu.pe/") for url in extra):
+                raise ValueError("capture supplement origin mismatch")
+            if any(url in responses and responses[url] != route for url, route in extra.items()):
+                raise ValueError("capture supplement conflicts with original")
+            responses.update({url: {**route, "certus_capture": True} for url, route in extra.items()})
         page_count = sum(row["status"] == 200 for row in responses.values())
         redirect_count = sum(row["status"] == 301 for row in responses.values())
     encoded = json.dumps(responses, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")

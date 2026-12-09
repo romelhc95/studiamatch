@@ -485,6 +485,7 @@ def test_shared_budget_postflight_reports_aggregate_reservations(tmp_path):
         "www.newhorizons.edu.pe",
         "www.ulima.edu.pe",
         "posgrado.utec.edu.pe",
+        "www.certus.edu.pe",
     }
     policy = make_shared_policy(
         tmp_path, reservation, identity=identity, phase=phase, hosts=real_hosts,
@@ -1460,7 +1461,7 @@ def test_two_pass_effect_bindings_admit_only_the_rehearsed_budgets():
     rejected = [
         (
             "harvest_phase_effect_policy_invalid",
-            {**accepted[0], "max_web_requests": SCHEDULED_FIRST_PASS_WEB_BUDGET[0] + 1},
+            {**accepted[0], "max_web_requests": SCHEDULED_FIRST_PASS_WEB_BUDGET[0] - 1},
         ),
         (
             "harvest_phase_effect_policy_invalid",
@@ -1626,6 +1627,7 @@ def test_rehearsal_budget_rejects_unfrozen_provider_workload_before_sender(tmp_p
     expected_code = (
         "selected_hosts_outside_effect_freeze"
         if drift == "allowed_host"
+        else "provider_discovery_bound_missing" if drift == "profile_mode"
         else "provider_workload_profile_or_seed_drift"
     )
     assert f"code={expected_code}" in preflight.stderr
@@ -1747,7 +1749,7 @@ def test_real_effect_ledger_enforces_rehearsal_web_and_provider_caps(tmp_path):
 
     allowed_web = [
         {"event": "public_web_request_started", "host": host}
-        for host in ("cibertec.edu.pe", "newhorizons.edu.pe", "lima.edu.pe", "utec.edu.pe")
+        for host in ("cibertec.edu.pe", "newhorizons.edu.pe", "lima.edu.pe", "utec.edu.pe", "certus.edu.pe")
         for _ in range(SCHEDULED_FIRST_PASS_WEB_BUDGET[1])
     ]
     at_total_cap = run("scheduled_harvest_first_pass", allowed_web, "web-at-cap")
@@ -1788,8 +1790,8 @@ def test_real_effect_ledger_enforces_rehearsal_web_and_provider_caps(tmp_path):
     assert "code=provider_effect_cap_exceeded" in too_many_fallback.stderr
 
     # This phase shares its counter across cleansing (1 POST), sync (96 POST/PATCH),
-    # and Admin postflight (2 role/AAL2 RPCs plus 5 queue RPCs): 104 total.
-    assert SCHEDULED_FIRST_PASS_LOCAL_DATABASE_WRITE_BUDGET == 104
+    # and Admin postflight (7 RPCs): 104; ten Certus courses reserve 40 more writes.
+    assert SCHEDULED_FIRST_PASS_LOCAL_DATABASE_WRITE_BUDGET == 144
     local_worker_posts = [
         {"event": "local_database_write_started", "method": "POST", "target": "snapshot_seeded_pg17_postgrest"}
         for _ in range(SCHEDULED_FIRST_PASS_LOCAL_DATABASE_WRITE_BUDGET)

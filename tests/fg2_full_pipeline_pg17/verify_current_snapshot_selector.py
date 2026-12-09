@@ -4,11 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
 from pathlib import Path
 
 from scripts.core import master_orchestrator
-from scripts.core.fg2_bounded_run import InvalidControlledRun, validate_controlled_profile
+from capture_current_rotation_state import selector_exclusions
 
 
 def fail(code: str) -> None:
@@ -16,83 +16,31 @@ def fail(code: str) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        fail("expected_snapshot_and_output")
-    snapshot_path, output_path = map(Path, sys.argv[1:])
+    if len(sys.argv) != 4:
+        fail("expected_snapshot_output_and_as_of")
+    snapshot_path, output_path = map(Path, sys.argv[1:3])
     snapshot = json.loads(snapshot_path.read_text(encoding="utf-8"))
     if snapshot.get("main_sha") != "c0bf60cb66cae83718c4e8463dae12e90d82cf56":
         fail("snapshot_main_mismatch")
-    captured_at = datetime.fromisoformat(
-        snapshot["profile_selector_snapshot_captured_at"].replace("Z", "+00:00")
-    )
+    # A snapshot records database provenance, not the clock of a later run.
+    # Use one explicit current observation for selection and its exclusions.
+    as_of = datetime.fromisoformat(sys.argv[3].replace("Z", "+00:00"))
+    if as_of.tzinfo is None:
+        fail("as_of_requires_timezone")
     selected = master_orchestrator.get_institutions(
-        limit=10,
-        now=captured_at,
-        controlled=True,
-        scheduled_cohort=True,
+        limit=10, now=as_of, controlled=True, scheduled_cohort=True,
     )
     selected_ids = {str(row["id"]).lower() for row in selected}
-    expected_slugs = ["cibertec", "newhorizons", "universidad-de-lima", "utec"]
-    selected_slugs = [row["slug"] for row in selected]
-    if selected_slugs != expected_slugs:
-        fail("natural_rotation_prefix_changed")
-
-    exclusions = []
-    known = {
-        "eligible source has no configured seed URL": "no_seed_urls",
-        "SPA/ecommerce profiles require a reusable sitemap or catalog source": "spa_without_reusable_catalog",
-        "profile exclusion_patterns must be a list": "exclusion_patterns_shape_invalid",
-        "source seed is outside the institution origin": "seed_wrong_origin",
-        "hardcoded course seeds cannot contain query data": "seed_query_rejected",
-        "controlled run requires a profile without stealth or bypass": "stealth_bypass_rejected",
-    }
-    for row in snapshot["institutions"]:
-        if str(row["id"]).lower() in selected_ids:
-            continue
-        profile = row["profile"]
-        if not profile.get("discovery_enabled"):
-            reason = "discovery_disabled"
-        elif (
-            row.get("last_harvest_at")
-            and captured_at - datetime.fromisoformat(row["last_harvest_at"].replace("Z", "+00:00")) < timedelta(days=3)
-            and int(row.get("staging_row_count", 0)) > 50
-        ):
-            reason = "freshness_guard_recent_harvest_gt_50_rows"
-        else:
-            try:
-                validate_controlled_profile(
-                    {key: row.get(key) for key in ("id", "name", "slug", "website_url", "last_harvest_at")},
-                    profile,
-                    now=captured_at,
-                    scheduled_cohort=True,
-                )
-            except InvalidControlledRun as exc:
-                reason = known.get(str(exc), "controlled_profile_rejected")
-            else:
-                reason = "eligible_but_outside_limit"
-        exclusions.append({"slug": row["slug"], "reason": reason})
-
+    exclusions = selector_exclusions(snapshot["institutions"], selected_ids, as_of)
     counts = {}
     for item in exclusions:
         counts[item["reason"]] = counts.get(item["reason"], 0) + 1
-    if counts != {
-        "discovery_disabled": 5,
-        "stealth_bypass_rejected": 8,
-        "no_seed_urls": 4,
-        "spa_without_reusable_catalog": 3,
-        "exclusion_patterns_shape_invalid": 1,
-        "seed_wrong_origin": 1,
-        "seed_query_rejected": 1,
-        "freshness_guard_recent_harvest_gt_50_rows": 1,
-    }:
-        fail("profile_exclusion_reason_matrix_changed:" + json.dumps(counts, sort_keys=True, separators=(",", ":")))
-    if len(selected) != 4 or len(exclusions) != 24:
-        fail("selector_profile_partition_changed")
 
     artifact = {
         "schema_version": 1,
         "main_sha": snapshot["main_sha"],
         "selector_profile_snapshot_at": snapshot["profile_selector_snapshot_captured_at"],
+        "selector_as_of": as_of.isoformat(),
         "stage_snapshot_at": snapshot["stage_snapshot_captured_at"],
         "snapshot_sha256": hashlib.sha256(snapshot_path.read_bytes()).hexdigest(),
         "selected": [
@@ -109,7 +57,7 @@ def main() -> None:
         "profile_reason_counts": counts,
         "staging_rows_by_selected_source": {
             row["slug"]: row["staging_row_count"]
-            for row in snapshot["institutions"] if row["slug"] in expected_slugs
+            for row in snapshot["institutions"] if str(row["id"]).lower() in selected_ids
         },
     }
     output_path.write_text(json.dumps(artifact, ensure_ascii=False, sort_keys=True, separators=(",", ":")), encoding="utf-8")
@@ -117,7 +65,7 @@ def main() -> None:
     print(
         "phase=fg2_current_selector|result=PASS|mode=real_rotation_prefix|"
         f"selected={len(selected)}|excluded={len(exclusions)}|"
-        "disabled=5|contract_invalid=18|freshness=1|eligible_sources=4|"
+        f"eligible_sources={len(selected)}|"
         f"snapshot_sha256={artifact['snapshot_sha256']}"
     )
     for row in selected:

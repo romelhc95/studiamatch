@@ -154,6 +154,9 @@ pg_id="$(docker run --pull=never --detach --name "$pg" --network "$net" --networ
   --mount "type=bind,src=$ROOT/db/migrations/20260826_h2_public_effective_view_public_fields_fix.sql,dst=/fixture/20260826_h2_public_effective_view_public_fields_fix.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260827_h2_pro_expand_schema_compat.sql,dst=/fixture/20260827_h2_pro_expand_schema_compat.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql,dst=/fixture/20261125152449_fg2_enrichment_modality_provenance.sql,readonly" \
+  --mount "type=bind,src=$ROOT/db/migrations/20261120120000_fg2_profile_onboarding_state.sql,dst=/fixture/20261120120000_fg2_profile_onboarding_state.sql,readonly" \
+  --mount "type=bind,src=$ROOT/db/migrations/20261208_fg2_sitemap_pending_receipt.sql,dst=/fixture/20261208_fg2_sitemap_pending_receipt.sql,readonly" \
+  --mount "type=bind,src=$ROOT/db/migrations/20261208_fg2_sitemap_window.sql,dst=/fixture/20261208_fg2_sitemap_window.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260828_h3_admin_auth.sql,dst=/fixture/20260828_h3_admin_auth.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260830_h3_expanded_contract.sql,dst=/fixture/20260830_h3_expanded_contract.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260828_h3_admin_course_queue_view.sql,dst=/fixture/20260828_h3_admin_course_queue_view.sql,readonly" \
@@ -172,6 +175,9 @@ done
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/setup.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261125152449_fg2_enrichment_modality_provenance.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/fixture_schema.sql >/dev/null
+docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261120120000_fg2_profile_onboarding_state.sql >/dev/null
+docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261208_fg2_sitemap_pending_receipt.sql >/dev/null
+docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261208_fg2_sitemap_window.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -c \
   "INSERT INTO auth.users (id, email) VALUES ('30000000-0000-0000-0000-000000000001', 'fixture-admin@fg2.invalid') ON CONFLICT (id) DO NOTHING" >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260828_h3_admin_auth.sql >/dev/null
@@ -241,7 +247,9 @@ if (
 print("phase=fg2_profile_fixture_provenance|result=PASS|profiles=28|fixture_added_fields=7|private_values=omitted")
 PY
 
+selector_as_of="$(date -u +%Y-%m-%dT%H:%M:%S+00:00)"
 if [[ "${FG2_REUSE_SELECTOR_ARTIFACT:-0}" == '1' ]]; then
+  selector_as_of="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["selector_as_of"])' "$EVIDENCE_DIR/selector.json")"
   python3 - "$EVIDENCE_DIR/selector.json" "$SNAPSHOT_SHA256" "$SNAPSHOT_MAIN_SHA" <<'PY'
 import json
 import sys
@@ -266,7 +274,7 @@ else
     --mount "type=bind,src=$EVIDENCE_DIR,dst=/evidence" \
     --entrypoint /opt/venv/bin/python "$APP_IMAGE" -c \
     'import sys; sys.path.insert(0,"/workspace/tests/fg2_full_pipeline_pg17"); import verify_current_snapshot_selector as m; m.main()' \
-    /run/current-combined-snapshot.json /evidence/selector.json | tee "$EVIDENCE_DIR/selector.log"
+    /run/current-combined-snapshot.json /evidence/selector.json "$selector_as_of" | tee "$EVIDENCE_DIR/selector.log"
 fi
 SNAPSHOT_SELECTOR_SHA256="$(sha256sum "$EVIDENCE_DIR/selector.json" | cut -d' ' -f1)"
 [[ "$SNAPSHOT_SELECTOR_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail selector SELECTOR_SHA_INVALID
@@ -342,7 +350,7 @@ if [[ "${FG2_REAL_SCHEDULE_PREFLIGHT:-0}" == '1' ]]; then
     --mount "type=bind,src=$run_dir,dst=/run-output" \
     --entrypoint /opt/venv/bin/python "$APP_IMAGE" \
     /workspace/tests/fg2_full_pipeline_pg17/verify_current_snapshot_selector.py \
-    /run/current-combined-snapshot.json /run-output/selector-after-local-repair.json \
+    /run/current-combined-snapshot.json /run-output/selector-after-local-repair.json "$selector_as_of" \
     >"$run_dir/selector-after-local-repair.log" 2>&1 \
     || fail selector POST_REPAIR_SELECTOR_FAILED
   chmod 600 "$selector_after_repair" "$run_dir/selector-after-local-repair.log"
@@ -416,8 +424,8 @@ import sys
 
 data = json.load(open(sys.argv[1], encoding="utf-8"))
 expected = {
-    "scheduled_harvest_first_pass": (80, 20, 0, 0),
-    "scheduled_enrichment_first_pass": (0, 0, 25, 0),
+    "scheduled_harvest_first_pass": (100, 20, 0, 0),
+    "scheduled_enrichment_first_pass": (0, 0, 35, 0),
     "scheduled_second_pass_harvest": (60, 20, 0, 0),
     "scheduled_second_pass_enrichment": (0, 0, 15, 0),
 }
@@ -435,7 +443,7 @@ for phase, caps in expected.items():
         raise SystemExit(f"phase=effect_freeze|result=FAIL|code={phase}_budget_mismatch")
 print(
     "phase=local_trial_effect_freeze|result=PASS|stdout=json|"
-    "budget=first_web_80_20_openai_25_second_web_60_20_openai_15|"
+    "budget=first_web_100_20_openai_35_second_web_60_20_openai_15|"
     "cloudflare_calls=0|hard_spend_cap=none"
 )
 PY

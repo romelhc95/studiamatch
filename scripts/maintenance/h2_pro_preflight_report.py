@@ -22,7 +22,8 @@ sys.path.insert(0, str(ROOT_DIR))
 
 with redirect_stdout(sys.stderr):
     from scripts.shared.db_client import DatabaseClient  # noqa: E402
-    from scripts.maintenance.db_migrate import PRO_MIGRATION_MANIFESTS  # noqa: E402
+from scripts.maintenance.db_migrate import PRO_MIGRATION_MANIFESTS  # noqa: E402
+from scripts.maintenance.pro_h3_migration_manifest import H2_EXPAND_BASELINE_MIGRATIONS  # noqa: E402
 from scripts.shared.supabase_credentials import get_secret_key  # noqa: E402
 
 PRO_PROJECT_REF = "xwhtiqmboljkshrtviyw"
@@ -185,6 +186,12 @@ def classify_h2_state(
     if not applied and observed_objects:
         blockers.append("public H2 objects exist outside the h2-expand-compat ledger")
         return "PARTIAL_UNLEDGERED", blockers
+    if (
+        applied == set(H2_EXPAND_BASELINE_MIGRATIONS)
+        and not missing_objects
+        and not crawler_exclusions_present
+    ):
+        return "H2_VERIFIER_REFRESH_PENDING", blockers
     if applied != expected_migrations:
         missing_migrations = [name for name in H2_EXPAND_MIGRATIONS if name not in applied]
         blockers.append("H2 migration ledger is partial")

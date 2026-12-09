@@ -2393,3 +2393,47 @@ def test_unique_h1_conflicting_with_staging_name_does_not_supply_start_date():
     from scripts.core.cleansing_worker import course_temporal_context
     text,scope=course_temporal_context('<main><h1>Curso distinto de redes</h1><p>Inicio: agosto de 2027</p></main>',url=URL,name='Curso principal de datos')
     assert text=='' and scope=='ambiguous_course_identity'
+
+
+@pytest.mark.parametrize("case", ["valid", "missing", "duplicate", "foreign", "unknown", "pending_old"])
+def test_sync_selects_only_manifest_canonical_descendant(case):
+    canonical = "https://synthetic.example/program/canonical/"
+    payload = dict(cohort_manifest().payload)
+    payload["entries"] = [dict(payload["entries"][0], cleansed_url_sha256=url_sha256(canonical))]
+    manifest = FG2CohortManifest.from_payload(payload)
+    history = {
+        "id": "90000000-0000-0000-0000-000000000001",
+        "staging_id": RAW_ID, "institution_id": INSTITUTION_ID,
+        "url": URL, "status": "enriched",
+    }
+    current = {**history, "id": CLEANSED_ID, "url": canonical}
+    rows = [history, current]
+    if case == "missing":
+        rows.pop()
+    elif case == "duplicate":
+        rows.append({**current, "id": "90000000-0000-0000-0000-000000000002"})
+    elif case == "foreign":
+        history["institution_id"] = "90000000-0000-0000-0000-000000000003"
+    elif case == "unknown":
+        history["url"] = "https://synthetic.example/unbound/"
+    elif case == "pending_old":
+        history["status"] = "pending"
+    database = SelectAdapter({
+        "cleansed_programs": rows,
+        "enriched_programs": [{
+            "id": ENRICHED_ID, "cleansed_id": CLEANSED_ID,
+            "institution_id": INSTITUTION_ID, "url": canonical, "status": "pending",
+        }],
+    })
+    worker = SyncVectorWorker.__new__(SyncVectorWorker)
+    worker.db = database
+    worker.ready_inst_ids = {INSTITUTION_ID}
+    if case == "valid":
+        selected = worker.get_pending_enriched(cohort_manifest=manifest)
+        assert [row["cleansed_id"] for row in selected] == [CLEANSED_ID]
+        assert all(history["id"] not in filters for table, filters in database.calls
+                   if table == "enriched_programs")
+    else:
+        with pytest.raises(InvalidControlledRun):
+            worker.get_pending_enriched(cohort_manifest=manifest)
+    assert database.writes == []

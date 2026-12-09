@@ -22,6 +22,7 @@ from real_schedule_readiness import (
 from freeze_real_service_effects import (
     WEB_HOSTS as REAL_REHEARSAL_WEB_HOSTS,
     effect_phase_specs,
+    freeze_worktree,
     selected_profile_host_map,
     selected_provider_workload_map,
     validate_selected_profile_hosts,
@@ -30,6 +31,40 @@ from freeze_real_service_effects import (
 
 
 REPO_ROOT = Path(__file__).parents[1]
+
+
+def test_effect_freeze_accepts_published_descendant_without_changing_snapshot_base(tmp_path, monkeypatch):
+    import freeze_real_service_effects as effects
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
+    git("init", "-q")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "user.name", "Fixture")
+    path = tmp_path / "fixture.txt"
+    path.write_text("base\n")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    monkeypatch.setattr(effects, "BASE_SHA", base)
+    path.write_text("published\n")
+    git("commit", "-qam", "published")
+    path.write_text("candidate\n")
+    original_index = git("write-tree")
+    tree, patch_sha, count = freeze_worktree(tmp_path)
+    assert count == 1
+    assert git("show", f"{tree}:fixture.txt") == "candidate"
+    assert patch_sha == hashlib.sha256(subprocess.check_output(
+        ["git", "-C", str(tmp_path), "diff", "--binary", base, tree, "--"]
+    )).hexdigest()
+    assert git("write-tree") == original_index
+    git("add", ".")
+    with pytest.raises(SystemExit, match="staged_changes_present"):
+        freeze_worktree(tmp_path)
+    git("reset", "--hard", "-q")
+    git("checkout", "--orphan", "unrelated")
+    git("commit", "-qam", "unrelated")
+    with pytest.raises(SystemExit, match="base_head_changed"):
+        freeze_worktree(tmp_path)
 WORKFLOW = REPO_ROOT / ".github/workflows/production_pipeline.yml"
 ENTRYPOINT = REPO_ROOT / "tests/fg2_full_pipeline_pg17/run_entrypoint.py"
 REAL_REHEARSAL = REPO_ROOT / "tests/fg2_full_pipeline_pg17/real_service_rehearsal.inc.sh"
@@ -231,7 +266,7 @@ def test_provider_workload_rejects_seed_drift_unknown_owner_and_non_hardcoded_pr
         (snapshot, selector),
         (snapshot, {"selected": [{**selector["selected"][0], "institution_id": "missing"}]}),
         (
-            {"institutions": [{**snapshot["institutions"][0], "profile": {**profile, "discovery_mode": "sitemap_bfs"}}]},
+            {"institutions": [{**snapshot["institutions"][0], "profile": {**profile, "discovery_mode": "unsupported_mode"}}]},
             {"selected": [selector["selected"][0]]},
         ),
     ):
@@ -821,3 +856,28 @@ def test_test_runner_rejects_workflow_manifest_hash_drift_before_target_entrypoi
     assert completed.returncode != 0
     assert "digest_mismatch" in completed.stderr
     assert not (temp / "fg2-cohort-manifest.json").exists()
+
+
+def test_sitemap_provider_demand_uses_runtime_url_ceiling_not_two_catalog_seeds():
+    snapshot, selector = fixture(source_count=1)
+    profile = snapshot['institutions'][0]['profile']
+    profile['discovery_mode'] = 'sitemap_bfs'
+    snapshot['institutions'][0]['website_url'] = 'https://source-1.example.edu/'
+    selector['selected'][0]['seed_urls'] = ['https://source-1.example.edu/sitemap.xml']
+    workload = selected_provider_workload_map(snapshot, selector)
+    assert workload[selector['selected'][0]['institution_id']]['max_provider_work_items'] == 10
+
+
+def test_certus_host_requires_explicit_proposed_allowlist(monkeypatch):
+    import freeze_real_service_effects as freeze
+    mapping = {'certus': ['www.certus.edu.pe']}
+    old_hosts = freeze.WEB_HOSTS - {'www.certus.edu.pe'}
+    with monkeypatch.context() as context:
+        context.setattr(freeze, 'WEB_HOSTS', old_hosts)
+        try:
+            freeze.validate_selected_profile_hosts(mapping)
+        except ValueError as error:
+            assert 'www.certus.edu.pe' in str(error)
+        else:
+            raise AssertionError('old authorization accepted Certus')
+    freeze.validate_selected_profile_hosts(mapping)

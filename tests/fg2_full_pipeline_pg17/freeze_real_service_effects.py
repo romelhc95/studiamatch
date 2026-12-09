@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 if str(REPOSITORY_ROOT) not in sys.path:
@@ -33,6 +33,7 @@ WEB_HOSTS = {
     "www.newhorizons.edu.pe",
     "www.ulima.edu.pe",
     "posgrado.utec.edu.pe",
+    "www.certus.edu.pe",
 }
 
 
@@ -94,6 +95,8 @@ def selected_provider_workload_map(snapshot: dict, selector: dict) -> dict[str, 
         profile = institution.get("profile") if isinstance(institution, dict) else None
         selected_seeds = item.get("seed_urls")
         profile_seeds = profile.get("seed_urls") if isinstance(profile, dict) else None
+        if isinstance(profile, dict) and profile.get("discovery_mode") == "sitemap_bfs":
+            profile_seeds = [urljoin(institution["website_url"], "/sitemap.xml")]
         normalized_selected: list[str] = []
         normalized_profile: set[str] = set()
         normalized_profile_count = 0
@@ -118,7 +121,7 @@ def selected_provider_workload_map(snapshot: dict, selector: dict) -> dict[str, 
                 normalized_profile_count += 1
         if (
             not isinstance(profile, dict)
-            or profile.get("discovery_mode") != "hardcoded_urls"
+            or profile.get("discovery_mode") not in {"hardcoded_urls", "sitemap_bfs"}
             or not isinstance(selected_seeds, list)
             or not selected_seeds
             or not isinstance(profile_seeds, list)
@@ -134,8 +137,9 @@ def selected_provider_workload_map(snapshot: dict, selector: dict) -> dict[str, 
             raise ValueError("selected_provider_workload_not_frozen_hardcoded_urls")
         seen_institution_ids.add(institution_id)
         result[institution_id] = {
-            "discovery_mode": "hardcoded_urls",
+            "discovery_mode": profile["discovery_mode"],
             "seed_urls": normalized_selected,
+            **({"max_provider_work_items": 10} if profile["discovery_mode"] == "sitemap_bfs" else {}),
         }
     return result
 
@@ -167,10 +171,14 @@ def git(root: Path, args: list[str], env: dict[str, str]) -> bytes:
 
 def freeze_worktree(root: Path) -> tuple[str, str, int]:
     head = git(root, ["rev-parse", "HEAD"], os.environ.copy()).decode().strip()
-    if head != BASE_SHA:
+    ancestry = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", BASE_SHA, head],
+        check=False,
+    )
+    if ancestry.returncode != 0:
         raise SystemExit("phase=effect_freeze|result=FAIL|code=base_head_changed")
     staged = subprocess.run(
-        ["git", "-C", str(root), "diff", "--cached", "--quiet", BASE_SHA, "--"],
+        ["git", "-C", str(root), "diff", "--cached", "--quiet", head, "--"],
         check=False,
     )
     if staged.returncode != 0:

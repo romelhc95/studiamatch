@@ -328,6 +328,8 @@ pg_id="$(docker run --pull=never --detach --name "$pg" --network "$net" --networ
   --mount "type=bind,src=$FIXTURE/inject_one_cleansing_failure.sql,dst=/fixture/inject_one_cleansing_failure.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260531_fase121_auto_generated.sql,dst=/fixture/20260531_fase121_auto_generated.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20261120120000_fg2_profile_onboarding_state.sql,dst=/fixture/20261120120000_fg2_profile_onboarding_state.sql,readonly" \
+  --mount "type=bind,src=$ROOT/db/migrations/20261208_fg2_sitemap_pending_receipt.sql,dst=/fixture/20261208_fg2_sitemap_pending_receipt.sql,readonly" \
+  --mount "type=bind,src=$ROOT/db/migrations/20261208_fg2_sitemap_window.sql,dst=/fixture/20261208_fg2_sitemap_window.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20261128000100_fg2_fill_only_recovery.sql,dst=/fixture/20261128000100_fg2_fill_only_recovery.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260828_h3_admin_auth.sql,dst=/fixture/20260828_h3_admin_auth.sql,readonly" \
   --mount "type=bind,src=$ROOT/db/migrations/20260830_h3_expanded_contract.sql,dst=/fixture/20260830_h3_expanded_contract.sql,readonly" \
@@ -349,6 +351,8 @@ docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixt
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/fixture_schema.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20260531_fase121_auto_generated.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261120120000_fg2_profile_onboarding_state.sql >/dev/null
+docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261208_fg2_sitemap_pending_receipt.sql >/dev/null
+docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261208_fg2_sitemap_window.sql >/dev/null
 docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/20261128000100_fg2_fill_only_recovery.sql >/dev/null
 if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" != "1" ]]; then
   docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -f /fixture/seed_profiles.sql >/dev/null
@@ -573,6 +577,11 @@ run_cli() {
 run_master() {
   local phase="$1" response_file="$2" run_id="$3"
   local manifest_sha log="$out/${phase}.log"
+  local crash_after_patch="${4:-0}" window_clock="${5:-current}"
+  local response_path="/workspace/tests/fg2_full_pipeline_pg17/$response_file"
+  if [[ "$response_file" == 'sitemap-windows-responses.json' ]]; then
+    response_path="/run/$response_file"
+  fi
   # A prior container exports this file as UID 1000 and mode 0644. The host
   # runner may have a different UID, so replace the directory entry instead
   # of trying to truncate a file it does not own. The sticky bit lets the
@@ -580,7 +589,9 @@ run_master() {
   rm -f -- "$manifest"
   if ! docker run "${common_docker_args[@]}" \
       --env GITHUB_RUN_ID="$run_id" \
-      --env FG2_FIXTURE_RESPONSE_FILE="/workspace/tests/fg2_full_pipeline_pg17/$response_file" \
+      --env FG2_FIXTURE_CRASH_AFTER_SITEMAP_PATCH="$crash_after_patch" \
+      --env FG2_FIXTURE_SITEMAP_WINDOW_CLOCK="$window_clock" \
+      --env FG2_FIXTURE_RESPONSE_FILE="$response_path" \
       --env FG2_PROFILE_DIAGNOSTICS_ENABLED=true \
       --env FG2_PROFILE_DIAGNOSTIC_SLUGS=fg2-ssr-onboard,fg2-ambiguous \
       --env FG2_PROFILE_DIAGNOSTIC_PERSIST_ENABLED=true \
@@ -589,10 +600,17 @@ run_master() {
       "$APP_IMAGE" /opt/venv/bin/python /workspace/tests/fg2_full_pipeline_pg17/run_entrypoint.py \
       /workspace/scripts/core/master_orchestrator.py --limit 10 --max-urls 10 --skip-cleansing \
       --scheduled-cohort --cohort-manifest /run/fg2-cohort-manifest.json >"$log" 2>&1; then
+    if [[ "$crash_after_patch" == "1" ]] && grep -q 'stage=harvester .*exit_code=79 ' "$log"; then
+      printf 'phase=%s|result=PASS|expected=process_exit_after_patch\n' "$phase"
+      return 0
+    fi
     printf 'phase=%s|result=FAIL|diagnostic_log=%s\n' "$phase" "$log"
     tail -n 100 "$log"
     grep -E '"boundary":"postgrest_api"' "$events" | tail -n 20 || true
     exit 2
+  fi
+  if [[ "$crash_after_patch" == "1" ]]; then
+    fail "$phase" CRASH_DID_NOT_PROPAGATE
   fi
   if ! manifest_sha="$(artifact_sha256 "$manifest")"; then
     fail "$phase" MANIFEST_EXPORT_NOT_READABLE
@@ -914,13 +932,67 @@ assert_counts 4 4 4 4
 
 # New profile now enters an ordinary schedule. No hardcoded course URL is
 # inserted; sitemap discovery must produce two fresh detail identities.
+if [[ "${FG2_SITEMAP_TWO_WINDOWS_ONLY:-0}" == "1" ]]; then
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py generate
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 -c \
+    "INSERT INTO public.staging_raw (institution_id,url,status)
+     SELECT '20000000-0000-0000-0000-000000000001', 'https://ssr.fg2.example/archivo/' || i, 'discarded'
+       FROM generate_series(1,51) AS g(i)" >/dev/null
+  run_master sitemap_window_1 sitemap-windows-responses.json 9000011
+  cp -- "$manifest" "$run_dir/sitemap-window-1.json"
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py first
+  run_worker sitemap_window_1_cleansing cleansing_worker.py 9000011
+  run_worker sitemap_window_1_enrichment enrichment_worker.py 9000011
+  run_worker sitemap_window_1_sync sync_vector_worker.py 9000011
+  run_master sitemap_window_2 sitemap-windows-responses.json 9000012 0 later
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py second
+  run_worker sitemap_window_2_cleansing cleansing_worker.py 9000012
+  run_worker sitemap_window_2_enrichment enrichment_worker.py 9000012
+  run_worker sitemap_window_2_sync sync_vector_worker.py 9000012
+  docker run "${common_docker_args[@]}" "$APP_IMAGE" /opt/venv/bin/python \
+    /workspace/tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py admin
+  windows_postflight="$(docker exec "$pg" psql -X -U postgres -d "$DATABASE" -Atqc \
+    "SELECT NOT EXISTS (SELECT 1 FROM public.courses_public_effective)
+      AND NOT EXISTS (SELECT 1 FROM public.fg2_sitemap_windows WHERE state IS NOT NULL)
+      AND NOT has_table_privilege('anon','public.fg2_sitemap_windows','SELECT')
+      AND NOT has_table_privilege('authenticated','public.fg2_sitemap_windows','SELECT')")"
+  [[ "$windows_postflight" == "t" ]] || fail sitemap_windows_postflight PUBLICATION_OR_CHECKPOINT_DRIFT
+  printf 'phase=sitemap_windows_postflight|result=PASS|public=0|checkpoint=closed|acl=private\n'
+  exit 0
+fi
+
+if [[ "${FG2_SITEMAP_RECEIPT_CRASH_ONLY:-0}" == "1" ]]; then
+  run_master run_2_ssr_crash responses_initial.json 9000002 1
+  crash_staging_id="$(docker exec "$pg" psql -X -U postgres -d "$DATABASE" -Atqc \
+    "SELECT id FROM public.staging_raw WHERE status='pending' AND fg2_sitemap_pending_receipt->'context'->>'run_id'='9000002'")"
+  [[ "$crash_staging_id" =~ ^[0-9a-f-]{36}$ ]] || fail sitemap_receipt_crash PENDING_RECEIPT_NOT_UNIQUE
+  docker run "${common_docker_args[@]}" --env FG2_CRASH_STAGING_ID="$crash_staging_id" \
+    "$APP_IMAGE" /opt/venv/bin/python -c 'import json,os; p=json.load(open("/run/fg2-cohort-manifest.json")); assert not any(e["staging_id"] == os.environ["FG2_CRASH_STAGING_ID"] for e in p["entries"])'
+fi
 run_master run_2_ssr_harvest responses_initial.json 9000002
+if [[ "${FG2_SITEMAP_RECEIPT_CRASH_ONLY:-0}" == "1" ]]; then
+  docker run "${common_docker_args[@]}" --env FG2_CRASH_STAGING_ID="$crash_staging_id" \
+    "$APP_IMAGE" /opt/venv/bin/python -c 'import json,os; p=json.load(open("/run/fg2-cohort-manifest.json")); assert sum(e["staging_id"] == os.environ["FG2_CRASH_STAGING_ID"] for e in p["entries"]) == 1'
+fi
 run_worker run_2_cleansing cleansing_worker.py 9000002
 assert_counts 6 6 4 4
 run_worker run_2_enrichment enrichment_worker.py 9000002
 assert_counts 6 6 6 4
 run_worker run_2_sync sync_vector_worker.py 9000002
 assert_counts 6 6 6 6
+
+if [[ "${FG2_SITEMAP_RECEIPT_CRASH_ONLY:-0}" == "1" ]]; then
+  crash_assertion="$(docker exec "$pg" psql -X -U postgres -d "$DATABASE" -Atqc \
+    "SELECT (SELECT count(*) FROM public.staging_raw WHERE id='$crash_staging_id' AND status='processed')=1
+         AND (SELECT count(*) FROM public.cleansed_programs WHERE staging_id='$crash_staging_id' AND status='enriched')=1
+         AND (SELECT count(*) FROM public.courses_public_effective)=0")"
+  [[ "$crash_assertion" == "t" ]] || fail sitemap_receipt_crash DOWNSTREAM_ASSERTION_FAILED
+  printf 'phase=scheduled_sitemap_receipt_crash|result=PASS|restored_entry=1|downstream=sync|public=0\n'
+  exit 0
+fi
 
 # Create one local synthetic editorial publication with a manual override to
 # prove the refresh writer preserves existing editorial ownership.
