@@ -33,6 +33,7 @@ from scripts.core.fg2_bounded_run import (
     profile_gate_enabled,
     course_identity_url,
     cleansed_url_sha256_for_record,
+    manifest_semantic_url_sha256,
     require_manifest_sha256,
     reviewed_exact_progress_missing,
     scheduled_alias_course_binding,
@@ -621,9 +622,8 @@ class SyncVectorWorker:
                 for row in eligible_cleansed
             }
             expected_semantic_url_by_cleansed = {
-                row["id"].lower(): entry_by_staging[row["staging_id"].lower()].get(
-                    "cleansed_url_sha256",
-                    entry_by_staging[row["staging_id"].lower()]["url_sha256"],
+                row["id"].lower(): manifest_semantic_url_sha256(
+                    entry_by_staging[row["staging_id"].lower()], row["url"]
                 )
                 for row in eligible_cleansed
             }

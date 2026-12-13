@@ -41,6 +41,7 @@ from scripts.core.fg2_bounded_run import (
     safe_profile_regex_search,
     course_identity_url,
     cleansed_url_sha256_for_record,
+    manifest_semantic_url_sha256,
     require_manifest_sha256,
     reviewed_exact_progress_missing,
     url_sha256,
@@ -916,7 +917,9 @@ class EnrichmentWorker:
                     if actual_cleaned_key_sha != expected_cleaned_url_sha and not preserved_refresh_key:
                         raise InvalidControlledRun("enrichment cohort URL identity changed")
                     row["_fg2_expected_url_sha256"] = actual_cleaned_key_sha
-                    row["_fg2_expected_semantic_url_sha256"] = expected_cleaned_url_sha
+                    row["_fg2_expected_semantic_url_sha256"] = manifest_semantic_url_sha256(
+                        entry, row["url"]
+                    )
                     row["_fg2_expected_raw_url_sha256"] = entry["url_sha256"]
                     row["_fg2_manifest_staging_id"] = entry["staging_id"]
                     row["_fg2_manifest_content_sha256"] = entry["content_sha256"]

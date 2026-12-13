@@ -2636,3 +2636,31 @@ def test_sync_selects_only_manifest_canonical_descendant(case):
         with pytest.raises(InvalidControlledRun):
             worker.get_pending_enriched(cohort_manifest=manifest)
     assert database.writes == []
+
+
+@pytest.mark.parametrize("stage", ["enrichment", "sync"])
+@pytest.mark.parametrize("changed", ["url", "canonical_url"])
+def test_recovery_literal_url_keeps_exact_and_semantic_guards(stage, changed):
+    payload = dict(cohort_manifest().payload)
+    entry = dict(payload["entries"][0], cleansed_url_sha256=url_sha256(URL))
+    manifest = FG2CohortManifest.from_payload(dict(payload, entries=[entry]))
+    base = {"institution_id": INSTITUTION_ID, "url": URL}
+    clean = dict(base, id=CLEANSED_ID, staging_id=RAW_ID, canonical_url=URL,
+                 status="pending" if stage == "enrichment" else "enriched")
+    db = SelectAdapter({
+        "staging_raw": [dict(base, id=RAW_ID, status="processed", content_hash=CONTENT_SHA)],
+        "cleansed_programs": [clean],
+        "enriched_programs": [dict(base, id=ENRICHED_ID, cleansed_id=CLEANSED_ID, status="pending")],
+        "courses": [dict(base, id=entry["course_id"])],
+    })
+    cls = EnrichmentWorker if stage == "enrichment" else SyncVectorWorker
+    worker = cls.__new__(cls)
+    worker.db = db
+    worker.ready_inst_ids = {INSTITUTION_ID}
+    select = worker.get_pending_cleansed if stage == "enrichment" else worker.get_pending_enriched
+    record, = select(cohort_manifest=manifest)
+    worker._verify_fg2_manifest_url_identity(record)
+    clean[changed] = URL + ("/" if changed == "url" else "-foreign")
+    with pytest.raises(InvalidControlledRun, match="URL identity changed"):
+        worker._verify_fg2_manifest_url_identity(record)
+    assert not db.writes and not db.rpc_calls

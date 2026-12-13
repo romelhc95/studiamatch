@@ -3367,6 +3367,18 @@ def cleansed_url_sha256_for_record(
     return cleansed_url_sha256(identity_url)
 
 
+def manifest_semantic_url_sha256(entry: dict, persisted_url: str) -> str:
+    """Recovery binds the literal persisted key. Compare semantic URLs in normalized form.
+
+    Callers check the exact persisted key separately. A preserved raw key
+    with a different manifest target must still resolve to that target.
+    """
+    expected = entry.get("cleansed_url_sha256", entry["url_sha256"])
+    if url_sha256(persisted_url) == expected:
+        return cleansed_url_sha256_for_record(persisted_url)
+    return expected
+
+
 def validate_harvester_run_mode(
     *,
     controlled: bool,
