@@ -2585,7 +2585,10 @@ def test_unique_h1_conflicting_with_staging_name_does_not_supply_start_date():
     assert text=='' and scope=='ambiguous_course_identity'
 
 
-@pytest.mark.parametrize("case", ["valid", "missing", "duplicate", "foreign", "unknown", "pending_old"])
+@pytest.mark.parametrize(
+    "case",
+    ["valid", "preserved", "missing", "duplicate", "duplicate_old", "extra_old", "old_last", "foreign", "unknown", "pending_old"],
+)
 def test_sync_selects_only_manifest_canonical_descendant(case):
     canonical = "https://synthetic.example/program/canonical/"
     payload = dict(cohort_manifest().payload)
@@ -2597,11 +2600,17 @@ def test_sync_selects_only_manifest_canonical_descendant(case):
         "url": URL, "status": "enriched",
     }
     current = {**history, "id": CLEANSED_ID, "url": canonical}
-    rows = [history, current]
+    rows = [current] if case in {"valid", "duplicate"} else [history, current]
+    if case == "preserved":
+        rows = [{**history, "id": CLEANSED_ID, "canonical_url": canonical}]
+    elif case == "old_last":
+        rows.reverse()
     if case == "missing":
         rows.pop()
     elif case == "duplicate":
         rows.append({**current, "id": "90000000-0000-0000-0000-000000000002"})
+    elif case == "duplicate_old":
+        rows.append({**history, "id": "90000000-0000-0000-0000-000000000002"})
     elif case == "foreign":
         history["institution_id"] = "90000000-0000-0000-0000-000000000003"
     elif case == "unknown":
@@ -2612,13 +2621,13 @@ def test_sync_selects_only_manifest_canonical_descendant(case):
         "cleansed_programs": rows,
         "enriched_programs": [{
             "id": ENRICHED_ID, "cleansed_id": CLEANSED_ID,
-            "institution_id": INSTITUTION_ID, "url": canonical, "status": "pending",
+            "institution_id": INSTITUTION_ID, "url": URL if case == "preserved" else canonical, "status": "pending",
         }],
     })
     worker = SyncVectorWorker.__new__(SyncVectorWorker)
     worker.db = database
     worker.ready_inst_ids = {INSTITUTION_ID}
-    if case == "valid":
+    if case in {"valid", "preserved"}:
         selected = worker.get_pending_enriched(cohort_manifest=manifest)
         assert [row["cleansed_id"] for row in selected] == [CLEANSED_ID]
         assert all(history["id"] not in filters for table, filters in database.calls
