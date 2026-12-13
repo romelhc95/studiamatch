@@ -427,6 +427,13 @@ h3_manifest_paths = {
 if any(not any(re.search(pattern, path) for pattern in patterns) for path in h3_manifest_paths):
     raise SystemExit("protected path integration test: exact H3 Pro manifest paths are not admitted")
 
+current_h2_evidence = ".context/operaciones/h2_main_production_evidence_v2.json"
+if current_h2_evidence not in local_paths:
+    raise SystemExit("exact H2 Verify v2 evidence path missing")
+for neighbor in (current_h2_evidence.replace(".json", "_extra.json"), current_h2_evidence.replace("_v2", "_v3")):
+    if neighbor in local_paths or any(re.search(pattern, neighbor) for pattern in patterns):
+        raise SystemExit("neighboring H2 evidence admitted")
+
 main_expand_evidence = ".context/operaciones/h2_main_production_expand_evidence.json"
 if main_expand_evidence not in local_paths:
     raise SystemExit("protected path integration test: exact main expand evidence path is not admitted")

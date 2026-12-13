@@ -327,6 +327,7 @@ tests/test_fg1_discovery_integrity.py
 .context/evidencia/h3req1_pro_ledger_snapshot_2026-11-03.json
 .context/evidencia/h3req1_first_admin_bootstrap_2026-11-05.md
 .context/operaciones/h2_main_production_expand_evidence.json
+.context/operaciones/h2_main_production_evidence_v2.json
 .context/operaciones/ddl_authorizations/DDL-H3-EDITORIAL-EXPAND-PRO-20261101.md
 .context/operaciones/ddl_authorizations/DDL-FG2-PROFILE-ONBOARDING-PRO-20261121.md
 .context/operaciones/ddl_authorizations/DDL-FG2-MODALITY-PRO-20261126.md
