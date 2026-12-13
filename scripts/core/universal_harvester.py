@@ -78,6 +78,18 @@ _FG2_DIAGNOSTIC_TABLES = frozenset({
     "cleansed_programs",
     "enriched_programs",
 })
+_FG2_SAFE_ALIAS_REDIRECT_FAILURES = {
+    "scheduled alias redirect lacks a versioned owner decision": "alias_decision_missing",
+    "scheduled alias redirect source is not an observed ignored identity": "alias_source_binding_invalid",
+    "scheduled alias redirect transport does not bind to source identity": "alias_transport_identity_mismatch",
+    "scheduled alias redirect observation is missing or malformed": "alias_observation_invalid",
+    "scheduled alias redirect hop is invalid": "alias_redirect_hop_invalid",
+    "scheduled alias redirect chain does not bind its final URL": "alias_redirect_chain_invalid",
+    "scheduled alias redirect did not reach the reviewed target URL": "alias_redirect_target_mismatch",
+}
+_FG2_SAFE_ALIAS_REDIRECT_FAILURE_CODES = frozenset(_FG2_SAFE_ALIAS_REDIRECT_FAILURES.values()) | {
+    "alias_coverage_unclassified",
+}
 _FG2_DIAGNOSTIC_CODES = frozenset({
     "cas_exact_one_zero_rows",
     "database_api_error",
@@ -304,7 +316,9 @@ try:
         append_manifest_blocker,
         append_manifest_alias_resolution,
         append_manifest_redirect_coverage,
+        append_manifest_scheduled_alias_redirect_coverage,
         append_manifest_discovery_row,
+        build_scheduled_alias_redirect_coverage,
         approved_url_alias_filter,
         cleanse_course_url,
         course_identity_url,
@@ -317,6 +331,8 @@ try:
         scheduled_alias_inventory_binding,
         scheduled_alias_course_binding,
         scheduled_alias_content_sha256,
+        scheduled_alias_editorial_transition_hashes,
+        validate_scheduled_alias_transition_receipt,
         verified_terminal_cleansing_rejection,
         uuid_in_filter,
         _valid_sha256,
@@ -416,6 +432,19 @@ def _safe_pattern_label(pattern=None):
 def _prepare_controlled_request(url):
     resolve_entry = public_url_resolve_entry(url)
     return {CurlOpt.RESOLVE: [resolve_entry]} if resolve_entry else {}
+
+
+def _redirect_observation_for_response(response, *, requested_url, canonical_url):
+    """Return only validated-hop digests; omit raw redirect locations from manifests."""
+    value = getattr(response, "_fg2_redirect_observation", None)
+    if not isinstance(value, dict):
+        return None
+    return {
+        **value,
+        "schema_version": 2,
+        "requested_identity_url_sha256": url_sha256(normalize_url(requested_url)),
+        "canonical_url_sha256": url_sha256(canonical_url or requested_url),
+    }
 
 
 async def _close_controlled_response(response):
@@ -693,9 +722,20 @@ def _emit_failure_for_exception(phase, error):
             "scheduled sitemap detail outside continuation plan": "scheduled_sitemap_detail_outside_plan",
             "scheduled sitemap continuation schema preflight failed": "scheduled_sitemap_schema_unavailable",
         }
-        trace_reason_code = safe_harvester_errors.get(str(error), trace_reason_code)
+        safe_alias_reason = getattr(error, "_fg2_safe_reason_code", None)
+        if safe_alias_reason in _FG2_SAFE_ALIAS_REDIRECT_FAILURE_CODES:
+            trace_reason_code = safe_alias_reason
+        else:
+            trace_reason_code = safe_harvester_errors.get(str(error), trace_reason_code)
     if trace_reason_code != "unclassified_failure":
         diagnostic_code = trace_reason_code
+    elif type(error) in {HarvesterRunError, InvalidControlledRun}:
+        # Keep unknown failure detail private while allowing an offline
+        # fixture trace to correlate it with a reviewed static error path.
+        # The ordinary parent diagnostic remains the stable generic code.
+        trace_reason_code = "unclassified_error_sha256_" + hashlib.sha256(
+            str(error).encode("utf-8", errors="replace")
+        ).hexdigest()[:16]
 
     trace_path = os.getenv("FG2_FIXTURE_TRACE_FAILURE_FILE")
     if trace_path:
@@ -757,6 +797,8 @@ class UniversalHarvester:
         self._controlled_examined_urls = set()
         self._resumable_urls = []
         self._discovered_rows_by_url = {}
+        self._sitemap_transport_by_identity = {}
+        self._sitemap_transport_observations = ()
         self._discovery_fetch_attempts = 0
         self._discovery_fetch_successes = 0
         configured_url_limit = max_discovered_urls
@@ -1430,7 +1472,10 @@ class UniversalHarvester:
             else approved_url_alias_filter(normalized_urls)
         )
         rows_by_id = {}
-        columns = "id,url,status,institution_id,content_hash,effective_url,canonical_url"
+        columns = (
+            "id,url,status,institution_id,content_hash,effective_url,canonical_url,"
+            "discard_reason,processing_error"
+        )
         identity_fields = (
             "id", "url", "status", "institution_id", "content_hash",
             "effective_url", "canonical_url",
@@ -1467,7 +1512,11 @@ class UniversalHarvester:
                 rows_by_id.setdefault(candidate_id, dict(candidate))
         return [rows_by_id[key] for key in sorted(rows_by_id)]
 
-    def _resolve_scheduled_staging_alias_decision(self, normalized_url, rows, decision, *, record=True):
+    def _resolve_scheduled_staging_alias_decision(
+        self, normalized_url, rows, decision, *, record=True,
+        allow_transition=False, incoming_content_sha256=None,
+        read_only_checkpoint=False,
+    ):
         """Apply an exact versioned owner decision to a bounded current inventory."""
         owner_id = str(self.institution.get("id") or "").lower()
         selected_id = str(decision.get("selected_staging_id") or "").lower()
@@ -1540,9 +1589,20 @@ class UniversalHarvester:
                 staging_key = str(candidate.get("staging_id") or "").lower()
                 if staging_key not in rows_by_id or staging_key in cleansed_by_staging:
                     raise HarvesterRunError("scheduled alias cleansing lineage is duplicated or foreign")
+                stage_row = rows_by_id[staging_key]
+                stage_alias_identities = {
+                    course_identity_url(value)
+                    for value in (
+                        stage_row.get("url"),
+                        stage_row.get("effective_url"),
+                        stage_row.get("canonical_url"),
+                    )
+                    if isinstance(value, str) and value
+                }
+                cleansed_identity = course_identity_url(candidate.get("url") or "")
                 if (
                     str(candidate.get("institution_id") or "").lower() != owner_id
-                    or course_identity_url(candidate.get("url") or "") != course_identity_url(normalized_url)
+                    or cleansed_identity not in stage_alias_identities
                 ):
                     raise HarvesterRunError("scheduled alias cleansing lineage ownership or identity drifted")
                 cleansed_by_staging[staging_key] = candidate
@@ -1571,13 +1631,39 @@ class UniversalHarvester:
                 cleansed_key = str(candidate.get("cleansed_id") or "").lower()
                 if cleansed_key not in cleansed_ids or cleansed_key in enriched_by_cleansed:
                     raise HarvesterRunError("scheduled alias enrichment lineage is duplicated or foreign")
+                parent_clean = next(
+                    (row for row in cleansed_rows if str(row.get("id") or "").lower() == cleansed_key),
+                    None,
+                )
+                stage_row = (
+                    rows_by_id.get(str(parent_clean.get("staging_id") or "").lower())
+                    if parent_clean
+                    else None
+                )
+                stage_alias_identities = {
+                    course_identity_url(value)
+                    for value in (
+                        (stage_row or {}).get("url"),
+                        (stage_row or {}).get("effective_url"),
+                        (stage_row or {}).get("canonical_url"),
+                    )
+                    if isinstance(value, str) and value
+                }
+                enriched_identity = course_identity_url(candidate.get("url") or "")
                 if (
                     str(candidate.get("institution_id") or "").lower() != owner_id
-                    or course_identity_url(candidate.get("url") or "") != course_identity_url(normalized_url)
+                    or parent_clean is None
+                    or enriched_identity not in stage_alias_identities
+                    or enriched_identity != course_identity_url(parent_clean.get("url") or "")
                 ):
                     raise HarvesterRunError("scheduled alias enrichment lineage ownership or identity drifted")
                 enriched_by_cleansed[cleansed_key] = candidate
-            course_rows = self._scheduled_course_alias_inventory(normalized_url)
+            course_rows = self._scheduled_course_alias_inventory([
+                value
+                for row in rows
+                for value in (row.get("url"), row.get("effective_url"), row.get("canonical_url"))
+                if isinstance(value, str) and value
+            ])
             course_bindings = sorted(
                 [scheduled_alias_course_binding(row) for row in course_rows],
                 key=lambda item: item["course_id"],
@@ -1618,6 +1704,8 @@ class UniversalHarvester:
                     raise HarvesterRunError("scheduled alias editorial lineage is duplicated or foreign")
                 editorial_by_course[course_key] = candidate
             observed_reviewed_lineage = []
+            reviewed_lineage_evidence = []
+            observed_lineage_evidence = []
             for staging_key in stage_ids:
                 stage_row = rows_by_id[staging_key]
                 expected = expected_by_staging[staging_key]
@@ -1648,11 +1736,117 @@ class UniversalHarvester:
                         absent_identity=str(course_key) if course_key and editorial_row is None else None,
                     ) if course_key else None,
                 }
-                if observed != expected:
-                    raise HarvesterRunError("scheduled alias reviewed content lineage drifted")
                 observed_reviewed_lineage.append(observed)
+                identity_evidence = {
+                    "institution_id": owner_id,
+                    "staging_url_sha256": url_sha256(stage_row.get("url") or ""),
+                    "staging_identity_url_sha256": url_sha256(
+                        normalize_url(stage_row.get("url") or "")
+                    ),
+                    "staging_effective_url_sha256": url_sha256(stage_row["effective_url"])
+                    if stage_row.get("effective_url") else None,
+                    "staging_effective_identity_url_sha256": url_sha256(
+                        normalize_url(stage_row["effective_url"])
+                    ) if stage_row.get("effective_url") else None,
+                    "staging_canonical_url_sha256": url_sha256(stage_row["canonical_url"])
+                    if stage_row.get("canonical_url") else None,
+                    "staging_canonical_identity_url_sha256": url_sha256(
+                        normalize_url(stage_row["canonical_url"])
+                    ) if stage_row.get("canonical_url") else None,
+                    "staging_status": stage_row.get("status"),
+                    "cleansed_url_sha256": url_sha256(cleansed_row.get("url") or "")
+                    if cleansed_row else None,
+                    "cleansed_effective_url_sha256": url_sha256(cleansed_row["effective_url"])
+                    if cleansed_row and cleansed_row.get("effective_url") else None,
+                    "cleansed_effective_identity_url_sha256": url_sha256(
+                        normalize_url(cleansed_row["effective_url"])
+                    ) if cleansed_row and cleansed_row.get("effective_url") else None,
+                    "cleansed_canonical_url_sha256": url_sha256(cleansed_row["canonical_url"])
+                    if cleansed_row and cleansed_row.get("canonical_url") else None,
+                    "cleansed_canonical_identity_url_sha256": url_sha256(
+                        normalize_url(cleansed_row["canonical_url"])
+                    ) if cleansed_row and cleansed_row.get("canonical_url") else None,
+                    "cleansed_status": cleansed_row.get("status") if cleansed_row else None,
+                    "enriched_url_sha256": url_sha256(enriched_row.get("url") or "")
+                    if enriched_row else None,
+                    "enriched_status": enriched_row.get("status") if enriched_row else None,
+                    "course_url_sha256": url_sha256(course_row.get("url") or "")
+                    if course_row else None,
+                    **(
+                        scheduled_alias_editorial_transition_hashes(
+                            editorial_row,
+                            absent_identity=str(course_key or staging_key)
+                            if editorial_row is None else None,
+                        )
+                        if course_key or staging_key else {"editorial_protected_state_sha256": None}
+                    ),
+                }
+                reviewed_lineage_evidence.append({**expected, **identity_evidence})
+                observed_lineage_evidence.append({**observed, **identity_evidence})
             observed_reviewed_lineage.sort(key=lambda item: item["staging_id"])
             if stable_json_sha256(observed_reviewed_lineage) != lineage.get("reviewed_lineage_sha256"):
+                if not allow_transition:
+                    raise HarvesterRunError("scheduled alias reviewed content lineage drifted")
+                state = getattr(self, "_sitemap_window_state", None)
+                transitions = state.get("alias_transitions") if isinstance(state, dict) else None
+                transition = (
+                    transitions.get(stable_json_sha256(decision))
+                    if isinstance(transitions, dict) else None
+                )
+                # The transition receipt is sealed by the completed prior
+                # window.  ``alias_transitions`` accumulates those receipts,
+                # while ``window_run`` and ``completed`` describe only the most
+                # recently completed window.  A W1 receipt therefore must be
+                # validated against its own binding and lineage, not the W2
+                # summary that replaced the top-level pointer.
+                window_binding = state.get("binding") if isinstance(state, dict) else None
+                current_run_id = str(
+                    getattr(self, "_controlled_manifest", None).payload.get("run_id", "")
+                    if getattr(self, "_controlled_manifest", None) is not None else ""
+                )
+                decision_manifest_sha256 = getattr(
+                    getattr(self, "_scheduled_alias_decisions", None), "sha256", None
+                )
+                if (
+                    not isinstance(state, dict)
+                    or not isinstance(transition, dict)
+                    or not _valid_sha256(window_binding)
+                    or not _valid_sha256(getattr(self, "_sitemap_window_binding", None))
+                    or not current_run_id
+                    or not _valid_sha256(decision_manifest_sha256)
+                    or (
+                        incoming_content_sha256 is None
+                        and not read_only_checkpoint
+                    )
+                    or (
+                        incoming_content_sha256 is not None
+                        and incoming_content_sha256 != selected.get("content_hash")
+                    )
+                ):
+                    raise HarvesterRunError("scheduled alias reviewed content lineage drifted")
+                try:
+                    transition_receipt_sha256 = validate_scheduled_alias_transition_receipt(
+                        transition,
+                        decision=decision,
+                        decision_manifest_sha256=decision_manifest_sha256,
+                        current_lineage=observed_lineage_evidence,
+                        window_binding_sha256=window_binding,
+                        current_run_id=current_run_id,
+                        institution_id=owner_id,
+                    )
+                except InvalidControlledRun as exc:
+                    raise HarvesterRunError("scheduled alias post-Sync transition receipt is invalid") from exc
+            else:
+                transition_receipt_sha256 = None
+                observed_reviewed_lineage = observed_reviewed_lineage
+            if transition_receipt_sha256 is None and observed_reviewed_lineage != [
+                {key: item.get(key) for key in (
+                    "staging_id", "staging_content_sha256", "cleansed_id", "cleansed_content_sha256",
+                    "enriched_id", "enriched_content_sha256", "course_id", "course_content_sha256",
+                    "editorial_state_sha256",
+                )}
+                for item in reviewed_lineage_evidence
+            ]:
                 raise HarvesterRunError("scheduled alias reviewed lineage digest drifted")
             selected_cleansed = cleansed_by_staging.get(selected_id)
             selected_enriched = enriched_by_cleansed.get(str(selected_cleansed.get("id") or "").lower()) if selected_cleansed else None
@@ -1671,6 +1865,22 @@ class UniversalHarvester:
             raise
         except Exception as exc:
             raise HarvesterRunError("failed to verify scheduled alias decision lineage") from exc
+        ignored_discovery_bindings = []
+        for staging_key in sorted(ignored_ids):
+            expected = expected_by_staging[staging_key]
+            course_key = expected.get("course_id")
+            if course_key is None:
+                continue
+            stage_row = rows_by_id[staging_key]
+            ignored_discovery_bindings.append({
+                "institution_id": owner_id,
+                "staging_id": staging_key,
+                "url_sha256": url_sha256(stage_row.get("url") or ""),
+                "initial_status": "processed",
+                "kind": "refresh_existing",
+                "course_id": str(course_key).lower(),
+                "content_sha256": stage_row.get("content_hash"),
+            })
         resolution = {
             "institution_id": owner_id,
             "url_sha256": url_sha256(normalized_url),
@@ -1696,7 +1906,12 @@ class UniversalHarvester:
             "course_inventory_sha256": lineage["course_inventory_sha256"],
             "observed_course_inventory_sha256": stable_json_sha256(course_bindings),
             "reviewed_lineage_sha256": lineage["reviewed_lineage_sha256"],
+            "reviewed_lineage": reviewed_lineage_evidence,
+            "observed_lineage": observed_lineage_evidence,
+            "ignored_discovery_bindings": ignored_discovery_bindings,
         }
+        if transition_receipt_sha256 is not None:
+            resolution["transition_receipt_sha256"] = transition_receipt_sha256
         if not _valid_sha256(resolution["decision_manifest_sha256"]) or not _valid_sha256(
             resolution["selected_content_sha256"]
         ):
@@ -1716,40 +1931,72 @@ class UniversalHarvester:
                 raise HarvesterRunError("scheduled alias observation drifted before promotion")
         return selected
 
-    def _scheduled_course_alias_inventory(self, identity_url):
-        """Read all bounded same-identity course rows, including foreign owners."""
+    def _scheduled_course_alias_inventory(self, identity_urls):
+        """Read the bounded course union for every staging URL in an approved alias decision."""
+        if isinstance(identity_urls, str):
+            identity_urls = [identity_urls]
+        if not isinstance(identity_urls, (list, tuple, set)) or not identity_urls or len(identity_urls) > 9:
+            raise HarvesterRunError("scheduled alias course inventory input is malformed")
+        normalized_urls = set()
+        for value in identity_urls:
+            if not isinstance(value, str) or not value.strip():
+                raise HarvesterRunError("scheduled alias course inventory input is malformed")
+            try:
+                normalized_urls.add(normalize_url(value))
+            except (TypeError, ValueError) as exc:
+                raise HarvesterRunError("scheduled alias course inventory input is malformed") from exc
+        if not normalized_urls:
+            raise HarvesterRunError("scheduled alias course inventory input is malformed")
+
+        allowed_course_identities = {course_identity_url(value) for value in normalized_urls}
+        course_rows_by_id = {}
+        columns = (
+            "id,institution_id,name,slug,price_pen,price_status,mode,address,duration,category,category_id,"
+            "category_confirmed,url,description_long,syllabus,target_audience,requirements,certification,"
+            "benefits,objectives,expected_monthly_salary,seniority_level,roi_months,course_type,brochure_url,"
+            "brochure_text,is_active,is_verified,start_date_text,last_404_at"
+        )
         try:
-            rows = self.db.select_service_raise(
-                "courses",
-                filters=course_url_alias_filter([identity_url]),
-                columns=(
-                    "id,institution_id,name,slug,price_pen,price_status,mode,address,duration,category,category_id,"
-                    "category_confirmed,url,description_long,syllabus,target_audience,requirements,certification,"
-                    "benefits,objectives,expected_monthly_salary,seniority_level,roi_months,course_type,brochure_url,"
-                    "brochure_text,is_active,is_verified,start_date_text,last_404_at"
-                ),
-                order="id.asc",
-                limit=4,
-            )
+            for identity_url in sorted(normalized_urls):
+                rows = self.db.select_service_raise(
+                    "courses",
+                    filters=course_url_alias_filter([identity_url]),
+                    columns=columns,
+                    order="id.asc",
+                    limit=4,
+                )
+                if not isinstance(rows, list) or len(rows) > 3:
+                    raise HarvesterRunError(
+                        "scheduled alias course inventory is malformed or over the alias limit"
+                    )
+                for row in rows:
+                    try:
+                        binding = scheduled_alias_course_binding(row)
+                    except InvalidControlledRun as exc:
+                        raise HarvesterRunError("scheduled alias course inventory is malformed") from exc
+                    if (
+                        binding["institution_id"] != str(self.institution.get("id") or "").lower()
+                        or course_identity_url(row.get("url") or "") not in allowed_course_identities
+                    ):
+                        raise HarvesterRunError(
+                            "scheduled alias course inventory ownership or identity drifted"
+                        )
+                    course_id = binding["course_id"]
+                    previous = course_rows_by_id.get(course_id)
+                    if previous is not None and previous != row:
+                        raise HarvesterRunError(
+                            "scheduled alias course inventory changed during bounded read"
+                        )
+                    course_rows_by_id[course_id] = dict(row)
+                    if len(course_rows_by_id) > 3:
+                        raise HarvesterRunError(
+                            "scheduled alias course inventory is malformed or over the alias limit"
+                        )
+        except HarvesterRunError:
+            raise
         except Exception as exc:
             raise HarvesterRunError("failed to verify scheduled alias course inventory") from exc
-        if not isinstance(rows, list) or len(rows) > 3:
-            raise HarvesterRunError("scheduled alias course inventory is malformed or over the alias limit")
-        owner_id = str(self.institution.get("id") or "").lower()
-        seen: set[str] = set()
-        for row in rows:
-            try:
-                binding = scheduled_alias_course_binding(row)
-            except InvalidControlledRun as exc:
-                raise HarvesterRunError("scheduled alias course inventory is malformed") from exc
-            if (
-                binding["course_id"] in seen
-                or binding["institution_id"] != owner_id
-                or course_identity_url(row.get("url") or "") != course_identity_url(identity_url)
-            ):
-                raise HarvesterRunError("scheduled alias course inventory ownership or identity drifted")
-            seen.add(binding["course_id"])
-        return rows
+        return [course_rows_by_id[key] for key in sorted(course_rows_by_id)]
 
     def _select_staging_rows_by_url(self, url):
         normalized_url = normalize_url(url)
@@ -1830,7 +2077,11 @@ class UniversalHarvester:
                 )
                 if decision is not None:
                     selected = self._resolve_scheduled_staging_alias_decision(
-                        normalized_url, rows, decision
+                        normalized_url,
+                        rows,
+                        decision,
+                        allow_transition=True,
+                        read_only_checkpoint=True,
                     )
                     self._scheduled_resolved_staging_aliases = getattr(
                         self, "_scheduled_resolved_staging_aliases", {}
@@ -2097,7 +2348,10 @@ class UniversalHarvester:
         append_manifest_discovery_row(self.cohort_manifest_path, discovery_record)
         self._recorded_discovery_ids.add(staging_id)
 
-    def _course_for_refresh(self, normalized_url):
+    def _course_for_refresh(
+        self, normalized_url, *, allow_transition=False,
+        incoming_content_sha256=None, read_only_checkpoint=False,
+    ):
         normalized_url = normalize_url(normalized_url)
         expected_course_identity = course_identity_url(normalized_url)
         if getattr(self, "controlled", False) and getattr(self, "scheduled_cohort", False):
@@ -2120,13 +2374,24 @@ class UniversalHarvester:
                     [normalized_url], error_context="course selection"
                 )
                 selected_staging = self._resolve_scheduled_staging_alias_decision(
-                    normalized_url, current_rows, decision, record=False
+                    normalized_url,
+                    current_rows,
+                    decision,
+                    record=False,
+                    allow_transition=allow_transition,
+                    incoming_content_sha256=incoming_content_sha256,
+                    read_only_checkpoint=read_only_checkpoint,
                 )
                 if str(selected_staging.get("id") or "").lower() != str(
                     resolution.get("selected_staging_id") or ""
                 ).lower():
                     raise HarvesterRunError("scheduled alias selected staging identity drifted before course selection")
-                course_rows = self._scheduled_course_alias_inventory(normalized_url)
+                course_rows = self._scheduled_course_alias_inventory([
+                    value
+                    for row in current_rows
+                    for value in (row.get("url"), row.get("effective_url"), row.get("canonical_url"))
+                    if isinstance(value, str) and value
+                ])
                 course_bindings = sorted(
                     [scheduled_alias_course_binding(row) for row in course_rows],
                     key=lambda item: item["course_id"],
@@ -2530,7 +2795,12 @@ class UniversalHarvester:
             ):
                 raise HarvesterRunError("resolved staging identity is ambiguous")
             selected = self._resolve_scheduled_staging_alias_decision(
-                requested_url, rows, decision, record=False
+                requested_url,
+                rows,
+                decision,
+                record=False,
+                allow_transition=True,
+                incoming_content_sha256=item.get("content_hash"),
             )
             if str(selected.get("id") or "").lower() != current_id:
                 raise HarvesterRunError("resolved staging identity is ambiguous")
@@ -2588,7 +2858,11 @@ class UniversalHarvester:
         expected_staging_url = row.get("expected_staging_url") or row.get("url")
         if not isinstance(expected_staging_url, str) or normalize_url(expected_staging_url) != normalize_url(item.get("url") or ""):
             raise HarvesterRunError("controlled staging URL identity changed before promotion")
+        # Redirect observations are transient response evidence consumed by
+        # scheduled alias validation and the cohort manifest. They are not a
+        # staging_raw column and must never be sent in the PostgREST PATCH.
         patch_payload = dict(item)
+        patch_payload.pop("fg2_redirect_observation", None)
         if self.controlled and self.approved_lot is not None:
             approved_scope = self.approved_lot_scope.get(normalize_url(item.get("url") or ""))
             expected_staging = approved_scope["snapshot"]["staging_rows"] if approved_scope else []
@@ -3137,6 +3411,8 @@ class UniversalHarvester:
                 # partial links are queued. Scheduled mode preserves links
                 # already read before its run budget is exhausted.
                 return []
+            if getattr(self, "scheduled_cohort", False):
+                sitemap_links = self._scheduled_sitemap_transport_candidates(sitemap_links)
             if (
                 getattr(self, "scheduled_cohort", False)
                 and getattr(self, "_controlled_manifest", None) is not None
@@ -3145,9 +3421,7 @@ class UniversalHarvester:
                 and not getattr(self, "sitemap_budget_reached", False)
                 and self._discovery_fetch_successes
             ):
-                candidates = list(dict.fromkeys(
-                    normalize_url(link) for link in sitemap_links if self._is_valid_crawl_url(link)
-                ))
+                candidates = list(sitemap_links)
                 sitemap_links = self._prepare_sitemap_window(candidates)
             selected_urls = []
             for link in sitemap_links:
@@ -3168,7 +3442,11 @@ class UniversalHarvester:
                 row = self._queue_discovered_candidate(normalized)
                 if row["status"] == DISCOVERED_STATUS:
                     self.course_urls.add(normalized)
-                    selected_urls.append(normalized)
+                    selected_urls.append(
+                        self._sitemap_transport_by_identity.get(normalized, link)
+                        if getattr(self, "scheduled_cohort", False)
+                        else normalized
+                    )
                 elif self.controlled and not was_already_counted:
                     # Protected or ambiguous staging identities do not trigger
                     # a course-detail request. Keep their blocker/alias evidence,
@@ -3176,6 +3454,10 @@ class UniversalHarvester:
                     # can still use this window's bounded transport budget.
                     self._controlled_examined_urls.discard(normalized)
             chosen_urls = selected_urls if hasattr(self, "_sitemap_window_plan") else self.course_urls
+            if getattr(self, "scheduled_cohort", False) and hasattr(self, "_sitemap_window_plan"):
+                # The window plan binds the exact publisher spelling used for
+                # transport. Staging and CAS continue to use normalized identity.
+                return self._limit_urls(chosen_urls)
             return self._limit_urls(self._merge_resumable_urls(chosen_urls))
 
         if discovery_mode == 'hardcoded_urls':
@@ -3295,6 +3577,12 @@ class UniversalHarvester:
             # Fase 62C: Section keywords extraction from rendered HTML
             sections = self._extract_sections(raw_html)
 
+            redirect_observation = _redirect_observation_for_response(
+                response,
+                requested_url=url,
+                canonical_url=can_url or eff_url,
+            )
+
             # Fase 94: WooCommerce structured data extraction
             woocommerce_price = None
             woocommerce_start_date = None
@@ -3337,6 +3625,7 @@ class UniversalHarvester:
                 "raw_og_tags": og_tags,
                 "raw_html": raw_html,
                 "content_hash": content_hash,
+                "fg2_redirect_observation": redirect_observation,
                 "institution_id": self.institution['id'],
                 "status": "pending",
                 "metadata": json.dumps(_mark_canary_metadata({
@@ -3435,6 +3724,11 @@ class UniversalHarvester:
 
             # Fase 62C: Section keywords extraction
             sections = self._extract_sections(html)
+            redirect_observation = _redirect_observation_for_response(
+                response,
+                requested_url=url,
+                canonical_url=can_url or eff_url,
+            )
 
             return {
                 "raw_name": title,
@@ -3446,6 +3740,7 @@ class UniversalHarvester:
                 "raw_og_tags": og_tags,
                 "raw_html": raw_html,
                 "content_hash": self._generate_hash(raw_html),
+                "fg2_redirect_observation": redirect_observation,
                 "institution_id": self.institution['id'],
                 "status": "pending",
                 "metadata": json.dumps(_mark_canary_metadata({"extracted_sections": sections, "field_defaults": self.field_defaults})),
@@ -3860,7 +4155,14 @@ class UniversalHarvester:
                     if not self._recover_sitemap_pending(row, normalized):
                         self._record_refresh_blocker(row)
                     return {"id": row["id"], "url": normalized, "status": status}
-        course = self._course_for_refresh(normalized) if self.controlled else {}
+        course = (
+            self._course_for_refresh(
+                normalized,
+                allow_transition=bool(getattr(self, "scheduled_cohort", False)),
+                read_only_checkpoint=bool(getattr(self, "scheduled_cohort", False)),
+            )
+            if self.controlled else {}
+        )
         if self.controlled and getattr(self, "scheduled_cohort", False):
             resolution = getattr(self, "_scheduled_resolved_staging_aliases", {}).get(normalized)
             if (
@@ -3963,8 +4265,124 @@ class UniversalHarvester:
         owner = str(self.institution["id"]).lower()
         if any(str(x.get("institution_id", "")).lower() != owner for x in rows):
             raise HarvesterRunError("redirect target has a foreign owner")
-        if len(rows) > 2:
-            raise HarvesterRunError("redirect target has a third staging identity")
+        decision_manifest = getattr(self, "_scheduled_alias_decisions", None)
+        decision = (
+            decision_manifest.for_identity(owner, resolved)
+            if decision_manifest is not None
+            else None
+        )
+        # A versioned decision covers two- and three-row historical clusters.
+        # Without one, keep the narrow legacy path for a new discovered source;
+        # any unreviewed larger inventory still fails closed.
+        if len(rows) > 2 or decision is not None:
+            identity = normalize_url(resolved)
+            requested_row = next(
+                (
+                    candidate for candidate in rows
+                    if candidate.get("id") == row.get("id")
+                    and course_identity_url(candidate.get("url") or "")
+                    == course_identity_url(requested)
+                ),
+                None,
+            )
+            decision_urls = {
+                binding.get("url_sha256")
+                for binding in (decision or {}).get("inventory", [])
+                if isinstance(binding, dict)
+            }
+            if (
+                not isinstance(decision, dict)
+                or decision.get("identity_url") != identity
+                or course_identity_url(decision.get("identity_url") or "")
+                != course_identity_url(resolved)
+                or requested_row is None
+                or url_sha256(requested_row["url"]) not in decision_urls
+            ):
+                raise HarvesterRunError("redirect target has an unreviewed staging identity set")
+
+            # Resolve only the exact v4 inventory and lineage; never infer a
+            # holder from cardinality or extend the decision to another URL.
+            selected = self._resolve_scheduled_staging_alias_decision(
+                identity,
+                rows,
+                decision,
+                allow_transition=True,
+                incoming_content_sha256=item.get("content_hash"),
+            )
+            if str(selected.get("id") or "").lower() != str(
+                decision.get("selected_staging_id") or ""
+            ).lower():
+                raise HarvesterRunError("redirect target selected staging identity drifted")
+            course = self._course_for_refresh(
+                identity,
+                allow_transition=True,
+                incoming_content_sha256=item.get("content_hash"),
+            )
+            if (
+                course.get("kind") != "refresh_existing"
+                or str(course.get("course_id") or "").lower()
+                != str(decision["selected_lineage"]["course_id"]).lower()
+            ):
+                raise HarvesterRunError("redirect target has no reviewed existing course")
+            resolution = getattr(self, "_scheduled_resolved_staging_aliases", {}).get(identity)
+            try:
+                alias_redirect_coverage = build_scheduled_alias_redirect_coverage(
+                    resolution,
+                    source_staging_id=requested_row["id"],
+                    requested_transport_url=item.get("url"),
+                    observation=item.get("fg2_redirect_observation"),
+                    content_sha256=item.get("content_hash"),
+                )
+            except InvalidControlledRun as exc:
+                error = HarvesterRunError(
+                    "scheduled alias redirect lacks exact observed coverage"
+                )
+                error._fg2_safe_reason_code = _FG2_SAFE_ALIAS_REDIRECT_FAILURES.get(
+                    str(exc), "alias_coverage_unclassified"
+                )
+                raise error from exc
+            current = self._scheduled_staging_alias_inventory(
+                [requested, resolved], course_aliases=True, error_context="redirect"
+            )
+            if current != rows:
+                raise HarvesterRunError("redirect inventory drifted before refresh")
+            # Revalidate the pinned content and downstream lineage after the
+            # final inventory read, before handing the selected identity to the
+            # normal CAS refresh path.
+            self._resolve_scheduled_staging_alias_decision(
+                identity,
+                current,
+                decision,
+                record=False,
+                allow_transition=True,
+                incoming_content_sha256=item.get("content_hash"),
+            )
+            target_refresh = {
+                **selected,
+                "url": identity,
+                "expected_staging_url": selected["url"],
+                "status": "discovered",
+                "original_status": "processed",
+                "previous_content_hash": selected.get("content_hash"),
+                **course,
+            }
+            cached = self._discovered_rows_by_url.get(identity)
+            if cached is not None and cached.get("id") != selected.get("id"):
+                raise HarvesterRunError("redirect target discovery cache drifted")
+            self._remember_discovered_row(target_refresh)
+            self._record_discovery_row(target_refresh)
+            self._staging_rows_by_url[identity] = dict(selected)
+            promoted = self._save_to_staging({**item, "url": identity})
+            if (
+                str(promoted.get("id") or "").lower() != str(selected.get("id") or "").lower()
+                or promoted.get("content_hash") != item.get("content_hash")
+            ):
+                raise HarvesterRunError("scheduled alias redirect holder refresh result changed")
+            append_manifest_scheduled_alias_redirect_coverage(
+                self.cohort_manifest_path,
+                alias_redirect_coverage,
+            )
+            return promoted
         if len(rows) < 2:
             return None
         source = next((x for x in rows if x["id"] == row["id"]), None)
@@ -4108,16 +4526,25 @@ class UniversalHarvester:
         )
         if not rows or len(rows) > 3 or any(row.get("institution_id") != owner for row in rows):
             raise HarvesterRunError("scheduled sitemap window staging ownership drifted")
+        alias_decision = None
+        alias_decision_manifest = None
         if len(rows) > 2:
-            decision_manifest = getattr(self, "_scheduled_alias_decisions", None)
-            decision = (
-                decision_manifest.for_identity(owner, normalize_url(url))
-                if decision_manifest is not None
-                else None
-            )
-            resolution = getattr(self, "_scheduled_resolved_staging_aliases", {}).get(
-                normalize_url(url)
-            )
+            alias_decision_manifest = getattr(self, "_scheduled_alias_decisions", None)
+            decision_candidates = {}
+            identity_urls = {
+                normalize_url(row.get("canonical_url") or row.get("effective_url") or row.get("url") or "")
+                for row in rows
+            }
+            try:
+                if alias_decision_manifest is not None:
+                    for identity_url in identity_urls:
+                        decision = alias_decision_manifest.for_identity(owner, identity_url)
+                        if decision is not None:
+                            decision_candidates[decision["decision_id"]] = (identity_url, decision)
+            except Exception as exc:
+                raise HarvesterRunError("scheduled sitemap alias decision lookup is ambiguous") from exc
+            selected_candidate = next(iter(decision_candidates.values())) if len(decision_candidates) == 1 else None
+            decision_identity_url, decision = selected_candidate or (None, None)
             identities = sorted(
                 [scheduled_alias_identity_binding(row) for row in rows],
                 key=lambda item: item["staging_id"],
@@ -4127,28 +4554,61 @@ class UniversalHarvester:
                 str(value).lower()
                 for value in (decision or {}).get("ignored_staging_ids", [])
             }
+            requested_url_sha = url_sha256(normalize_url(url))
+            inventory_url_shas = {
+                url_sha256(normalize_url(value))
+                for row in rows
+                for value in (row.get("url"), row.get("effective_url"), row.get("canonical_url"))
+                if value
+            }
+            selected_course_id = str(
+                ((decision or {}).get("selected_lineage") or {}).get("course_id") or ""
+            ).lower()
+            current_resolutions = [
+                value
+                for value in getattr(self, "_scheduled_resolved_staging_aliases", {}).values()
+                if isinstance(value, dict)
+                and value.get("basis") == "versioned_owner_decision"
+                and value.get("decision_id") == (decision or {}).get("decision_id")
+            ]
             if (
                 not isinstance(decision, dict)
-                or decision.get("identity_url") != normalize_url(url)
+                or decision_identity_url != decision.get("identity_url")
+                or identity_urls != {decision.get("identity_url")}
+                or requested_url_sha not in inventory_url_shas
                 or len(rows) != 3
                 or identities != decision.get("inventory")
                 or stable_json_sha256(identities) != decision.get("inventory_sha256")
                 or {str(row.get("id") or "").lower() for row in rows}
                 != {selected_id, *ignored_ids}
+                or str(target.get("id") or "").lower() != selected_id
                 or any(
                     row.get("status") != "processed"
                     for row in rows
                     if str(row.get("id") or "").lower() != selected_id
                 )
-                or not isinstance(resolution, dict)
-                or resolution.get("basis") != "versioned_owner_decision"
-                or resolution.get("decision_id") != decision.get("decision_id")
-                or resolution.get("decision_sha256") != stable_json_sha256(decision)
-                or str(resolution.get("selected_staging_id") or "").lower() != selected_id
-                or (course_id is not None and str(course_id).lower()
-                    != str(decision.get("selected_lineage", {}).get("course_id", "")).lower())
+                or not _valid_sha256(getattr(alias_decision_manifest, "sha256", None))
+                or not selected_course_id
+                or (course_id is not None and str(course_id).lower() != selected_course_id)
             ):
                 raise HarvesterRunError("scheduled sitemap window staging ownership drifted")
+            # A new run has no in-memory resolution receipt. The durable window
+            # proof below binds this decision's digest; only a same-run detail
+            # write requires the resolver's receipt in memory.
+            if not require_downstream and (
+                not current_resolutions
+                or any(
+                    value.get("decision_sha256") != stable_json_sha256(decision)
+                    or value.get("decision_manifest_sha256") != alias_decision_manifest.sha256
+                    or value.get("url_sha256") != url_sha256(decision_identity_url)
+                    or value.get("inventory_sha256") != decision.get("inventory_sha256")
+                    or str(value.get("selected_staging_id") or "").lower() != selected_id
+                    or str(value.get("course_id") or "").lower() != selected_course_id
+                    for value in current_resolutions
+                )
+            ):
+                raise HarvesterRunError("scheduled sitemap window alias resolution is missing or stale")
+            alias_decision = decision
         matches = [row for row in rows if row.get("id") == staging_id]
         target_identity_fields = (
             "id", "url", "status", "institution_id", "content_hash",
@@ -4199,34 +4659,127 @@ class UniversalHarvester:
             if any(row.get("institution_id") != owner for row in clean):
                 raise HarvesterRunError("scheduled sitemap window has foreign cleansed lineage")
             current_clean = [row for row in clean if course_identity_url(row.get("url") or "") == expected_url]
-            if len(clean) >= 3 or len(current_clean) != 1 or current_clean[0].get("status") != "enriched":
+            if len(clean) >= 3 or len(current_clean) > 1:
                 raise HarvesterRunError("scheduled sitemap window cleansed lineage drifted")
+            selected_clean = current_clean[0] if current_clean else None
+            if selected_clean is None and len(clean) == 1 and course_id is not None:
+                # A controlled refresh can preserve the existing Cleansed URL
+                # key while the staging row records a new effective/canonical
+                # URL. Reuse that key only when the persisted course ID still
+                # proves the same owner and source identity; never choose among
+                # multiple Cleansed children by URL or row order.
+                persisted_clean = clean[0]
+                persisted_identity = course_identity_url(persisted_clean.get("url") or "")
+                source_identity = course_identity_url(selected.get("url") or "")
+                try:
+                    persisted_courses = self.db.select_service_raise(
+                        "courses",
+                        filters=f"id=eq.{quote(str(course_id), safe='')}",
+                        columns="id,institution_id,url",
+                        limit=2,
+                    )
+                except Exception as exc:
+                    raise HarvesterRunError(
+                        "failed to verify scheduled sitemap persisted course identity"
+                    ) from exc
+                if (
+                    not _valid_uuid(str(course_id))
+                    or not isinstance(persisted_courses, list)
+                    or len(persisted_courses) != 1
+                    or str(persisted_courses[0].get("id") or "").lower() != str(course_id).lower()
+                    or str(persisted_courses[0].get("institution_id") or "").lower() != owner
+                    or course_identity_url(persisted_courses[0].get("url") or "") != persisted_identity
+                    or (
+                        alias_decision is None
+                        and persisted_identity != source_identity
+                    )
+                    or (
+                        alias_decision is not None
+                        and str(alias_decision["selected_lineage"].get("course_id") or "").lower()
+                        != str(course_id).lower()
+                    )
+                ):
+                    raise HarvesterRunError("scheduled sitemap window cleansed lineage drifted")
+                selected_clean = persisted_clean
+            if selected_clean is None or selected_clean.get("status") != "enriched":
+                raise HarvesterRunError("scheduled sitemap window cleansed lineage drifted")
+            cleansed_identity = course_identity_url(selected_clean.get("url") or "")
             enriched = self.db.select_pipeline_raise(
                 "enriched_programs",
-                filters=f"cleansed_id=eq.{quote(str(current_clean[0]['id']), safe='')}",
+                filters=f"cleansed_id=eq.{quote(str(selected_clean['id']), safe='')}",
                 columns="id,cleansed_id,institution_id,url,status", limit=2,
             )
             if (
                 len(enriched) != 1
                 or enriched[0].get("institution_id") != owner
                 or enriched[0].get("status") != "synced"
-                or course_identity_url(enriched[0].get("url") or "") != expected_url
+                or course_identity_url(enriched[0].get("url") or "") != cleansed_identity
             ):
                 raise HarvesterRunError("scheduled sitemap window synced lineage drifted")
             # Sync preserves an existing course URL during fill-only writes,
             # even when the current cleansed/enriched identity is canonical.
-            identities = [self._course_for_refresh(alias).get("course_id") for alias in dict.fromkeys(
-                (canonical, normalize_url(selected["url"]))
-            )]
-            resolved = {identity for identity in identities if identity is not None}
+            if alias_decision is not None:
+                decision_lineage = alias_decision["selected_lineage"]
+                current_courses = self._scheduled_course_alias_inventory([
+                    value
+                    for row in rows
+                    for value in (row.get("url"), row.get("effective_url"), row.get("canonical_url"))
+                    if isinstance(value, str) and value
+                ])
+                current_course_bindings = sorted(
+                    [scheduled_alias_course_binding(row) for row in current_courses],
+                    key=lambda item: item["course_id"],
+                )
+                selected_course = next(
+                    (
+                        row for row in current_courses
+                        if str(row.get("id") or "").lower()
+                        == str(decision_lineage["course_id"]).lower()
+                    ),
+                    None,
+                )
+                if (
+                    current_course_bindings != decision_lineage["course_inventory"]
+                    or stable_json_sha256(current_course_bindings)
+                    != decision_lineage["course_inventory_sha256"]
+                    or selected_course is None
+                    or str(selected_course.get("institution_id") or "").lower() != owner
+                    or type(selected_course.get("is_active")) is not bool
+                    or type(selected_course.get("is_verified")) is not bool
+                    or (
+                        selected_course.get("last_404_at") is not None
+                        and not isinstance(selected_course.get("last_404_at"), str)
+                    )
+                ):
+                    raise HarvesterRunError("scheduled sitemap window course identity drifted")
+                resolved = {str(selected_course["id"]).lower()}
+            else:
+                identities = [self._course_for_refresh(alias).get("course_id") for alias in dict.fromkeys(
+                    (canonical, normalize_url(selected["url"]))
+                )]
+                resolved = {identity for identity in identities if identity is not None}
             if len(resolved) != 1 or (course_id is not None and resolved != {course_id}):
                 raise HarvesterRunError("scheduled sitemap window course identity drifted")
-        return stable_json_sha256([
+        identity_proof = [
             {**{field: row.get(field) for field in (
                 "id", "institution_id", "url", "effective_url", "canonical_url", "content_hash"
             )}, "state": "promoted" if row["id"] == staging_id else row.get("status")}
             for row in rows
-        ])
+        ]
+        if alias_decision is not None:
+            return stable_json_sha256({
+                "staging_inventory": identity_proof,
+                "alias_decision": {
+                    "decision_id": alias_decision["decision_id"],
+                    "decision_sha256": stable_json_sha256(alias_decision),
+                    "decision_manifest_sha256": alias_decision_manifest.sha256,
+                    "identity_url_sha256": url_sha256(alias_decision["identity_url"]),
+                    "selected_staging_id": str(alias_decision["selected_staging_id"]).lower(),
+                    "selected_course_id": str(alias_decision["selected_lineage"]["course_id"]).lower(),
+                    "inventory_sha256": alias_decision["inventory_sha256"],
+                },
+            })
+        return stable_json_sha256(identity_proof)
 
     def _prepare_sitemap_window(self, urls):
         context = self._sitemap_receipt_context()
@@ -4236,7 +4789,7 @@ class UniversalHarvester:
             "source_sha": context["source_sha"],
             "profile_sha256": context["profile_sha256"],
             "seeds_sha256": context["seeds_sha256"],
-            "details": urls,
+            "details": list(getattr(self, "_sitemap_transport_observations", urls)),
         })
         institution_id = self.institution["id"]
         rows = self.db.select_service_raise(
@@ -4251,6 +4804,10 @@ class UniversalHarvester:
         self._sitemap_window_binding = binding
         self._sitemap_window_completed = {}
         self._sitemap_window_claim = None
+        # Keep the exact persisted predecessor available while validating its
+        # completed proofs.  Alias transitions are bound to that state, while
+        # ``_sitemap_window_binding`` above is the distinct current-run plan.
+        self._sitemap_window_state = current
         if current is None:
             return urls
         now = datetime.now(timezone.utc)
@@ -4273,8 +4830,34 @@ class UniversalHarvester:
         }
         self._patch_sitemap_window(current, claim)
         self._sitemap_window_claim = claim
+        self._sitemap_window_state = claim
         self._sitemap_window_completed = dict(current["completed"])
         return [url for url in urls if url_sha256(url) not in self._sitemap_window_completed]
+
+    def _scheduled_sitemap_transport_candidates(self, sitemap_links):
+        """Preserve the first validated sitemap spelling for each URL identity.
+
+        Trailing slashes can be significant to the publisher's HTTP endpoint even
+        though ``normalize_url`` intentionally removes them for staging identity.
+        Keep both representations: identity keys drive selection/CAS, while the
+        literal value is returned to the HTTP transport and bound to continuation.
+        """
+        transport_by_identity = {}
+        observations = []
+        for published_url in sitemap_links:
+            if not isinstance(published_url, str):
+                continue
+            transport_url = published_url.strip()
+            if not transport_url or not self._is_valid_crawl_url(transport_url):
+                continue
+            identity_url = normalize_url(transport_url)
+            if not identity_url:
+                continue
+            observations.append(transport_url)
+            transport_by_identity.setdefault(identity_url, transport_url)
+        self._sitemap_transport_by_identity = transport_by_identity
+        self._sitemap_transport_observations = tuple(observations)
+        return list(transport_by_identity.values())
 
     def _record_sitemap_window_detail(self, url, promoted):
         if not hasattr(self, "_sitemap_window_plan"):
@@ -4290,7 +4873,11 @@ class UniversalHarvester:
         self._sitemap_window_completed[digest] = {
             "staging_id": staging_id,
             "course_id": entry.get("course_id") if entry else None,
-            "identity_sha256": self._sitemap_progress_proof(url, staging_id),
+            "identity_sha256": self._sitemap_progress_proof(
+                url,
+                staging_id,
+                course_id=entry.get("course_id") if entry else None,
+            ),
         }
 
     def _save_sitemap_window(self, *, deferred):
@@ -4303,11 +4890,51 @@ class UniversalHarvester:
         remaining = self._sitemap_window_plan.keys() - completed.keys()
         target = None
         if remaining:
+            manifest_payload = FG2CohortManifest.load(
+                self.cohort_manifest_path, allow_empty=True
+            ).payload
+            run_id = str(manifest_payload.get("run_id") or "")
+            run_attempt = manifest_payload.get("run_attempt")
+            source_sha = manifest_payload.get("source_sha")
+            alias_resolutions = sorted(
+                [
+                    item for item in manifest_payload.get("resolved_staging_aliases", [])
+                    if isinstance(item, dict)
+                    and item.get("institution_id") == str(self.institution["id"]).lower()
+                    and item.get("basis") == "versioned_owner_decision"
+                ],
+                key=lambda item: (item.get("url_sha256", ""), item.get("decision_id", "")),
+            )
+            window_run = {
+                "run_id": run_id,
+                "run_attempt": run_attempt,
+                "source_sha": source_sha,
+                "alias_resolution_sha256": stable_json_sha256(alias_resolutions),
+            }
+            if (
+                not run_id.isdigit()
+                or isinstance(run_attempt, bool)
+                or not isinstance(run_attempt, int)
+                or run_attempt < 1
+                or not isinstance(source_sha, str)
+                or not re.fullmatch(r"[0-9a-f]{40,64}", source_sha)
+            ):
+                raise HarvesterRunError("scheduled sitemap window run binding is malformed")
             target = {
                 "version": 1, "binding": self._sitemap_window_binding,
                 "token": uuid4().hex, "claimed_until": None, "completed": completed,
+                "window_run": window_run,
             }
+            transitions = (
+                self._sitemap_window_state.get("alias_transitions")
+                if isinstance(self._sitemap_window_state, dict) else None
+            )
+            if transitions is not None:
+                if not isinstance(transitions, dict):
+                    raise HarvesterRunError("scheduled sitemap alias transition state is malformed")
+                target["alias_transitions"] = transitions
         self._patch_sitemap_window(claim, target)
+        self._sitemap_window_state = target
 
     def _sitemap_receipt_context(self):
         if not (
@@ -4397,7 +5024,14 @@ class UniversalHarvester:
         elif row is None:
             row = self._discovered_row_for_url(normalized_url)
         if self.controlled and not row.get("kind"):
-            row.update(self._course_for_refresh(normalized_url))
+            row.update(self._course_for_refresh(
+                normalized_url,
+                allow_transition=bool(getattr(self, "scheduled_cohort", False)),
+                incoming_content_sha256=item.get("content_hash")
+                if getattr(self, "scheduled_cohort", False) else None,
+                read_only_checkpoint=bool(getattr(self, "scheduled_cohort", False))
+                and not item.get("content_hash"),
+            ))
         redirected = self._redirect_to_existing_course(row, item)
         if redirected is not None:
             return redirected

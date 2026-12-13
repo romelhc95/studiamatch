@@ -27,6 +27,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
 
 from fg2_stored_response_replay import ReplayError, load_replay_from_environment
+from validate_offline_captured_response_map import fixture_url_key, lookup_captured_route
 
 os.environ["PYTHON_DOTENV_DISABLED"] = "1"
 _core_script_dir = str(Path(__file__).resolve().parents[2] / "scripts" / "core")
@@ -53,14 +54,9 @@ def _jwt(role: str = "service_role", sub: str | None = None) -> str:
 SERVICE_JWT = _jwt()
 
 
-def _fixture_url_key(value: str) -> str:
-    parsed = urlsplit(str(value))
-    return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path or "/", parsed.query, ""))
-
-
 _response_path = Path(os.environ["FG2_FIXTURE_RESPONSE_FILE"])
 _responses = json.loads(_response_path.read_text(encoding="utf-8"))
-_responses = {_fixture_url_key(key): value for key, value in _responses.items()}
+_responses = {fixture_url_key(key): value for key, value in _responses.items()}
 _fixture_hosts = {urlsplit(key).hostname for key in _responses if urlsplit(key).hostname}
 _fixture_hosts.update(
     urlsplit(str(value.get("final_url") or "")).hostname
@@ -178,25 +174,23 @@ _capture_occurrences_used = {}
 
 
 def _lookup_response(url: str, *, boundary: str, pinned: bool):
-    key = _fixture_url_key(url)
-    value = _responses.get(key)
-    capture_key = key
-    if value is None and urlsplit(key).hostname == "www.certus.edu.pe":
-        # Resolve only a trailing-slash fixture alias within the captured host.
-        # The exact key takes priority, and query data stays unchanged.
-        parsed = urlsplit(key)
-        alternate_path = parsed.path.rstrip("/") if parsed.path.endswith("/") else parsed.path + "/"
-        alternate = parsed._replace(path=alternate_path or "/").geturl()
-        candidate = _responses.get(alternate)
-        if candidate and candidate.get("certus_capture") is True:
-            value = candidate
-            capture_key = alternate
+    strict_capture = os.environ.get("FG2_REPLAY_REQUIRE_EXACT_WEB_CAPTURE") == "1"
+    _, capture_key, value, miss_code = lookup_captured_route(
+        url,
+        _responses,
+        require_exact_url=strict_capture,
+    )
     if value is None:
+        exact_miss = strict_capture and miss_code == "exact_capture_missing"
         return _SyntheticResponse(
             url,
-            {"status": 599, "content_type": "text/plain", "body": "unmapped synthetic fixture request"},
+            {
+                "status": 599,
+                "content_type": "text/plain",
+                "body": "exact captured URL missing" if exact_miss else "unmapped synthetic fixture request",
+            },
             pinned=pinned,
-            boundary=boundary,
+            boundary="captured_web_exact_url_miss" if exact_miss else boundary,
         )
     if "occurrences" in value:
         used = _capture_occurrences_used.get(capture_key, 0)

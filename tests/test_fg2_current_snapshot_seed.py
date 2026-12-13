@@ -1,11 +1,14 @@
 from pathlib import Path
+import hashlib
 import sys
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fg2_full_pipeline_pg17"))
 import capture_current_rotation_state as rotation_capture
+import run_entrypoint as fg2_entrypoint
 from capture_current_rotation_state import selector_exclusions
 from seed_utec_snapshot import _insert, _schema_sql
 import seed_current_snapshot as current_snapshot_seed
@@ -343,6 +346,119 @@ def test_runtime_selection_guard_rejects_drift_before_sender():
         assert_current_selection(plan, [row, {**row, 'id': 'extra'}], {'allowed.example'})
     with pytest.raises(SystemExit, match='host_not_authorized'):
         assert_current_selection(plan, [row], {'different.example'})
+
+
+def test_explicit_fixture_selector_clock_is_bound_to_the_capture(tmp_path, monkeypatch):
+    as_of = "2026-12-13T11:08:48.760243+00:00"
+    selector_path = tmp_path / "selector.json"
+    selector_path.write_text(
+        json.dumps({
+            "fixture_clock": {
+                "mode": "fixture_three_day_window_after_previous_selected_harvest",
+                "as_of": as_of,
+            },
+            "selected": [],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FG2_FIXTURE_SELECTOR_CLOCK_MODE", "explicit_as_of")
+    monkeypatch.setenv("FG2_OFFLINE_FULL_REHEARSAL", "1")
+    monkeypatch.setenv("FG2_LOCAL_FIXTURE_PROFILE_ONLY", "1")
+    monkeypatch.setenv("FG2_REAL_SERVICE_REHEARSAL", "0")
+    monkeypatch.setenv("FG2_REAL_EGRESS_MODE", "0")
+    monkeypatch.setenv("FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY", "1")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    monkeypatch.setenv("GITHUB_REF", "refs/heads/main")
+    monkeypatch.setenv("FG2_FIXTURE_EXPECTED_SELECTOR", str(selector_path))
+    monkeypatch.setenv("FG2_FIXTURE_SELECTOR_AS_OF", as_of)
+
+    observed, plan = fg2_entrypoint.explicit_fixture_selector_context()
+    assert observed == datetime.fromisoformat(as_of)
+    assert plan["fixture_clock"]["as_of"] == as_of
+
+    monkeypatch.setenv("FG2_FIXTURE_SELECTOR_AS_OF", "2026-12-13T11:08:49+00:00")
+    with pytest.raises(SystemExit, match="fixture_selector_clock_binding_mismatch"):
+        fg2_entrypoint.explicit_fixture_selector_context()
+
+    monkeypatch.setenv("FG2_FIXTURE_SELECTOR_AS_OF", as_of)
+    monkeypatch.setenv("FG2_OFFLINE_FULL_REHEARSAL", "0")
+    with pytest.raises(SystemExit, match="fixture_clock_not_offline_scoped"):
+        fg2_entrypoint.explicit_fixture_selector_context()
+
+
+def test_next_fixture_window_advances_from_exact_prior_selector_and_checkpoint(tmp_path, monkeypatch):
+    wall = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+    owner = "10000000-0000-0000-0000-000000000001"
+    prior_as_of = (wall + timedelta(days=3)).isoformat()
+    prior_selector = {
+        "selector_profile_snapshot_at": prior_as_of,
+        "fixture_clock": {"mode": "fixture_three_day_window_after_previous_selected_harvest"},
+        "selected": [{"institution_id": owner}],
+    }
+    selector_path = tmp_path / "prior-selector.json"
+    selector_raw = (json.dumps(prior_selector, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    selector_path.write_bytes(selector_raw)
+    checkpoint = {
+        "window": "second",
+        "window_status": "INCOMPLETE",
+        "strict_admin_result": "FAIL",
+        "noncoverage_admin_invariants": "PASS",
+        "incomplete_reason_class": "contractual_url_budget_defer",
+        "selected_source_ids": [owner],
+        "deferred_source_ids": [owner],
+        "selector_sha256": hashlib.sha256(selector_raw).hexdigest(),
+    }
+    checkpoint_path = tmp_path / "prior-checkpoint.json"
+    checkpoint_path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    monkeypatch.setenv("FG2_FIXTURE_ADVANCE_AFTER_BUDGET_DEFER", "1")
+    monkeypatch.setenv("FG2_LOCAL_FIXTURE_PROFILE_ONLY", "1")
+    monkeypatch.setenv("FG2_OFFLINE_FULL_REHEARSAL", "1")
+    monkeypatch.setenv("FG2_REAL_SERVICE_REHEARSAL", "0")
+    monkeypatch.setenv("FG2_FIXTURE_EXPECTED_PRIOR_WINDOW", "second")
+    monkeypatch.setenv("FG2_FIXTURE_PRIOR_WINDOW_CHECKPOINT", str(checkpoint_path))
+    monkeypatch.setenv("FG2_FIXTURE_PRIOR_WINDOW_SELECTOR", str(selector_path))
+    row = {"id": owner, "last_harvest_at": wall.isoformat()}
+
+    as_of, metadata, returned_checkpoint = rotation_capture.fixture_selector_clock([row], wall)
+
+    assert as_of == wall + timedelta(days=6)
+    assert metadata["prior_window"] == "second"
+    assert metadata["prior_window_selector_sha256"] == hashlib.sha256(selector_raw).hexdigest()
+    assert metadata["prior_window_selector_as_of"] == prior_as_of
+    assert returned_checkpoint == checkpoint
+
+    checkpoint["selector_sha256"] = "a" * 64
+    checkpoint_path.write_text(json.dumps(checkpoint), encoding="utf-8")
+    with pytest.raises(SystemExit, match="fixture_prior_window_not_budget_incomplete"):
+        rotation_capture.fixture_selector_clock([row], wall)
+
+
+def test_explicit_fixture_selector_rejects_natural_selection_drift():
+    plan = {
+        "selected": [{
+            "institution_id": "10000000-0000-0000-0000-000000000001",
+            "slug": "fixture-school",
+            "profile_sha256": "profile-sha",
+            "seed_sha256": "seed-sha",
+            "seed_urls": ["https://fixture-school.example/sitemap.xml"],
+        }]
+    }
+    row = {
+        "id": plan["selected"][0]["institution_id"],
+        "slug": "fixture-school",
+        "_controlled_profile_sha256": "profile-sha",
+        "_controlled_seed_sha256": "seed-sha",
+        "_controlled_seed_urls": ["https://fixture-school.example/sitemap.xml"],
+    }
+    fg2_entrypoint.assert_fixture_expected_selection(plan, [row])
+    for change in (
+        {"id": "10000000-0000-0000-0000-000000000002"},
+        {"_controlled_profile_sha256": "changed-profile"},
+        {"_controlled_seed_sha256": "changed-seed"},
+        {"_controlled_seed_urls": ["https://foreign.example/sitemap.xml"]},
+    ):
+        with pytest.raises(SystemExit, match="natural_selection_drift"):
+            fg2_entrypoint.assert_fixture_expected_selection(plan, [{**row, **change}])
 
 
 @pytest.mark.parametrize('kind,window', [('freshness', timedelta(days=3)), ('circuit', timedelta(hours=24))])

@@ -9,6 +9,9 @@ from scripts.core.fg2_bounded_run import (
     FG2_LIMITS,
     cleansed_url_sha256_for_record,
     course_identity_url,
+    scheduled_alias_content_sha256,
+    scheduled_alias_editorial_transition_hashes,
+    validate_scheduled_alias_redirect_coverage_record,
     url_sha256,
     stable_json_sha256,
 )
@@ -80,7 +83,8 @@ def verified_replay_terminal_blockers(manifest, snapshot):
 
 
 def validate_redirect_coverage(manifest, staging_rows, *, baseline_rows=None,
-                               cleansed_rows=None, enriched_rows=None, courses=None):
+                               cleansed_rows=None, enriched_rows=None, courses=None,
+                               editorial_states=None):
     """Prove source preservation and actual canonical coverage, never a NOOP label."""
     records = manifest.get("redirect_course_coverage", [])
     if not isinstance(records, list):
@@ -119,6 +123,185 @@ def validate_redirect_coverage(manifest, staging_rows, *, baseline_rows=None,
                        or _url_identity(x.get("url")) != _url_identity(target.get("canonical_url") or target.get("effective_url") or target.get("url"))
                        for x in (*clean, *enriched, *course))):
                 errors.append("redirect_canonical_lineage_unproven")
+    alias_records = manifest.get("scheduled_alias_redirect_coverage", [])
+    if not isinstance(alias_records, list):
+        return sorted(set(errors + ["scheduled_alias_redirect_coverage_invalid"]))
+    resolutions = {
+        item.get("decision_id"): item
+        for item in manifest.get("resolved_staging_aliases", [])
+        if isinstance(item, dict) and isinstance(item.get("decision_id"), str)
+    }
+    for record in alias_records:
+        source_id = str(record.get("source_staging_id") or "").lower() if isinstance(record, dict) else ""
+        target_id = str(record.get("target_staging_id") or "").lower() if isinstance(record, dict) else ""
+        source = current.get(source_id)
+        target = current.get(target_id)
+        resolution = resolutions.get(record.get("decision_id")) if isinstance(record, dict) else None
+        try:
+            validate_scheduled_alias_redirect_coverage_record(
+                record,
+                resolutions=list(resolutions.values()),
+                entries=manifest.get("entries", []),
+                discovery_rows=manifest.get("discovery_rows", []),
+            )
+        except Exception:
+            errors.append("scheduled_alias_redirect_record_invalid")
+            continue
+        source_evidence = next((
+            row for row in (resolution or {}).get("observed_lineage", [])
+            if isinstance(row, dict) and str(row.get("staging_id") or "").lower() == source_id
+        ), None)
+        target_evidence = next((
+            row for row in (resolution or {}).get("observed_lineage", [])
+            if isinstance(row, dict) and str(row.get("staging_id") or "").lower() == target_id
+        ), None)
+        if (
+            source is None or target is None or source_evidence is None or target_evidence is None
+            or source.get("status") != "processed"
+            or target.get("status") not in {"pending", "processed"}
+            or str(source.get("institution_id", "")).lower() != record.get("institution_id")
+            or str(target.get("institution_id", "")).lower() != record.get("institution_id")
+            or _url_digest(source.get("url")) != record.get("source_url_sha256")
+            or _url_digest(target.get("url")) != record.get("target_url_sha256")
+            or source.get("content_hash") != next((
+                row.get("content_sha256") for row in (resolution or {}).get("ignored_discovery_bindings", [])
+                if isinstance(row, dict) and str(row.get("staging_id") or "").lower() == source_id
+            ), None)
+            or target.get("content_hash") != record.get("content_sha256")
+            or _url_digest(source.get("effective_url")) != source_evidence.get("staging_effective_url_sha256")
+            or _url_digest(source.get("canonical_url")) != source_evidence.get("staging_canonical_url_sha256")
+            or _url_digest(target.get("effective_url")) != target_evidence.get("staging_effective_url_sha256")
+            or _url_digest(target.get("canonical_url")) != target_evidence.get("staging_canonical_url_sha256")
+        ):
+            errors.append("scheduled_alias_redirect_staging_binding_changed")
+            continue
+        if cleansed_rows is None or enriched_rows is None or courses is None:
+            continue
+        source_clean = [
+            row for row in cleansed_rows
+            if str(row.get("staging_id") or "").lower() == source_id
+        ]
+        source_clean_id = str(source_evidence.get("cleansed_id") or "").lower()
+        if source_clean_id:
+            if len(source_clean) != 1:
+                errors.append("scheduled_alias_redirect_source_lineage_unproven")
+                continue
+            source_clean_row = source_clean[0]
+            if (
+                str(source_clean_row.get("id") or "").lower() != source_clean_id
+                or source_clean_row.get("status") != source_evidence.get("cleansed_status")
+                or str(source_clean_row.get("institution_id") or "").lower() != record.get("institution_id")
+                or _url_digest(source_clean_row.get("url")) != source_evidence.get("cleansed_url_sha256")
+                or _url_digest(source_clean_row.get("effective_url")) != source_evidence.get("cleansed_effective_url_sha256")
+                or _url_digest(source_clean_row.get("canonical_url")) != source_evidence.get("cleansed_canonical_url_sha256")
+                or scheduled_alias_content_sha256("cleansed_programs", source_clean_row)
+                != source_evidence.get("cleansed_content_sha256")
+            ):
+                errors.append("scheduled_alias_redirect_source_lineage_unproven")
+                continue
+        elif source_clean:
+            errors.append("scheduled_alias_redirect_source_lineage_unproven")
+            continue
+
+        source_enriched_id = str(source_evidence.get("enriched_id") or "").lower()
+        source_enriched = [
+            row for row in enriched_rows
+            if source_clean_id and str(row.get("cleansed_id") or "").lower() == source_clean_id
+        ]
+        if source_enriched_id:
+            if len(source_enriched) != 1:
+                errors.append("scheduled_alias_redirect_source_lineage_unproven")
+                continue
+            source_enriched_row = source_enriched[0]
+            if (
+                str(source_enriched_row.get("id") or "").lower() != source_enriched_id
+                or source_enriched_row.get("status") != source_evidence.get("enriched_status")
+                or str(source_enriched_row.get("institution_id") or "").lower() != record.get("institution_id")
+                or _url_digest(source_enriched_row.get("url")) != source_evidence.get("enriched_url_sha256")
+                or scheduled_alias_content_sha256("enriched_programs", source_enriched_row)
+                != source_evidence.get("enriched_content_sha256")
+            ):
+                errors.append("scheduled_alias_redirect_source_lineage_unproven")
+                continue
+        elif source_enriched:
+            errors.append("scheduled_alias_redirect_source_lineage_unproven")
+            continue
+
+        source_course_id = str(source_evidence.get("course_id") or "").lower()
+        source_course = [
+            row for row in courses
+            if source_course_id and str(row.get("id") or "").lower() == source_course_id
+        ]
+        if source_course_id:
+            if (
+                len(source_course) != 1
+                or str(source_course[0].get("institution_id") or "").lower() != record.get("institution_id")
+                or _url_digest(source_course[0].get("url")) != source_evidence.get("course_url_sha256")
+                or scheduled_alias_content_sha256("courses", source_course[0])
+                != source_evidence.get("course_content_sha256")
+            ):
+                errors.append("scheduled_alias_redirect_source_lineage_unproven")
+                continue
+        elif source_course:
+            errors.append("scheduled_alias_redirect_source_lineage_unproven")
+            continue
+
+        if editorial_states is not None and source_course_id:
+            source_editorial = [
+                row for row in editorial_states
+                if str(row.get("course_id") or "").lower() == source_course_id
+            ]
+            if len(source_editorial) > 1:
+                errors.append("scheduled_alias_redirect_source_lineage_unproven")
+                continue
+            editorial_row = source_editorial[0] if source_editorial else None
+            if (
+                scheduled_alias_content_sha256(
+                    "course_editorial_state", editorial_row,
+                    absent_identity=source_course_id if editorial_row is None else None,
+                ) != source_evidence.get("editorial_state_sha256")
+                or scheduled_alias_editorial_transition_hashes(
+                    editorial_row,
+                    absent_identity=source_course_id if editorial_row is None else None,
+                ).get("editorial_protected_state_sha256")
+                != source_evidence.get("editorial_protected_state_sha256")
+            ):
+                errors.append("scheduled_alias_redirect_source_lineage_unproven")
+                continue
+        if target.get("status") != "processed":
+            errors.append("scheduled_alias_redirect_holder_not_terminal")
+            continue
+        clean = [row for row in cleansed_rows if str(row.get("staging_id") or "").lower() == target_id]
+        enriched = [row for row in enriched_rows if str(row.get("cleansed_id") or "").lower() == record.get("cleansed_id")]
+        course = [row for row in courses if str(row.get("id") or "").lower() == record.get("course_id")]
+        if (
+            len(clean) != 1 or len(enriched) != 1 or len(course) != 1
+            or str(clean[0].get("id") or "").lower() != record.get("cleansed_id")
+            or str(enriched[0].get("id") or "").lower() != record.get("enriched_id")
+            or clean[0].get("status") != "enriched"
+            or enriched[0].get("status") != "synced"
+            or str(clean[0].get("institution_id", "")).lower() != record.get("institution_id")
+            or str(enriched[0].get("institution_id", "")).lower() != record.get("institution_id")
+            or str(course[0].get("institution_id", "")).lower() != record.get("institution_id")
+            or _url_digest(clean[0].get("url")) != target_evidence.get("cleansed_url_sha256")
+            or not _cleansed_url_matches_observed_or_staging(
+                clean[0],
+                cleansed_field="effective_url",
+                observed_cleansed_digest_field="cleansed_effective_url_sha256",
+                observed_staging_digest_field="staging_effective_url_sha256",
+                target_evidence=target_evidence,
+            )
+            or not _cleansed_url_matches_observed_or_staging(
+                clean[0],
+                cleansed_field="canonical_url",
+                observed_cleansed_digest_field="cleansed_canonical_url_sha256",
+                observed_staging_digest_field="staging_canonical_url_sha256",
+                target_evidence=target_evidence,
+            )
+            or _url_digest(enriched[0].get("url")) != target_evidence.get("enriched_url_sha256")
+            or _url_digest(course[0].get("url")) != target_evidence.get("course_url_sha256")
+        ):
+            errors.append("scheduled_alias_redirect_holder_lineage_unproven")
     return sorted(set(errors))
 
 
@@ -129,6 +312,35 @@ def _url_digest(value: Any) -> str | None:
         return url_sha256(value)
     except (TypeError, ValueError):
         return None
+
+
+def _cleansed_url_matches_observed_or_staging(
+    cleansed_row: dict[str, Any],
+    *,
+    cleansed_field: str,
+    observed_cleansed_digest_field: str,
+    observed_staging_digest_field: str,
+    target_evidence: dict[str, Any],
+) -> bool:
+    """Allow only null-to-exact-staging completion of cleansing URL metadata."""
+    current_value = cleansed_row.get(cleansed_field)
+    current_digest = _url_digest(current_value)
+    if current_digest is None and current_value not in (None, ""):
+        return False
+
+    observed_digest = target_evidence.get(observed_cleansed_digest_field)
+    if current_digest == observed_digest:
+        return True
+    if observed_digest is not None or current_digest is None:
+        return False
+
+    staging_digest = target_evidence.get(observed_staging_digest_field)
+    return (
+        isinstance(staging_digest, str)
+        and len(staging_digest) == 64
+        and all(char in "0123456789abcdef" for char in staging_digest)
+        and current_digest == staging_digest
+    )
 
 
 def _url_identity(value: Any) -> str | None:
@@ -474,10 +686,26 @@ def validate_manifest_lineage(
         discovery_by_id[staging_id] = discovery
 
     raw_by_id = index_rows(staging_rows, "id")
-    errors.extend(validate_redirect_coverage(manifest, staging_rows,
-        cleansed_rows=cleansed_rows, enriched_rows=enriched_rows, courses=courses))
+    redirect_errors = validate_redirect_coverage(
+        manifest,
+        staging_rows,
+        cleansed_rows=cleansed_rows,
+        enriched_rows=enriched_rows,
+        courses=courses,
+        editorial_states=editorial_states,
+    )
+    errors.extend(redirect_errors)
     covered_source_ids = {x["source_staging_id"] for x in manifest.get("redirect_course_coverage", [])}
     covered_target_ids = {x["target_staging_id"] for x in manifest.get("redirect_course_coverage", [])}
+    covered_alias_staging_ids = set()
+    if not redirect_errors:
+        for record in manifest.get("scheduled_alias_redirect_coverage", []):
+            if isinstance(record, dict):
+                covered_alias_staging_ids.update(
+                    str(record.get(field) or "").lower()
+                    for field in ("source_staging_id", "target_staging_id")
+                    if record.get(field)
+                )
     clean_by_staging = index_rows(cleansed_rows, "staging_id")
     enriched_by_clean = index_rows(enriched_rows, "cleansed_id")
     states_by_course = index_rows(editorial_states, "course_id")
@@ -552,7 +780,7 @@ def validate_manifest_lineage(
         errors.append("manifest_entry_set_mismatch")
     if set(raw_by_id) != set(discovery_by_id):
         errors.append("staging_scope_differs_from_discoveries")
-    if set(clean_by_staging) - set(entry_by_id) - covered_target_ids:
+    if set(clean_by_staging) - set(entry_by_id) - covered_target_ids - covered_alias_staging_ids:
         errors.append("cleansed_row_outside_manifest")
     if set(enriched_by_clean) - {
         str(row.get("id", "")).lower() for values in clean_by_staging.values() for row in values

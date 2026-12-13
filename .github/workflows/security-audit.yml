@@ -645,7 +645,7 @@ jobs:
           v2_evidence=".context/operaciones/h2_main_production_evidence_v2.json"
           test -f "$v2_evidence"
           if git diff --quiet "$PR_BASE_SHA" "$PR_HEAD_SHA" -- "$v2_evidence"; then
-            python3 scripts/security/validate_h2_main_evidence_v2.py \
+            python3 -m scripts.security.validate_h2_main_evidence_v2 \
               --base-sha "$PR_BASE_SHA" --head-sha "$PR_HEAD_SHA"
           else
             python3 - "$v2_evidence" > h2-v2-source-ids.txt <<'PY'
@@ -774,7 +774,7 @@ jobs:
           )"
               mapfile -t h2_job_ids <<< "$job_ids"
               test "${#h2_job_ids[@]}" -eq 3
-              python3 scripts/security/fetch_h2_v1_job_log_markers.py \
+              python3 -m scripts.security.fetch_h2_v1_job_log_markers \
                 --repository "$REPOSITORY" --report-job-id "${h2_job_ids[0]}" \
                 --apply-job-id "${h2_job_ids[1]}" --verify-job-id "${h2_job_ids[2]}" \
                 --output h2-v1-job-log-markers.json
@@ -785,7 +785,7 @@ jobs:
               echo "H2 evidence source format is not supported" >&2
               exit 1
             fi
-            python3 scripts/security/validate_h2_main_evidence_v2.py \
+            python3 -m scripts.security.validate_h2_main_evidence_v2 \
               --base-sha "$PR_BASE_SHA" --head-sha "$PR_HEAD_SHA" \
               --run-json h2-v2-run.json --jobs-json h2-v2-jobs.json \
               --artifacts-json h2-v2-artifacts.json --reviews-json h2-v2-reviews.json \

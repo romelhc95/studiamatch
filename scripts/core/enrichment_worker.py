@@ -40,6 +40,7 @@ from scripts.core.fg2_bounded_run import (
     is_safe_profile_regex,
     safe_profile_regex_search,
     course_identity_url,
+    cleansed_url_sha256_for_record,
     require_manifest_sha256,
     reviewed_exact_progress_missing,
     url_sha256,
@@ -901,12 +902,25 @@ class EnrichmentWorker:
                     expected_cleaned_url_sha = entry.get(
                         "cleansed_url_sha256", entry["url_sha256"]
                     )
-                    if url_sha256(row.get("url", "")) != expected_cleaned_url_sha:
+                    actual_cleaned_key_sha = url_sha256(row.get("url", ""))
+                    preserved_refresh_key = (
+                        entry.get("kind") == "refresh_existing"
+                        and entry.get("course_id")
+                        and actual_cleaned_key_sha == entry["url_sha256"]
+                        and cleansed_url_sha256_for_record(
+                            str(row.get("url") or ""),
+                            effective_url=row.get("effective_url"),
+                            canonical_url=row.get("canonical_url"),
+                        ) == expected_cleaned_url_sha
+                    )
+                    if actual_cleaned_key_sha != expected_cleaned_url_sha and not preserved_refresh_key:
                         raise InvalidControlledRun("enrichment cohort URL identity changed")
-                    row["_fg2_expected_url_sha256"] = expected_cleaned_url_sha
+                    row["_fg2_expected_url_sha256"] = actual_cleaned_key_sha
+                    row["_fg2_expected_semantic_url_sha256"] = expected_cleaned_url_sha
                     row["_fg2_expected_raw_url_sha256"] = entry["url_sha256"]
                     row["_fg2_manifest_staging_id"] = entry["staging_id"]
                     row["_fg2_manifest_content_sha256"] = entry["content_sha256"]
+                    row["_fg2_manifest_course_id"] = entry.get("course_id")
                     if recovery_source is not None:
                         recovery_evidence = recovery_evidence_by_raw_id.get(raw_id)
                         if not recovery_evidence:
@@ -971,7 +985,7 @@ class EnrichmentWorker:
             current_cleansed = self.db.select_pipeline_raise(
                 "cleansed_programs",
                 filters=f"id=eq.{quote(cleansed_id, safe='')}",
-                columns="id,staging_id,institution_id,url,status,modality",
+                columns="id,staging_id,institution_id,url,effective_url,canonical_url,status,modality",
                 limit=2,
             )
             current_raw = self.db.select_pipeline_raise(
@@ -1007,6 +1021,14 @@ class EnrichmentWorker:
             or str(cleansed_row.get("institution_id", "")).lower() != institution_id
             or cleansed_row.get("status") != "pending"
             or url_sha256(cleansed_row.get("url", "")) != expected_url_sha
+            or (
+                cleansed.get("_fg2_expected_semantic_url_sha256") is not None
+                and cleansed_url_sha256_for_record(
+                    str(cleansed_row.get("url") or ""),
+                    effective_url=cleansed_row.get("effective_url"),
+                    canonical_url=cleansed_row.get("canonical_url"),
+                ) != cleansed.get("_fg2_expected_semantic_url_sha256")
+            )
             or (
                 expected_modality is not None
                 and normalize_course_modality(cleansed_row.get("modality")) != expected_modality

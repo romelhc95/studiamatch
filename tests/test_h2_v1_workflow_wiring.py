@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -29,10 +31,29 @@ class H2V1WorkflowWiringTests(unittest.TestCase):
         source = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("'Report pending migrations', 'Apply pending migrations', 'Verify target schema'", source)
         self.assertIn("test \"${#h2_job_ids[@]}\" -eq 3", source)
-        self.assertIn("scripts/security/fetch_h2_v1_job_log_markers.py", source)
+        self.assertIn("python3 -m scripts.security.fetch_h2_v1_job_log_markers", source)
+        self.assertEqual(source.count("python3 -m scripts.security.validate_h2_main_evidence_v2"), 2)
         for argument in ("--report-job-id", "--apply-job-id", "--verify-job-id"):
             self.assertIn(argument, source)
         self.assertNotRegex(source, r"curl[^\n]*actions/jobs/.*/logs")
+
+    def test_h2_gate_modules_start_without_pythonpath(self):
+        for module in (
+            "scripts.security.fetch_h2_v1_job_log_markers",
+            "scripts.security.validate_h2_main_evidence_v2",
+        ):
+            with self.subTest(module=module):
+                result = subprocess.run(
+                    [sys.executable, "-m", module, "--help"],
+                    cwd=Path.cwd(),
+                    env={"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1"},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("usage:", result.stdout.lower())
 
     def test_job_id_extraction_is_valid_python_and_returns_report_apply_verify(self):
         script = _job_id_script()

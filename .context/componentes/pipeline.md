@@ -1193,6 +1193,17 @@ La ruta de caída tras el PATCH reconstruyó una entrada del mismo run. Estas
 pruebas usan perfiles y respuestas sintéticos sin egress: no acreditan
 cobertura de fuentes reales, instalación de migrations ni escritura en Pro.
 
+`tests/fg2_full_pipeline_pg17/audit_offline_budget_continuation.py` comprueba
+además la cobertura terminal de cada identidad diferida entre ventanas: una
+entrada exacta debe conservar owner, URL y digest de contenido; un alias solo
+cuenta mediante el recibo de redirección validado contra resolución, decisión
+y lineage. Los IDs `pending` de la primera ventana deben aparecer como entradas
+en la segunda; omisiones, claims duplicados, deriva de owner/URL y estados no
+elegibles fallan cerrados. Su resultado `LOCAL_DIAGNOSTIC_CONTINUATION_PASS`
+describe únicamente evidencia local del fixture y mantiene
+`real_source_coverage=NOT_PROVEN`; no convierte una primera ventana incompleta
+ni una captura offline en aceptación C08.
+
 Las dos migrations son aditivas y están aplicadas solo al fixture PG17 de este
 candidato. No se ha instalado el schema en Pro ni se ha ensayado rollback con
 datos remotos; retirar la columna o la tabla requiere un plan separado que

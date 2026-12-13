@@ -12,7 +12,11 @@ from urllib.parse import parse_qsl, urlsplit
 
 import requests
 
-from scripts.core.fg2_bounded_run import course_identity_url, course_url_alias_filter
+from scripts.core.fg2_bounded_run import (
+    _SCHEDULED_ALIAS_CONTENT_FIELDS,
+    course_identity_url,
+    course_url_alias_filter,
+)
 from fg2_291_lineage import (
     validate_manifest_lineage,
     validate_real_source_coverage,
@@ -274,17 +278,29 @@ def main() -> None:
     if lineage_staging_errors:
         fail("lineage_staging_" + lineage_staging_errors[0])
 
-    stage_ids = sorted(entry_ids | {x["target_staging_id"] for x in manifest.get("redirect_course_coverage", [])})
+    alias_redirect_rows = manifest.get("scheduled_alias_redirect_coverage", [])
+    if not isinstance(alias_redirect_rows, list):
+        fail("scheduled_alias_redirect_coverage_invalid")
+    stage_ids = sorted(
+        entry_ids
+        | {x["target_staging_id"] for x in manifest.get("redirect_course_coverage", [])}
+        | {
+            str(value).lower()
+            for row in alias_redirect_rows if isinstance(row, dict)
+            for value in (row.get("source_staging_id"), row.get("target_staging_id"))
+            if isinstance(value, str)
+        }
+    )
     cleansed_rows = get(
         "cleansed_programs",
-        {"select": "id,staging_id,institution_id,url,effective_url,canonical_url,status,metadata", "staging_id": _ids_filter(stage_ids), "limit": 1000},
+        {"select": ",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["cleansed_programs"]), "staging_id": _ids_filter(stage_ids), "limit": 1000},
     ) if stage_ids else []
     clean_ids = {str(row.get("id", "")).lower() for row in cleansed_rows}
     if entries and not clean_ids:
         fail("manifest_cleansed_rows_missing")
     enriched_rows = get(
         "enriched_programs",
-        {"select": "id,cleansed_id,institution_id,url,status,metadata,provider_used,is_mock_data", "cleansed_id": _ids_filter(clean_ids), "limit": 1000},
+        {"select": ",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["enriched_programs"]), "cleansed_id": _ids_filter(clean_ids), "limit": 1000},
     ) if clean_ids else []
     if entries and not enriched_rows:
         fail("manifest_enriched_rows_missing")
@@ -299,7 +315,7 @@ def main() -> None:
             fail("course_alias_filter_invalid")
         candidates = get(
             "courses",
-            {"select": "id,institution_id,url,is_active,is_verified,last_404_at", **query, "limit": 100},
+            {"select": ",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["courses"]), **query, "limit": 100},
         )
         for course in candidates:
             alias_courses_by_id[str(course.get("id", "")).lower()] = course
@@ -332,7 +348,7 @@ def main() -> None:
             fail("existing_course_identity_or_gate_changed")
 
     all_course_ids = set(current_by_id) | set(alias_courses_by_id)
-    state_columns = "course_id,editorial_status,quality_status,manual_overrides,missing_fields,field_sources,field_timestamps,is_sponsored,lead_cta_enabled,manual_updated_at,manual_updated_by,published_at,archived_at,version,created_at,updated_at"
+    state_columns = ",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["course_editorial_state"])
     editorial_states = get(
         "course_editorial_state",
         {"select": state_columns, "course_id": _ids_filter(all_course_ids), "limit": 1000},

@@ -359,6 +359,151 @@ def test_canonical_identity_has_priority_over_excluded_effective_and_requested_u
     assert worker_db.writes == []
 
 
+@pytest.mark.parametrize("persisted_key_kind", ["raw", "semantic"])
+@pytest.mark.parametrize("enriched_status", ["pending", "synced"])
+def test_scheduled_refresh_reuses_exact_persisted_cleansed_key(
+    persisted_key_kind: str,
+    enriched_status: str,
+) -> None:
+    raw_url = "https://synthetic.example/program/legacy/"
+    canonical_url = "https://synthetic.example/program/current"
+    course_id = "70000000-0000-0000-0000-000000000001"
+    cleansed_id = "50000000-0000-0000-0000-000000000011"
+    enriched_id = "60000000-0000-0000-0000-000000000011"
+    row = {
+        **raw_row(),
+        "url": raw_url,
+        "effective_url": canonical_url,
+        "canonical_url": canonical_url,
+        "raw_name": "Programa vigente de diseño",
+    }
+    persisted_url = raw_url if persisted_key_kind == "raw" else f"{canonical_url}/"
+    entry = {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": RAW_ID,
+        "course_id": course_id,
+        "url_sha256": url_sha256(raw_url),
+        "cleansed_url_sha256": cleansed_url_sha256(canonical_url),
+        "content_sha256": CONTENT_SHA,
+        "kind": "refresh_existing",
+    }
+    responses = {
+        "cleansed_programs": [{
+            "id": cleansed_id,
+            "staging_id": RAW_ID,
+            "institution_id": INSTITUTION_ID,
+            "url": persisted_url,
+            "status": "enriched",
+        }],
+        "enriched_programs": [{
+            "id": enriched_id,
+            "cleansed_id": cleansed_id,
+            "institution_id": INSTITUTION_ID,
+            "url": persisted_url,
+            "status": enriched_status,
+        }],
+    }
+
+    class RefreshAdapter(SelectAdapter):
+        def select_service_raise(self, table: str, **_kwargs):
+            if table == "courses":
+                return [{
+                    "id": course_id,
+                    "institution_id": INSTITUTION_ID,
+                    "url": persisted_url,
+                }]
+            return super().select_service_raise(table, **_kwargs)
+
+    worker_db = RefreshAdapter(responses)
+    worker = CleansingWorker(db_client=worker_db)
+    worker._cohort_manifest_entries = {RAW_ID.lower(): entry}
+    worker._get_institution_website = lambda _institution_id: ""
+    worker._get_noise_patterns_for_inst = lambda _institution_id: []
+
+    assert worker.process_batch([row]) == 1
+    assert len(worker_db.rpc_calls) == 1
+    payload = worker_db.rpc_calls[0][1]["p_cleansed_data"][0]
+    assert payload["url"] == persisted_url
+    assert payload["effective_url"] == canonical_url
+    assert payload["canonical_url"] == canonical_url
+    assert payload["staging_id"] == RAW_ID
+    assert payload["metadata"]["modality_evidence"]["cleansed_url_sha256"] == url_sha256(persisted_url)
+
+
+@pytest.mark.parametrize(
+    "drift",
+    ["duplicate_clean", "foreign_owner", "enriched_url", "course_url", "manifest_cleaned_digest", "enriched_discarded"],
+)
+def test_scheduled_refresh_rejects_drift_before_cleansing_rpc(drift: str) -> None:
+    raw_url = "https://synthetic.example/program/legacy/"
+    canonical_url = "https://synthetic.example/program/current"
+    course_id = "70000000-0000-0000-0000-000000000001"
+    cleansed_id = "50000000-0000-0000-0000-000000000011"
+    enriched_id = "60000000-0000-0000-0000-000000000011"
+    row = {
+        **raw_row(),
+        "url": raw_url,
+        "effective_url": canonical_url,
+        "canonical_url": canonical_url,
+        "raw_name": "Programa vigente de diseño",
+    }
+    entry = {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": RAW_ID,
+        "course_id": course_id,
+        "url_sha256": url_sha256(raw_url),
+        "cleansed_url_sha256": cleansed_url_sha256(canonical_url),
+        "content_sha256": CONTENT_SHA,
+        "kind": "refresh_existing",
+    }
+    if drift == "manifest_cleaned_digest":
+        entry["cleansed_url_sha256"] = cleansed_url_sha256("https://synthetic.example/program/unbound")
+    clean = {
+        "id": cleansed_id,
+        "staging_id": RAW_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "enriched",
+    }
+    enriched = {
+        "id": enriched_id,
+        "cleansed_id": cleansed_id,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "synced",
+    }
+    course = {"id": course_id, "institution_id": INSTITUTION_ID, "url": raw_url}
+    if drift == "duplicate_clean":
+        cleansed_rows = [clean, {**clean, "id": "50000000-0000-0000-0000-000000000012"}]
+    else:
+        cleansed_rows = [clean]
+    if drift == "foreign_owner":
+        cleansed_rows[0] = {**clean, "institution_id": "00000000-0000-0000-0000-000000000099"}
+    if drift == "enriched_url":
+        enriched = {**enriched, "url": "https://synthetic.example/program/foreign/"}
+    if drift == "course_url":
+        course = {**course, "url": "https://synthetic.example/program/foreign/"}
+    if drift == "enriched_discarded":
+        enriched = {**enriched, "status": "discarded"}
+    responses = {"cleansed_programs": cleansed_rows, "enriched_programs": [enriched]}
+
+    class RefreshAdapter(SelectAdapter):
+        def select_service_raise(self, table: str, **_kwargs):
+            if table == "courses":
+                return [course]
+            return super().select_service_raise(table, **_kwargs)
+
+    worker_db = RefreshAdapter(responses)
+    worker = CleansingWorker(db_client=worker_db)
+    worker._cohort_manifest_entries = {RAW_ID.lower(): entry}
+    worker._get_institution_website = lambda _institution_id: ""
+    worker._get_noise_patterns_for_inst = lambda _institution_id: []
+
+    with pytest.raises(RuntimeError):
+        worker.process_batch([row])
+    assert worker_db.rpc_calls == []
+
+
 def test_malformed_pucp_profile_fails_closed_without_blocking_another_owner() -> None:
     pucp_id = "f6b22a7f-62e8-4ef4-a91b-56096a6a7b6b"
     other_id = "00000000-0000-0000-0000-000000000009"

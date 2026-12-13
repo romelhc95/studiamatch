@@ -7,9 +7,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
-from scripts.core.fg2_bounded_run import InvalidControlledRun, validate_controlled_profile
+from scripts.core.fg2_bounded_run import (
+    FG2ScheduledAliasDecisionManifest,
+    InvalidControlledRun,
+    uuid_in_filter,
+    validate_controlled_profile,
+)
 from scripts.core.master_orchestrator import get_institutions
 from scripts.core import master_orchestrator
 from scripts.shared.db_client import get_db_client
@@ -33,6 +39,93 @@ def write_private(path: Path, payload: dict) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def verify_post_w2_window_state(db) -> str | None:
+    state_path = os.environ.get("FG2_FIXTURE_POST_W2_STATE", "").strip()
+    if not state_path:
+        if os.environ.get("FG2_FIXTURE_EXPECTED_PRIOR_WINDOW") == "second":
+            fail("third_window_requires_post_w2_state_capture")
+        return None
+    expected_sha = os.environ.get("FG2_FIXTURE_POST_W2_STATE_SHA256", "").strip()
+    manifest_path = os.environ.get("FG2_FIXTURE_PRIOR_WINDOW_MANIFEST", "").strip()
+    checkpoint_path = os.environ.get("FG2_FIXTURE_PRIOR_WINDOW_CHECKPOINT", "").strip()
+    selector_path = os.environ.get("FG2_FIXTURE_PRIOR_WINDOW_SELECTOR", "").strip()
+    if not all((expected_sha, manifest_path, checkpoint_path, selector_path)):
+        fail("post_w2_state_binding_inputs_missing")
+    source = Path(state_path)
+    if source.is_symlink() or not source.is_file():
+        fail("post_w2_state_capture_missing_or_symlink")
+    raw = source.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if digest != expected_sha or not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        fail("post_w2_state_capture_digest_mismatch")
+    try:
+        captured = json.loads(raw)
+        prior_manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        prior_checkpoint = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
+        prior_selector = json.loads(Path(selector_path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        fail("post_w2_state_binding_artifact_invalid")
+    if (
+        not isinstance(captured, dict)
+        or captured.get("schema_version") != 1
+        or captured.get("window") != "second"
+        or captured.get("source_run_id") != prior_manifest.get("run_id")
+        or captured.get("source_run_attempt") != prior_manifest.get("run_attempt")
+        or captured.get("source_sha") != prior_manifest.get("source_sha")
+        or captured.get("manifest_sha256") != hashlib.sha256(Path(manifest_path).read_bytes()).hexdigest()
+        or captured.get("selector_sha256") != hashlib.sha256(Path(selector_path).read_bytes()).hexdigest()
+        or captured.get("checkpoint_sha256") != hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest()
+        or prior_checkpoint.get("window") != "second"
+        or prior_checkpoint.get("window_status") != "INCOMPLETE"
+        or prior_checkpoint.get("continuation_eligible") is not True
+        or prior_checkpoint.get("strict_admin_result") != "FAIL"
+        or prior_checkpoint.get("incomplete_reason_class") != "contractual_url_budget_defer"
+        or not isinstance(captured.get("selected_source_ids"), list)
+        or not isinstance(captured.get("deferred_source_ids"), list)
+        or not isinstance(captured.get("state_rows"), list)
+    ):
+        fail("post_w2_state_capture_context_mismatch")
+    selected_ids = captured["selected_source_ids"]
+    if (
+        any(not isinstance(value, str) or not re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value
+        ) for value in selected_ids)
+        or len(set(selected_ids)) != len(selected_ids)
+    ):
+        fail("post_w2_state_source_identity_invalid")
+    expected_rows = captured["state_rows"]
+    expected_by_id = {
+        str(row.get("id") or "").lower(): row
+        for row in expected_rows if isinstance(row, dict)
+    }
+    if (
+        len(expected_by_id) != len(expected_rows)
+        or not set(expected_by_id).issubset({value.lower() for value in selected_ids})
+    ):
+        fail("post_w2_state_rows_invalid")
+    current_rows = db.select_service_raise(
+        "fg2_sitemap_windows",
+        filters=uuid_in_filter("id", selected_ids),
+        columns="id,state",
+        order="id.asc",
+        limit=len(selected_ids) + 1,
+    )
+    if not isinstance(current_rows, list) or len(current_rows) > len(selected_ids):
+        fail("post_w2_state_live_inventory_invalid")
+    current_by_id = {
+        str(row.get("id") or "").lower(): {
+            "id": str(row.get("id") or "").lower(),
+            "state": row.get("state"),
+        }
+        for row in current_rows if isinstance(row, dict)
+    }
+    if current_by_id != expected_by_id:
+        fail("post_w2_state_drifted_before_natural_selection")
+    if not set(value.lower() for value in captured["deferred_source_ids"]).issubset(current_by_id):
+        fail("post_w2_deferred_state_missing")
+    return digest
+
+
 _PROFILE_REASONS = {
     "eligible source has no configured seed URL": "no_seed_urls",
     "SPA/ecommerce profiles require a reusable sitemap or catalog source": "spa_without_reusable_catalog",
@@ -43,7 +136,11 @@ _PROFILE_REASONS = {
 }
 
 
-def exclusion_reason(row: dict, captured_at: datetime) -> str:
+def exclusion_reason(
+    row: dict,
+    captured_at: datetime,
+    scheduled_alias_decisions_sha256: str | None = None,
+) -> str:
     """Explain why the real selector omitted this source at the capture time."""
     profile = row.get("profile")
     if not isinstance(profile, dict):
@@ -79,6 +176,7 @@ def exclusion_reason(row: dict, captured_at: datetime) -> str:
             profile,
             now=captured_at,
             scheduled_cohort=True,
+            scheduled_alias_decisions_sha256=scheduled_alias_decisions_sha256,
         )
     except InvalidControlledRun as exc:
         reason = _PROFILE_REASONS.get(str(exc))
@@ -88,14 +186,131 @@ def exclusion_reason(row: dict, captured_at: datetime) -> str:
     return "eligible_but_outside_limit"
 
 
-def selector_exclusions(institutions: list[dict], selected_ids: set[str], captured_at: datetime) -> list[dict]:
+def fixture_selector_clock(institutions: list[dict], wall_clock: datetime) -> tuple[datetime, dict, dict | None]:
+    advance = os.environ.get("FG2_FIXTURE_ADVANCE_AFTER_BUDGET_DEFER") == "1"
+    checkpoint_path = os.environ.get("FG2_FIXTURE_PRIOR_WINDOW_CHECKPOINT", "").strip()
+    prior_selector_path = os.environ.get("FG2_FIXTURE_PRIOR_WINDOW_SELECTOR", "").strip()
+    if not advance:
+        if checkpoint_path or prior_selector_path:
+            fail("fixture_checkpoint_without_advance_mode")
+        return wall_clock, {"mode": "wall_clock", "wall_clock_at": wall_clock.isoformat()}, None
+    if (
+        os.environ.get("FG2_LOCAL_FIXTURE_PROFILE_ONLY") != "1"
+        or os.environ.get("FG2_OFFLINE_FULL_REHEARSAL") != "1"
+        or os.environ.get("FG2_REAL_SERVICE_REHEARSAL") == "1"
+        or not checkpoint_path
+        or not prior_selector_path
+    ):
+        fail("fixture_clock_advance_not_offline_scoped")
+    try:
+        checkpoint = json.loads(Path(checkpoint_path).read_text(encoding="utf-8"))
+        prior_selector_raw = Path(prior_selector_path).read_bytes()
+        prior_selector = json.loads(prior_selector_raw)
+    except (OSError, json.JSONDecodeError):
+        fail("fixture_prior_window_checkpoint_invalid")
+    prior_selector_sha256 = hashlib.sha256(prior_selector_raw).hexdigest()
+    expected_prior_window = os.environ.get("FG2_FIXTURE_EXPECTED_PRIOR_WINDOW")
+    if (
+        not isinstance(checkpoint, dict)
+        or checkpoint.get("window") != expected_prior_window
+        or checkpoint.get("window_status") != "INCOMPLETE"
+        or checkpoint.get("strict_admin_result") != "FAIL"
+        or checkpoint.get("noncoverage_admin_invariants") != "PASS"
+        or checkpoint.get("incomplete_reason_class") != "contractual_url_budget_defer"
+        or checkpoint.get("selector_sha256") != prior_selector_sha256
+    ):
+        fail("fixture_prior_window_not_budget_incomplete")
+    if not isinstance(prior_selector, dict):
+        fail("fixture_prior_window_selector_invalid")
+    prior_selected = prior_selector.get("selected")
+    prior_selector_as_of = prior_selector.get("selector_profile_snapshot_at")
+    if (
+        not isinstance(prior_selected, list)
+        or not prior_selected
+        or not isinstance(prior_selector_as_of, str)
+        or not isinstance(prior_selector.get("fixture_clock"), dict)
+    ):
+        fail("fixture_prior_window_selector_invalid")
+    try:
+        prior_as_of = master_orchestrator._parse_timestamp(prior_selector_as_of)
+    except (TypeError, ValueError):
+        prior_as_of = None
+    if prior_as_of is None or prior_as_of.tzinfo is None:
+        fail("fixture_prior_window_selector_clock_invalid")
+    if prior_as_of > wall_clock + timedelta(days=6, minutes=5):
+        fail("fixture_prior_window_selector_clock_too_far_ahead")
+    selected_ids = checkpoint.get("selected_source_ids")
+    deferred_ids = checkpoint.get("deferred_source_ids")
+    if (
+        not isinstance(selected_ids, list)
+        or not selected_ids
+        or not isinstance(deferred_ids, list)
+        or not deferred_ids
+        or not set(deferred_ids).issubset(set(selected_ids))
+        or any(not isinstance(value, str) or not value for value in selected_ids + deferred_ids)
+    ):
+        fail("fixture_prior_window_source_identity_invalid")
+    by_id: dict[str, list[dict]] = {}
+    for row in institutions:
+        by_id.setdefault(str(row.get("id") or "").lower(), []).append(row)
+    selected_rows = []
+    harvested = []
+    for institution_id in selected_ids:
+        matches = by_id.get(institution_id.lower(), [])
+        if len(matches) != 1:
+            fail("fixture_prior_window_institution_missing_or_ambiguous")
+        row = matches[0]
+        selected_rows.append(row)
+        try:
+            value = master_orchestrator._parse_timestamp(row.get("last_harvest_at"))
+        except (TypeError, ValueError):
+            fail("fixture_prior_window_last_harvest_invalid")
+        if institution_id in deferred_ids and value is None:
+            fail("fixture_deferred_source_last_harvest_missing")
+        if value is not None:
+            if value > wall_clock + timedelta(minutes=5):
+                fail("fixture_last_harvest_is_in_future")
+            harvested.append((institution_id.lower(), value))
+    if not harvested:
+        fail("fixture_prior_window_harvest_clock_missing")
+    anchor_id, anchor_time = max(harvested, key=lambda item: item[1])
+    as_of = max(wall_clock, anchor_time, prior_as_of) + timedelta(days=3)
+    if as_of > max(wall_clock, prior_as_of) + timedelta(days=3, minutes=5):
+        fail("fixture_clock_advance_exceeds_three_day_window")
+    metadata = {
+        "mode": "fixture_three_day_window_after_previous_selected_harvest",
+        "wall_clock_at": wall_clock.isoformat(),
+        "anchor_institution_id": anchor_id,
+        "anchor_last_harvest_at": anchor_time.isoformat(),
+        "advance_seconds": int((as_of - max(wall_clock, anchor_time)).total_seconds()),
+        "as_of": as_of.isoformat(),
+        "prior_window_checkpoint_sha256": hashlib.sha256(Path(checkpoint_path).read_bytes()).hexdigest(),
+        "prior_window": checkpoint.get("window"),
+        "prior_window_selector_sha256": prior_selector_sha256,
+        "prior_window_selector_as_of": prior_selector_as_of,
+        "prior_selected_source_ids": sorted(value.lower() for value in selected_ids),
+        "prior_deferred_source_ids": sorted(value.lower() for value in deferred_ids),
+    }
+    return as_of, metadata, checkpoint
+
+
+def selector_exclusions(
+    institutions: list[dict],
+    selected_ids: set[str],
+    captured_at: datetime,
+    scheduled_alias_decisions_sha256: str | None = None,
+) -> list[dict]:
     ids = [str(row.get("id") or "").lower() for row in institutions]
     if not ids or any(not item for item in ids) or len(set(ids)) != len(ids):
         fail("selector_partition_institution_identity_invalid")
     if not selected_ids.issubset(set(ids)):
         fail("selector_partition_contains_unknown_selected_identity")
     exclusions = [
-        {"institution_id": str(row["id"]).lower(), "slug": str(row["slug"]), "reason": exclusion_reason(row, captured_at)}
+        {
+            "institution_id": str(row["id"]).lower(),
+            "slug": str(row["slug"]),
+            "reason": exclusion_reason(row, captured_at, scheduled_alias_decisions_sha256),
+        }
         for row in institutions
         if str(row["id"]).lower() not in selected_ids
     ]
@@ -117,18 +332,6 @@ def main() -> int:
         if base.get("main_sha") != "c0bf60cb66cae83718c4e8463dae12e90d82cf56":
             fail("base_snapshot_main_mismatch")
 
-        captured_at = datetime.now(timezone.utc)
-        read_phase = "natural_selector"
-        selected_rows = get_institutions(
-            limit=10,
-            now=captured_at,
-            controlled=True,
-            scheduled_cohort=True,
-            approved_lot_selection="rotation_prefix",
-        )
-        if len(selected_rows) > 10:
-            fail("natural_selector_limit_exceeded")
-
         db = get_db_client()
         read_phase = "institutions_read"
         institutions = db.select_all_service_raise(
@@ -137,6 +340,33 @@ def main() -> int:
             batch_size=500,
             order="last_harvest_at.asc.nullsfirst",
         )
+        wall_clock = datetime.now(timezone.utc)
+        captured_at, fixture_clock, prior_checkpoint = fixture_selector_clock(institutions, wall_clock)
+        post_w2_state_sha256 = verify_post_w2_window_state(db)
+        if post_w2_state_sha256 is not None:
+            fixture_clock["post_w2_sitemap_window_state_sha256"] = post_w2_state_sha256
+        alias_decision_path = Path(__file__).resolve().parents[2] / "config" / "fg2_scheduled_alias_decisions.json"
+        try:
+            scheduled_alias_decisions = FG2ScheduledAliasDecisionManifest.load(alias_decision_path)
+        except InvalidControlledRun:
+            fail("scheduled_alias_decision_manifest_rejected")
+        read_phase = "natural_selector"
+        selected_rows = get_institutions(
+            limit=10,
+            now=captured_at,
+            controlled=True,
+            scheduled_cohort=True,
+            approved_lot_selection="rotation_prefix",
+            scheduled_alias_decisions=scheduled_alias_decisions,
+        )
+        if len(selected_rows) > 10:
+            fail("natural_selector_limit_exceeded")
+        if prior_checkpoint is not None:
+            deferred_ids = {str(value).lower() for value in prior_checkpoint["deferred_source_ids"]}
+            selected_ids_now = {str(row.get("id") or "").lower() for row in selected_rows}
+            if not deferred_ids.issubset(selected_ids_now):
+                fail("deferred_source_not_admitted_by_natural_next_window")
+
         read_phase = "profiles_read"
         profiles = db.select_all_pipeline_raise(
             "institution_site_profiles", batch_size=500, order="institution_id.asc"
@@ -163,10 +393,20 @@ def main() -> int:
         public_rows = db.select_all_service_raise(
             "courses_public_effective", columns="id", batch_size=500, order="id.asc"
         )
+        if post_w2_state_sha256 is not None and verify_post_w2_window_state(db) != post_w2_state_sha256:
+            fail("post_w2_state_changed_during_snapshot_capture")
     except SystemExit:
         raise
     except Exception as exc:
-        fail(f"read_only_snapshot_capture_failed_{read_phase}_{type(exc).__name__}")
+        detail = ""
+        if isinstance(exc, AttributeError):
+            missing = getattr(exc, "name", None)
+            target = getattr(exc, "obj", None)
+            if isinstance(missing, str) and missing.isidentifier():
+                detail += "_missing_" + missing
+            if target is not None:
+                detail += "_on_" + type(target).__name__
+        fail(f"read_only_snapshot_capture_failed_{read_phase}_{type(exc).__name__}{detail}")
 
     profile_by_id: dict[str, list[dict]] = {}
     for row in profiles:
@@ -195,6 +435,7 @@ def main() -> int:
             controlled=True,
             scheduled_cohort=True,
             approved_lot_selection="rotation_prefix",
+            scheduled_alias_decisions=scheduled_alias_decisions,
         )
     except Exception:
         fail("selector_confirmation_failed")
@@ -238,6 +479,7 @@ def main() -> int:
         "selected_pipeline_state_captured_at": captured_at.isoformat(),
         "course_baseline_captured_at": captured_at.isoformat(),
         "downstream_snapshot_captured_at": captured_at.isoformat(),
+        "fixture_clock": fixture_clock,
     }
     snapshot_sha = write_private(snapshot_output, current_snapshot)
     selected = []
@@ -254,6 +496,7 @@ def main() -> int:
             profile_matches[0],
             now=captured_at,
             scheduled_cohort=True,
+            scheduled_alias_decisions_sha256=scheduled_alias_decisions.sha256,
         )
         if (
             captured_profile.get("profile_sha256") != row.get("_controlled_profile_sha256")
@@ -276,6 +519,7 @@ def main() -> int:
         current_institutions,
         {str(item["institution_id"]).lower() for item in selected},
         captured_at,
+        scheduled_alias_decisions.sha256,
     )
     selector = {
         "schema_version": 1,
@@ -286,6 +530,7 @@ def main() -> int:
         "stage_snapshot_at": captured_at.isoformat(),
         "selected": selected,
         "exclusions": sorted(exclusions, key=lambda item: item["slug"]),
+        "fixture_clock": fixture_clock,
     }
     selector_sha = write_private(selector_path, selector)
     print(
@@ -293,7 +538,8 @@ def main() -> int:
         + f"|selected={len(selected)}|excluded={len(exclusions)}|staging_rows={len(staging)}"
         + f"|courses={len(courses)}|editorial={len(editorial)}"
         + f"|snapshot_sha256={snapshot_sha}|selector_sha256={selector_sha}"
-        + "|selector=actual_rotation_prefix|read_only=true"
+        + "|selector=actual_rotation_prefix|read_only=true|clock_mode=" + str(fixture_clock.get("mode"))
+        + "|as_of=" + str(fixture_clock.get("as_of", captured_at.isoformat()))
     )
     for row in selected:
         print(

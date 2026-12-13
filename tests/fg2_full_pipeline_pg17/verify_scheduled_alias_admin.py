@@ -1,4 +1,4 @@
-"""Check that the selected synthetic alias remains in Admin and unpublished."""
+"""Verify both reviewed alias chains remain visible to local Admin, unpublished."""
 
 from __future__ import annotations
 
@@ -10,9 +10,13 @@ from verify_admin_queue import ADMIN_ID, BASE_URL, call
 from verify_fg2_291_admin import SUPABASE_URL, is_local_postgrest_target
 
 INSTITUTION_ID = "25000000-0000-0000-0000-000000000001"
-COURSE_ID = "75000000-0000-0000-0000-000000000001"
+HOLDER_COURSE_ID = "75000000-0000-0000-0000-000000000001"
+ALIAS_COURSE_ID = "75000000-0000-0000-0000-000000000002"
 IDENTITY_URL = "https://synthetic-alias.example/programas/oferta"
-EXPECTED_MANUAL_NAME = "Título manual sintético preservado"
+EXPECTED_MANUAL_NAMES = {
+    HOLDER_COURSE_ID: "Título manual sintético preservado",
+    ALIAS_COURSE_ID: "Título manual histórico del alias",
+}
 
 
 def main() -> None:
@@ -41,34 +45,46 @@ def main() -> None:
         courses = row["courses"]
     except (ValueError, TypeError, KeyError):
         raise SystemExit("phase=scheduled_alias_admin|result=FAIL|code=rpc_shape") from None
+    courses_by_id = {
+        str(course.get("course_id", "")).lower(): course
+        for course in courses
+        if isinstance(course, dict)
+    } if isinstance(courses, list) else {}
     if (
         row.get("error") is not None
-        or not isinstance(courses, list)
-        or len(courses) != 1
-        or str(courses[0].get("course_id", "")).lower() != COURSE_ID
-        or str(courses[0].get("course_url", "")).rstrip("/") != IDENTITY_URL.rstrip("/")
-        or courses[0].get("editorial_status") != "pending_review"
+        or len(courses_by_id) != 9
+        or len(courses_by_id) != len(courses)
+        or not {HOLDER_COURSE_ID, ALIAS_COURSE_ID}.issubset(courses_by_id)
+        or any(course.get("editorial_status") != "pending_review" for course in courses_by_id.values())
+        or str(courses_by_id[HOLDER_COURSE_ID].get("course_url") or "").rstrip("/") != IDENTITY_URL
     ):
         raise SystemExit("phase=scheduled_alias_admin|result=FAIL|code=queue_identity_or_editorial_mismatch")
 
     editorial = requests.get(
         f"{BASE_URL}/rest/v1/course_editorial_state",
-        params={"select": "course_id,editorial_status,manual_overrides", "course_id": f"eq.{COURSE_ID}"},
+        params={
+            "select": "course_id,editorial_status,manual_overrides",
+            "course_id": f"in.({HOLDER_COURSE_ID},{ALIAS_COURSE_ID})",
+        },
         headers={
             "apikey": os.environ["FG2_FIXTURE_SECRET_API_KEY"],
             "Authorization": f"Bearer {SERVICE_JWT}",
         },
         timeout=10,
     )
-    if editorial.status_code != 200 or len(editorial.json()) != 1:
+    if editorial.status_code != 200 or len(editorial.json()) != 2:
         raise SystemExit("phase=scheduled_alias_admin|result=FAIL|code=editorial_read")
-    [state] = editorial.json()
-    if (
-        state.get("editorial_status") != "pending_review"
-        or state.get("manual_overrides", {}).get("name") != EXPECTED_MANUAL_NAME
+    states = {str(item.get("course_id", "")).lower(): item for item in editorial.json()}
+    if set(states) != set(EXPECTED_MANUAL_NAMES) or any(
+        states[course_id].get("editorial_status") != "pending_review"
+        or states[course_id].get("manual_overrides", {}).get("name") != expected_name
+        for course_id, expected_name in EXPECTED_MANUAL_NAMES.items()
     ):
         raise SystemExit("phase=scheduled_alias_admin|result=FAIL|code=editorial_override_changed")
-    print("phase=scheduled_alias_admin|result=PASS|rows=1|editorial=pending_review|manual_override=preserved|public=0")
+    print(
+        "phase=scheduled_alias_admin|result=PASS|rows=9|editorial=pending_review|"
+        "manual_overrides=preserved|public=0"
+    )
 
 
 if __name__ == "__main__":

@@ -205,10 +205,22 @@ guarda solo los resultados confirmados. `tests/fg2_full_pipeline_pg17/run.sh`
 recorre dos run IDs con la misma base sintética, agotamiento 10/20 y continuación
 de los dos detalles pendientes hasta Admin. Es replay local, no instalación Pro.
 
-**Operación y recuperación:** no aparece en el manifest cerrado actual de DB
-Sync y no está instalada en Pro. No hay rollback probado con datos persistentes;
-no aplicar ni retirar la tabla sin manifest protegido, JIT DDL y procedimiento
-de reversión que preserve o archive checkpoints válidos.
+**Operación y recuperación:** ambas migrations están agrupadas, en orden, en el
+manifest cerrado `fg2-sitemap-continuation`, permitido únicamente en `main`.
+Los pins actuales son `20261208_fg2_sitemap_window` SHA-256
+`9218d9ebf351c4150d532111399e3264179101635d38cc6ff45e4a781f1c2530` y
+`20261208_fg2_sitemap_pending_receipt` SHA-256
+`169b3a4e0132bdd83c902db4f8746a4b0fe4df341812106497d138dbeeda339f`.
+`Report` es dry-run; `Apply` requiere una autorización JIT que liste ambos SHA-256
+exactos, el payload, base y digest no-auth, además de aprobación del environment
+Production y verificación Backup/PITR. `Verify target schema` consulta el ledger
+y `fg2_sitemap_continuation_schema_contract` con service role; verifica tipos,
+nullable, PK/FK, RLS, policy/grants y el source exacto del RPC, y comprueba que
+anon/authenticated no puedan llamar el RPC. El verificador no escribe datos. La
+reversión operativa es volver a código compatible y conservar la tabla/checkpoint
+y recibos; retirar schema o descartar checkpoints requiere una migration forward
+de contracción con autorización separada y plan que preserve estado aún pendiente.
+La ruta está preparada localmente, pero no se ha ejecutado contra Pro.
 
 ### migration-20261208-fg2-sitemap-pending-receipt
 
@@ -230,10 +242,13 @@ antes de reconstruir discovery y la entrada exacta del manifest. El modo
 `FG2_SITEMAP_RECEIPT_CRASH_ONLY` del runner PG17 acredita una caída entre PATCH y
 manifest, seguida por reconstrucción de una entrada y consumo downstream local.
 
-**Operación y recuperación:** no aparece en el manifest cerrado actual de DB
-Sync y no está instalada en Pro. No hay rollback probado con recibos persistentes;
-no aplicar ni quitar la columna sin manifest protegido, JIT DDL y procedimiento
-que preserve o resuelva recibos válidos.
+**Operación y recuperación:** comparte el manifest cerrado y la ruta protegida
+descritos arriba. Su pin cubre tanto la columna como el RPC de verificación. El
+rollback compatible conserva recibos existentes y mantiene el runtime en su
+comportamiento anterior; quitar la columna puede eliminar evidencia necesaria y
+no forma parte de este cambio. Cualquier contracción posterior requiere revisar
+receipts pendientes y una aprobación JIT nueva. La verificación Pro permanece
+pendiente; el replay PG17 no demuestra instalación remota.
 
 ## h3-pro-promotion-manifest
 

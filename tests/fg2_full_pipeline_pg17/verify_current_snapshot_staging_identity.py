@@ -155,28 +155,38 @@ def main() -> int:
             row = rows[0]
             if (
                 str(row.get("institution_id", "")).lower() != str(new_horizons["institution_id"]).lower()
-                or row.get("status") != "processing"
+                or row.get("status") not in {"processing", "discovered"}
             ):
-                fail("new_horizons_expected_processing_state_changed")
+                fail("new_horizons_staging_state_not_supported")
             nh_before[seed] = rows
             nh_rows.extend(rows)
 
-        nh_harvester = _harvester(nh_profile, db, manifest_path)
-        nh_results = []
-        for seed in new_horizons["seed_urls"]:
-            result = nh_harvester._queue_discovered_candidate(seed)
-            if result.get("status") != "processing":
-                fail("processing_row_not_reported_as_blocked_work")
-            nh_results.append(result)
+        nh_states = {str(row.get("status")) for row in nh_rows}
+        if len(nh_states) != 1:
+            fail("new_horizons_seed_states_are_inconsistent")
+        new_horizons_state = next(iter(nh_states))
         nh_manifest = FG2CohortManifest.load(manifest_path, allow_empty=True)
         nh_blockers = [
             item for item in nh_manifest.payload.get("blocked_staging_rows", [])
             if item.get("institution_id") == new_horizons["institution_id"]
         ]
-        if len(nh_blockers) != len(new_horizons["seed_urls"]):
-            fail("processing_blockers_not_recorded_per_seed")
-        if any(item.get("reason") != "historical_staging_state_protected" for item in nh_blockers):
-            fail("processing_blocker_reason_changed")
+        if new_horizons_state == "processing":
+            nh_harvester = _harvester(nh_profile, db, manifest_path)
+            for seed in new_horizons["seed_urls"]:
+                result = nh_harvester._queue_discovered_candidate(seed)
+                if result.get("status") != "processing":
+                    fail("processing_row_not_reported_as_blocked_work")
+            nh_manifest = FG2CohortManifest.load(manifest_path, allow_empty=True)
+            nh_blockers = [
+                item for item in nh_manifest.payload.get("blocked_staging_rows", [])
+                if item.get("institution_id") == new_horizons["institution_id"]
+            ]
+            if len(nh_blockers) != len(new_horizons["seed_urls"]):
+                fail("processing_blockers_not_recorded_per_seed")
+            if any(item.get("reason") != "historical_staging_state_protected" for item in nh_blockers):
+                fail("processing_blocker_reason_changed")
+        elif nh_blockers:
+            fail("discovered_rows_were_misclassified_as_protected_blockers")
         for seed, before in nh_before.items():
             after = _rows_for_seed(db, seed)
             if row_binding(before) != row_binding(after):
@@ -303,10 +313,10 @@ def main() -> int:
             if str(row.get("id", "")).lower()
             != str(expected_selected.get("id", "")).lower()
         ]
-        protected_rows = nh_rows + ignored_alias_rows
+        protected_rows = (nh_rows if new_horizons_state == "processing" else []) + ignored_alias_rows
         if len({str(row.get("id", "")).lower() for row in identity_rows}) != 7:
             fail("identity_baseline_row_count_mismatch")
-        if len({str(row.get("id", "")).lower() for row in protected_rows}) != 6:
+        if len({str(row.get("id", "")).lower() for row in protected_rows}) != len(protected_rows):
             fail("protected_baseline_row_count_mismatch")
         if len(sys.argv) == 4:
             baseline_path = Path(sys.argv[3])
@@ -314,7 +324,7 @@ def main() -> int:
 
         print(
             "phase=fg2_current_staging_identity|result=PASS"
-            + "|newhorizons=5_processing_rows_blocked_no_write"
+            + "|newhorizons=5_" + new_horizons_state + ("_rows_blocked_no_write" if new_horizons_state == "processing" else "_candidates_preserved_for_harvest")
             + "|newhorizons_ids=" + ",".join(row[0] for row in row_binding(nh_rows))
             + "|lima_collision_seed_index=" + str(collision_index)
             + "|lima_collision_ids=" + ",".join(sorted(collision_ids))

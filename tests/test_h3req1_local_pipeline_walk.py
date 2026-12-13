@@ -3391,7 +3391,7 @@ def test_course_sync_rejects_canonical_alias_bound_to_a_different_course_id() ->
     assert len(adapter.tables["courses"]) == 2
 
 
-def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> None:
+def _explicit_scheduled_alias_sync_case(*, drift: bool = False, add_unreviewed_alias: bool = False):
     profile = {
         "institution_id": INSTITUTION_ID,
         "pipeline_enabled": True,
@@ -3411,7 +3411,7 @@ def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> No
         {
             "id": "70000000-0000-0000-0000-000000000099",
             "institution_id": INSTITUTION_ID,
-            "url": f"{COURSE_URL}/presentacion",
+            "url": f"{COURSE_URL}-alias-one",
             "is_active": True,
             "is_verified": False,
             "last_404_at": None,
@@ -3419,7 +3419,7 @@ def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> No
         {
             "id": "70000000-0000-0000-0000-000000000098",
             "institution_id": INSTITUTION_ID,
-            "url": f"{COURSE_URL}/beneficios",
+            "url": f"{COURSE_URL}-alias-two",
             "is_active": True,
             "is_verified": False,
             "last_404_at": None,
@@ -3430,9 +3430,19 @@ def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> No
         key=lambda row: row["course_id"],
     )
     inventory_sha = stable_json_sha256(expected_bindings)
-    # Simulate a concurrent identity change after Harvesting sealed the
-    # decision receipt and before Sync re-reads its live course inventory.
-    course_rows[2]["url"] = f"{BASE_URL}/programs/different-offer"
+    if drift:
+        # Simulate a concurrent identity change after Harvesting sealed the
+        # decision receipt and before Sync re-reads its live course inventory.
+        course_rows[2]["url"] = f"{BASE_URL}/programs/different-offer"
+    if add_unreviewed_alias:
+        course_rows.append({
+            "id": "70000000-0000-0000-0000-000000000097",
+            "institution_id": INSTITUTION_ID,
+            "url": f"{COURSE_URL}-alias-one",
+            "is_active": True,
+            "is_verified": False,
+            "last_404_at": None,
+        })
     adapter = SyntheticPipelineAdapter(profile)
     adapter.tables["courses"].extend(course_rows)
     enriched = {
@@ -3471,6 +3481,22 @@ def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> No
     adapter.tables["enriched_programs"].append(dict(enriched))
     with patch.object(sync_vector_module, "get_db_client", return_value=adapter):
         syncer = _enable_synthetic_sync_fixture(SyncVectorWorker())
+    return adapter, enriched, syncer
+
+
+def test_course_sync_accepts_complete_explicit_scheduled_alias_inventory() -> None:
+    adapter, enriched, syncer = _explicit_scheduled_alias_sync_case()
+
+    with patch.object(integrity_ping_module, "resolve_public_host", return_value=["93.184.216.34"]):
+        assert syncer.sync_to_production(enriched) is True
+
+    assert len(adapter.upsert_calls) == 1
+    assert len(adapter.tables["courses"]) == 3
+    assert adapter.tables["courses"][0]["name"] == "Debe permanecer pendiente ante drift"
+
+
+def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> None:
+    adapter, enriched, syncer = _explicit_scheduled_alias_sync_case(drift=True)
 
     with patch.object(integrity_ping_module, "resolve_public_host", return_value=["93.184.216.34"]):
         with pytest.raises(InvalidControlledRun, match="scheduled alias course inventory drifted at sync"):
@@ -3478,6 +3504,18 @@ def test_course_sync_rejects_drift_in_explicit_scheduled_alias_inventory() -> No
 
     assert adapter.upsert_calls == []
     assert len(adapter.tables["courses"]) == 3
+    assert enriched["status"] == "pending"
+
+
+def test_course_sync_rejects_unreviewed_course_sharing_scheduled_alias_identity() -> None:
+    adapter, enriched, syncer = _explicit_scheduled_alias_sync_case(add_unreviewed_alias=True)
+
+    with patch.object(integrity_ping_module, "resolve_public_host", return_value=["93.184.216.34"]):
+        with pytest.raises(InvalidControlledRun, match="scheduled alias course inventory drifted at sync"):
+            syncer.sync_to_production(enriched)
+
+    assert adapter.upsert_calls == []
+    assert len(adapter.tables["courses"]) == 4
     assert enriched["status"] == "pending"
 
 

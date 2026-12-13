@@ -38,6 +38,8 @@ from maintenance.pro_h3_migration_manifest import (
     FG2_MODALITY_PROVENANCE_MIGRATIONS,
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME,
     FG2_PROFILE_ONBOARDING_MIGRATIONS,
+    FG2_SITEMAP_CONTINUATION_MANIFEST_NAME,
+    FG2_SITEMAP_CONTINUATION_MIGRATIONS,
     H3_PRO_MANIFEST_NAME,
     H3_PRO_MIGRATIONS,
     H2_EXPAND_MIGRATIONS,
@@ -1038,6 +1040,113 @@ def check_fg2_fill_only_recovery_manifest_contract(db_target: DatabaseClient, ma
     return "OK", []
 
 
+def _expected_fg2_sitemap_schema_contract_source() -> str:
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "db"
+        / "migrations"
+        / f"{FG2_SITEMAP_CONTINUATION_MIGRATIONS[-1]}.sql"
+    ).read_text(encoding="utf-8")
+    match = re.search(
+        r"CREATE OR REPLACE FUNCTION public\.fg2_sitemap_continuation_schema_contract\(\)"
+        r"\s+RETURNS\s+jsonb.*?\bAS\s+\$function\$(.*?)\$function\$;",
+        migration,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        raise ValueError("No se pudo localizar el cuerpo fijado del contrato de sitemap FG2")
+    return match.group(1).strip()
+
+
+def check_fg2_sitemap_continuation_manifest_contract(db_target: DatabaseClient, manifest: str | None):
+    if manifest is None:
+        return "OK", []
+    if manifest != FG2_SITEMAP_CONTINUATION_MANIFEST_NAME:
+        return "ERROR", [f"Manifest FG2 sitemap no permitido: {manifest}"]
+
+    print(f"\n[CHECK FG2] Scheduled sitemap continuation manifest contract: {manifest}")
+    errors: list[str] = []
+    try:
+        target_migrations = service_select(db_target, "supabase_migrations", "name") or []
+        applied = {row.get("name") for row in target_migrations if row.get("name")}
+        missing = sorted(set(FG2_SITEMAP_CONTINUATION_MIGRATIONS) - applied)
+        if missing:
+            errors.append(f"Migraciones FG2 sitemap Pro faltantes: {missing}")
+    except Exception as exc:
+        errors.append(f"No se pudo verificar supabase_migrations para FG2 sitemap: {exc}")
+
+    schema_res = service_get(db_target, "rpc/fg2_sitemap_continuation_schema_contract")
+    if schema_res.status_code != 200:
+        errors.append(
+            "fg2_sitemap_continuation_schema_contract no está disponible al service role: "
+            f"HTTP {schema_res.status_code}"
+        )
+        contract = None
+    else:
+        try:
+            contract = schema_res.json()
+        except (TypeError, ValueError):
+            contract = None
+            errors.append("El contrato FG2 sitemap no devolvió JSON válido")
+
+    if isinstance(contract, dict):
+        required_true = (
+            "windows_table_exists",
+            "windows_state_nullable_jsonb",
+            "windows_id_primary_key",
+            "windows_id_institution_fk_cascade",
+            "windows_rls_enabled",
+            "windows_service_policy_exact",
+            "windows_service_role_select",
+            "windows_service_role_insert",
+            "windows_service_role_update",
+            "windows_anon_no_table_access",
+            "windows_authenticated_no_table_access",
+            "receipt_nullable_jsonb",
+            "receipt_object_check_validated",
+        )
+        if contract.get("schema_version") != 1:
+            errors.append("La versión del contrato de esquema FG2 sitemap difiere")
+        for key in required_true:
+            if contract.get(key) is not True:
+                errors.append(f"El contrato FG2 sitemap incumple {key}")
+        if contract.get("windows_service_role_delete") is not False:
+            errors.append("fg2_sitemap_windows concede DELETE al service_role")
+
+        function = contract.get("function")
+        expected_function = {
+            "identity_arguments": "",
+            "return_type": "jsonb",
+            "language": "sql",
+            "volatility": "s",
+            "security_definer": True,
+            "search_path": ["search_path=pg_catalog"],
+            "anon_can_execute": False,
+            "authenticated_can_execute": False,
+            "service_role_can_execute": True,
+        }
+        if not isinstance(function, dict) or any(
+            function.get(key) != value for key, value in expected_function.items()
+        ):
+            errors.append("La firma, seguridad, search_path o ACL del verificador FG2 sitemap difiere")
+        else:
+            try:
+                expected_source = _expected_fg2_sitemap_schema_contract_source()
+            except (OSError, ValueError) as exc:
+                errors.append(f"No se pudo verificar el source fijado del verificador FG2 sitemap: {exc}")
+            else:
+                if str(function.get("source", "")).strip() != expected_source:
+                    errors.append("El cuerpo desplegado del verificador FG2 sitemap difiere del SQL fijado")
+
+    public_res = public_get(db_target, "rpc/fg2_sitemap_continuation_schema_contract")
+    if public_res.status_code not in (401, 403, 404):
+        errors.append("El contrato FG2 sitemap no está restringido a service_role")
+    if errors:
+        return "ERROR", errors
+    print("  OK: dos migraciones, checkpoint RLS/service-role y recibo JSON validado")
+    return "OK", []
+
+
 def compare_institutions(db_free: DatabaseClient, db_target: DatabaseClient):
     print("\n[CHECK 3] Catalogo institutions por slug")
     free_rows = _select_all(db_free, "institutions", "slug,name,website_url")
@@ -1236,9 +1345,14 @@ def main() -> None:
         choices=[FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME],
         help="Valida el contrato de recuperación fill-only FG2 y sus RPC/ACL; no implica prerrequisitos H2/H3.",
     )
+    parser.add_argument(
+        "--fg2-sitemap-manifest",
+        choices=[FG2_SITEMAP_CONTINUATION_MANIFEST_NAME],
+        help="Valida las migraciones y el contrato de checkpoint/recibo del sitemap programado FG2.",
+    )
     args = parser.parse_args()
 
-    selected_manifests = [args.h2_manifest, args.h3_manifest, args.fg2_manifest, args.fg2_modality_manifest, args.fg2_fill_only_manifest]
+    selected_manifests = [args.h2_manifest, args.h3_manifest, args.fg2_manifest, args.fg2_modality_manifest, args.fg2_fill_only_manifest, args.fg2_sitemap_manifest]
     if sum(value is not None for value in selected_manifests) > 1:
         parser.error("Los manifests H2, H3 y FG2 son mutuamente excluyentes")
 
@@ -1248,7 +1362,7 @@ def main() -> None:
         db_target = DatabaseClient()
         legacy_public_required = (
             False
-            if args.fg2_manifest or args.fg2_modality_manifest or args.fg2_fill_only_manifest
+            if args.fg2_manifest or args.fg2_modality_manifest or args.fg2_fill_only_manifest or args.fg2_sitemap_manifest
             else args.h2_manifest in (None, "f10-8-atomic-cleansing-provenance", "h2-expand-compat")
         )
         results = [
@@ -1267,6 +1381,10 @@ def main() -> None:
             (
                 "fg2_fill_only_recovery_manifest_contract",
                 check_fg2_fill_only_recovery_manifest_contract(db_target, args.fg2_fill_only_manifest),
+            ),
+            (
+                "fg2_sitemap_continuation_manifest_contract",
+                check_fg2_sitemap_continuation_manifest_contract(db_target, args.fg2_sitemap_manifest),
             ),
         ]
         has_error = any(status == "ERROR" for _, (status, _) in results)

@@ -40,11 +40,13 @@ from maintenance.pro_h3_migration_manifest import (
     H3_PRO_MIGRATIONS,
     FG2_MODALITY_PROVENANCE_MANIFEST_NAME,
     FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME,
+    FG2_SITEMAP_CONTINUATION_MANIFEST_NAME,
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME,
     H2_EXPAND_BASELINE_MIGRATIONS,
     H2_CURRENT_OBSERVATION_MIGRATION,
     validate_fg2_modality_provenance_manifest_tree,
     validate_fg2_fill_only_recovery_manifest_tree,
+    validate_fg2_sitemap_continuation_manifest_tree,
     validate_fg2_profile_onboarding_manifest_tree,
     validate_h3_manifest_tree,
     validate_h2_cohort_inputs,
@@ -170,6 +172,11 @@ def resolve_requested_migrations(args, parser):
             validate_fg2_fill_only_recovery_manifest_tree(MIGRATIONS_DIR)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
+    if args.manifest == FG2_SITEMAP_CONTINUATION_MANIFEST_NAME:
+        try:
+            validate_fg2_sitemap_continuation_manifest_tree(MIGRATIONS_DIR)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
 
     return PRO_MIGRATION_MANIFESTS[args.manifest]
 
@@ -268,9 +275,170 @@ def build_atomic_migration_sql(name, sql):
     ])
 
 
-def apply_migration(db, filepath, dry_run=False):
+def is_h2_additive_verifier_transition(applied_migrations, pending_migrations):
+    """Return true only for the exact five-installed/one-pending H2 refresh."""
+    applied_h2 = {
+        name for name in applied_migrations
+        if isinstance(name, str) and "_h2_pro_" in name
+    }
+    return (
+        applied_h2 == set(H2_EXPAND_BASELINE_MIGRATIONS)
+        and set(pending_migrations) == {H2_CURRENT_OBSERVATION_MIGRATION}
+    )
+
+
+def validate_h2_additive_apply_inputs():
+    """Validate historical snapshot and Report-time current-cohort bindings."""
+    try:
+        historical_count, historical_digest = validate_h2_cohort_inputs(
+            os.environ.get("H2_EXPECTED_ELIGIBLE_COUNT", ""),
+            os.environ.get("H2_EXPECTED_COHORT_DIGEST", ""),
+        )
+        current_count, current_digest = validate_h2_cohort_inputs(
+            os.environ.get("H2_EXPECTED_CURRENT_ELIGIBLE_COUNT", ""),
+            os.environ.get("H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST", ""),
+        )
+    except ValueError as exc:
+        raise RuntimeError(f"H2 additive apply inputs are invalid: {exc}") from exc
+    return historical_count, historical_digest, current_count, current_digest
+
+
+def build_h2_additive_apply_guard_sql():
+    """Build a transaction-local guard for ledger, frozen history, and Report identity."""
+    historical_count, historical_digest, current_count, current_digest = validate_h2_additive_apply_inputs()
+    baseline_names = ", ".join(_sql_literal(name) for name in sorted(H2_EXPAND_BASELINE_MIGRATIONS))
+    expected_names = f"ARRAY[{baseline_names}]::TEXT[]"
+    return f"""
+DO $h2_additive_apply_guard$
+DECLARE
+    _h2_ledger_names TEXT[];
+    _historical_count INTEGER;
+    _historical_expected_count INTEGER;
+    _historical_digest TEXT;
+    _historical_metadata_count INTEGER;
+    _historical_metadata_digest INTEGER;
+    _historical_ids_digest TEXT;
+    _current_eligible_count INTEGER;
+    _current_eligible_digest TEXT;
+BEGIN
+    LOCK TABLE public.supabase_migrations IN SHARE ROW EXCLUSIVE MODE;
+    LOCK TABLE public.courses IN SHARE MODE;
+    LOCK TABLE public.institution_site_profiles IN SHARE MODE;
+    LOCK TABLE private.h2_legacy_public_course_cohort IN SHARE MODE;
+
+    SELECT COALESCE(array_agg(name ORDER BY name), ARRAY[]::TEXT[])
+      INTO _h2_ledger_names
+      FROM public.supabase_migrations
+     WHERE name ~ '_h2_pro_';
+    IF _h2_ledger_names IS DISTINCT FROM {expected_names} THEN
+        RAISE EXCEPTION 'H2 additive apply requires exactly five historical migrations and the sixth as the sole pending migration';
+    END IF;
+
+    IF to_regclass('private.h2_legacy_public_course_cohort') IS NULL THEN
+        RAISE EXCEPTION 'H2 additive apply requires the frozen historical cohort';
+    END IF;
+    SELECT count(*)::INTEGER,
+           min(snapshot_expected_count),
+           min(snapshot_ids_sha256),
+           count(DISTINCT snapshot_expected_count),
+           count(DISTINCT snapshot_ids_sha256),
+           'sha256:' || encode(
+               sha256(convert_to(COALESCE(string_agg(course_id::TEXT, ',' ORDER BY course_id::TEXT), ''), 'UTF8')),
+               'hex'
+           )
+      INTO _historical_count, _historical_expected_count, _historical_digest,
+           _historical_metadata_count, _historical_metadata_digest, _historical_ids_digest
+      FROM private.h2_legacy_public_course_cohort;
+    IF _historical_count <> {historical_count}
+       OR _historical_expected_count IS DISTINCT FROM {historical_count}
+       OR _historical_digest IS DISTINCT FROM {_sql_literal(historical_digest)}
+       OR _historical_metadata_count <> 1
+       OR _historical_metadata_digest <> 1
+       OR _historical_ids_digest IS DISTINCT FROM {_sql_literal(historical_digest)} THEN
+        RAISE EXCEPTION 'H2 additive apply frozen snapshot changed after Report';
+    END IF;
+
+    WITH production_institutions AS (
+        SELECT institution_id
+          FROM public.institution_site_profiles
+         WHERE production_enabled IS TRUE
+           AND COALESCE(notes, '') <> 'DB_AS_CODE_RELEASE_CANARY'
+    ), current_eligible AS (
+        SELECT c.id::TEXT AS id
+          FROM public.courses c
+          JOIN production_institutions p ON p.institution_id = c.institution_id
+         WHERE c.is_active IS TRUE
+           AND c.is_verified IS TRUE
+           AND (c.url IS NULL OR c.url NOT LIKE 'https://canary.invalid/%')
+    )
+    SELECT count(*)::INTEGER,
+           'sha256:' || encode(
+               sha256(convert_to(COALESCE(string_agg(id, ',' ORDER BY id), ''), 'UTF8')),
+               'hex'
+           )
+      INTO _current_eligible_count, _current_eligible_digest
+      FROM current_eligible;
+    IF _current_eligible_count <> {current_count}
+       OR _current_eligible_digest IS DISTINCT FROM {_sql_literal(current_digest)} THEN
+        RAISE EXCEPTION 'H2 additive apply current eligible cohort changed after Report';
+    END IF;
+END;
+$h2_additive_apply_guard$;
+""".strip()
+
+
+def assert_h2_additive_preapply_guard(db, pending_migrations):
+    """Re-read ledger, pins, and Report-bound eligibility before the SQL CAS guard."""
+    applied = get_applied_migrations(db)
+    if not is_h2_additive_verifier_transition(applied, pending_migrations):
+        raise RuntimeError(
+            "H2 additive apply stopped: ledger is no longer exactly five historical migrations "
+            "with the current-observation migration as the sole pending item"
+        )
+    validate_h2_additive_apply_inputs()
+    try:
+        validate_h2_current_observation_manifest_tree(MIGRATIONS_DIR)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"H2 additive apply stopped: pinned migration changed: {exc}") from exc
+
+    _historical_count, _historical_digest, expected_current_count, expected_current_digest = (
+        validate_h2_additive_apply_inputs()
+    )
+    courses = _select_service_all(db, "courses", "id,institution_id,is_active,is_verified,url")
+    profiles = _select_service_all(db, "institution_site_profiles", "institution_id,production_enabled,notes")
+    production_institutions = {
+        row.get("institution_id")
+        for row in profiles
+        if row.get("institution_id")
+        and row.get("production_enabled") is True
+        and (row.get("notes") or "") != "DB_AS_CODE_RELEASE_CANARY"
+    }
+    eligible_ids = sorted(
+        row["id"]
+        for row in courses
+        if row.get("id")
+        and row.get("institution_id") in production_institutions
+        and row.get("is_active") is True
+        and row.get("is_verified") is True
+        and not (row.get("url") or "").startswith("https://canary.invalid/")
+    )
+    actual_current_digest = "sha256:" + hashlib.sha256(",".join(eligible_ids).encode("utf-8")).hexdigest()
+    if len(eligible_ids) != expected_current_count or actual_current_digest != expected_current_digest:
+        raise RuntimeError("H2 additive apply current eligible cohort changed after Report")
+
+
+def apply_migration(db, filepath, dry_run=False, *, h2_additive_guard=False):
     """Aplica un archivo SQL como migration. Retorna True si éxito."""
     name = extract_name(filepath)
+
+    if h2_additive_guard:
+        if name != H2_CURRENT_OBSERVATION_MIGRATION:
+            raise RuntimeError("H2 additive apply guard may only be used for the pinned verifier migration")
+        try:
+            validate_h2_current_observation_manifest_tree(MIGRATIONS_DIR)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(f"H2 additive apply stopped: pinned migration changed: {exc}") from exc
+        validate_h2_additive_apply_inputs()
 
     with open(filepath, "r", encoding="utf-8") as f:
         sql = f.read()
@@ -286,7 +454,10 @@ def apply_migration(db, filepath, dry_run=False):
     print(f"  ⏳ {name} — aplicando...")
 
     sql = render_migration_sql(name, sql)
-    result = _exec_sql_with_retry(db, build_atomic_migration_sql(name, sql))
+    atomic_sql = build_atomic_migration_sql(name, sql)
+    if h2_additive_guard:
+        atomic_sql = build_h2_additive_apply_guard_sql() + "\n" + atomic_sql
+    result = _exec_sql_with_retry(db, atomic_sql)
     if result is None:
         return False
 
@@ -438,14 +609,11 @@ def assert_h3_expand_preapply_guard(db):
 
 
 def requires_h2_expand_baseline_guard(applied_migrations, pending_migrations) -> bool:
-    """Keep the initial capture guard for any original H2 migration; skip it only for the additive verifier refresh."""
-    applied = set(applied_migrations)
+    """Keep the original guard unless this is the exact additive verifier transition."""
     pending = set(pending_migrations)
     if not pending:
         return False
-    if not set(H2_EXPAND_BASELINE_MIGRATIONS).issubset(applied):
-        return True
-    return pending != {H2_CURRENT_OBSERVATION_MIGRATION}
+    return not is_h2_additive_verifier_transition(applied_migrations, pending)
 
 
 def main():
@@ -505,7 +673,15 @@ def main():
         sys.exit(0)
 
     pending_names = {extract_name(path) for path in pending}
-    if (
+    h2_additive_apply = (
+        args.env == "pro"
+        and args.manifest == "h2-expand-compat"
+        and not args.dry_run
+        and is_h2_additive_verifier_transition(applied, pending_names)
+    )
+    if h2_additive_apply:
+        assert_h2_additive_preapply_guard(db, pending_names)
+    elif (
         args.env == "pro"
         and args.manifest == "h2-expand-compat"
         and not args.dry_run
@@ -522,7 +698,15 @@ def main():
     fail_count = 0
 
     for f in pending:
-        ok = apply_migration(db, f, dry_run=args.dry_run)
+        is_additive_verifier = (
+            h2_additive_apply
+            and extract_name(f) == H2_CURRENT_OBSERVATION_MIGRATION
+        )
+        if is_additive_verifier:
+            # Repeat the read-only ledger and pin checks immediately before the
+            # single RPC; the SQL guard below closes the remaining race in-transaction.
+            assert_h2_additive_preapply_guard(db, pending_names)
+        ok = apply_migration(db, f, dry_run=args.dry_run, h2_additive_guard=is_additive_verifier)
         if ok:
             success_count += 1
         else:

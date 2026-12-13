@@ -7,6 +7,7 @@ import requests
 from datetime import datetime, timezone
 from typing import List
 from urllib.parse import quote, urlparse
+from uuid import uuid4
 from dotenv import load_dotenv
 
 try:
@@ -31,9 +32,14 @@ from scripts.core.fg2_bounded_run import (
     InvalidControlledRun,
     profile_gate_enabled,
     course_identity_url,
+    cleansed_url_sha256_for_record,
     require_manifest_sha256,
     reviewed_exact_progress_missing,
     scheduled_alias_course_binding,
+    scheduled_alias_content_sha256,
+    scheduled_alias_editorial_transition_hashes,
+    build_scheduled_alias_transition_receipt,
+    _SCHEDULED_ALIAS_CONTENT_FIELDS,
     stable_json_sha256,
     verified_current_terminal_cleansing_exclusion,
     url_sha256,
@@ -57,6 +63,33 @@ CANARY_PROVIDER_MARKERS = (
     ("F99_CERTIFICATION_CANARY_RUN_ID", "f99-certification-canary"),
 )
 REAL_ENRICHMENT_PROVIDERS = frozenset({"deepseek", "cloudflare", "openai"})
+_SCHEDULED_ALIAS_TRANSITION_FAILURE_CODES = {
+    "sync scheduled alias pre-lineage is missing": "pre_lineage_missing",
+    "sync scheduled alias pre-lineage is ambiguous": "pre_lineage_ambiguous",
+    "sync scheduled alias Cleansed lineage is ambiguous": "cleansed_lineage_ambiguous",
+    "sync scheduled alias Enriched lineage is ambiguous": "enriched_lineage_ambiguous",
+    "sync scheduled alias owner or lineage changed": "owner_or_lineage_changed",
+    "sync scheduled alias downstream identity changed": "downstream_identity_changed",
+    "sync scheduled alias continuation state is malformed": "continuation_state_malformed",
+    "sync scheduled alias continuation run binding changed": "continuation_run_binding_changed",
+    "sync scheduled alias transition state is malformed": "transition_state_malformed",
+    "sync scheduled alias transition already differs": "transition_receipt_conflict",
+    "sync scheduled alias continuation token is missing": "continuation_token_missing",
+    "sync scheduled alias transition CAS did not persist": "transition_cas_failed",
+    "scheduled alias transition source resolution is invalid": "source_resolution_invalid",
+    "scheduled alias transition source binding is malformed": "source_binding_malformed",
+    "scheduled alias transition pre-lineage digest changed": "pre_lineage_digest_changed",
+    "scheduled alias transition decision binding is malformed": "decision_binding_malformed",
+    "scheduled alias transition lineage is malformed": "lineage_malformed",
+    "scheduled alias transition lineage fields are malformed": "lineage_fields_malformed",
+    "scheduled alias transition lineage identity is invalid": "lineage_identity_invalid",
+    "scheduled alias transition staging inventory changed": "staging_inventory_changed",
+    "scheduled alias transition owner, URL, or lineage changed": "owner_url_or_lineage_changed",
+    "scheduled alias ignored lineage changed": "ignored_lineage_changed",
+    "scheduled alias transition selected course changed": "selected_course_changed",
+    "scheduled alias transition protected editorial state changed": "protected_editorial_state_changed",
+    "scheduled alias transition is not terminal through Sync": "not_terminal_through_sync",
+}
 
 
 def _active_canary_provider_marker():
@@ -121,6 +154,228 @@ class SyncVectorWorker:
         except Exception as e:
             logger.error(f"Error loading site profiles: {e}")
             raise
+
+    def _capture_scheduled_alias_post_lineage(self, resolution):
+        """Read complete post-Sync lineage for one exact reviewed alias cluster."""
+        pre_lineage = resolution.get("reviewed_lineage")
+        if not isinstance(pre_lineage, list) or len(pre_lineage) not in {2, 3}:
+            raise InvalidControlledRun("sync scheduled alias pre-lineage is missing")
+        owner_id = str(resolution.get("institution_id") or "").lower()
+        staging_ids = sorted({str(row.get("staging_id") or "").lower() for row in pre_lineage})
+        course_ids = sorted({str(row.get("course_id") or "").lower() for row in pre_lineage if row.get("course_id")})
+        if len(staging_ids) != len(pre_lineage) or not owner_id:
+            raise InvalidControlledRun("sync scheduled alias pre-lineage is ambiguous")
+        staging_rows = self.db.select_pipeline_raise(
+            "staging_raw",
+            filters=uuid_in_filter("id", staging_ids),
+            columns=",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["staging_raw"]),
+            order="id.asc",
+            limit=4,
+        )
+        clean_rows = self.db.select_pipeline_raise(
+            "cleansed_programs",
+            filters=uuid_in_filter("staging_id", staging_ids),
+            columns=",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["cleansed_programs"]),
+            order="id.asc",
+            limit=4,
+        )
+        clean_ids = sorted({str(row.get("id") or "").lower() for row in clean_rows})
+        if len(clean_ids) != len(clean_rows):
+            raise InvalidControlledRun("sync scheduled alias Cleansed lineage is ambiguous")
+        enriched_rows = self.db.select_pipeline_raise(
+            "enriched_programs",
+            filters=uuid_in_filter("cleansed_id", clean_ids),
+            columns=",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["enriched_programs"]),
+            order="id.asc",
+            limit=4,
+        ) if clean_ids else []
+        if len({str(row.get("cleansed_id") or "").lower() for row in enriched_rows}) != len(enriched_rows):
+            raise InvalidControlledRun("sync scheduled alias Enriched lineage is ambiguous")
+        course_rows = self.db.select_service_raise(
+            "courses",
+            filters=uuid_in_filter("id", course_ids),
+            columns=",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["courses"]),
+            order="id.asc",
+            limit=4,
+        ) if course_ids else []
+        editorial_rows = self.db.select_service_raise(
+            "course_editorial_state",
+            filters=uuid_in_filter("course_id", course_ids),
+            columns=",".join(_SCHEDULED_ALIAS_CONTENT_FIELDS["course_editorial_state"]),
+            order="course_id.asc",
+            limit=4,
+        ) if course_ids else []
+        stages_by_id = {str(row.get("id") or "").lower(): row for row in staging_rows}
+        clean_by_staging = {str(row.get("staging_id") or "").lower(): row for row in clean_rows}
+        enriched_by_clean = {str(row.get("cleansed_id") or "").lower(): row for row in enriched_rows}
+        course_by_id = {str(row.get("id") or "").lower(): row for row in course_rows}
+        editorial_by_course = {str(row.get("course_id") or "").lower(): row for row in editorial_rows}
+        if (
+            set(stages_by_id) != set(staging_ids)
+            or len(clean_by_staging) != len(clean_rows)
+            or len(course_by_id) != len(course_rows)
+            or len(editorial_by_course) != len(editorial_rows)
+            or any(str(row.get("institution_id") or "").lower() != owner_id for row in staging_rows)
+            or any(str(row.get("institution_id") or "").lower() != owner_id for row in clean_rows)
+            or any(str(row.get("institution_id") or "").lower() != owner_id for row in enriched_rows)
+            or any(str(row.get("institution_id") or "").lower() != owner_id for row in course_rows)
+        ):
+            raise InvalidControlledRun("sync scheduled alias owner or lineage changed")
+        post_lineage = []
+        for prior in pre_lineage:
+            staging_id = str(prior["staging_id"]).lower()
+            stage = stages_by_id[staging_id]
+            clean = clean_by_staging.get(staging_id)
+            enriched = enriched_by_clean.get(str(clean.get("id") or "").lower()) if clean else None
+            course_id = str(prior.get("course_id") or "").lower() or None
+            course = course_by_id.get(course_id) if course_id else None
+            editorial = editorial_by_course.get(course_id) if course_id else None
+            row = {
+                "staging_id": staging_id,
+                "staging_content_sha256": scheduled_alias_content_sha256("staging_raw", stage),
+                "cleansed_id": str(clean.get("id") or "").lower() if clean else None,
+                "cleansed_content_sha256": scheduled_alias_content_sha256("cleansed_programs", clean),
+                "enriched_id": str(enriched.get("id") or "").lower() if enriched else None,
+                "enriched_content_sha256": scheduled_alias_content_sha256("enriched_programs", enriched),
+                "course_id": course_id,
+                "course_content_sha256": scheduled_alias_content_sha256("courses", course),
+                "editorial_state_sha256": scheduled_alias_content_sha256(
+                    "course_editorial_state", editorial,
+                    absent_identity=course_id if course_id and editorial is None else None,
+                ) if course_id else None,
+                **(
+                    scheduled_alias_editorial_transition_hashes(
+                        editorial,
+                        absent_identity=(course_id or staging_id) if editorial is None else None,
+                    )
+                    if course_id or staging_id else {"editorial_protected_state_sha256": None}
+                ),
+                "institution_id": owner_id,
+                "staging_url_sha256": url_sha256(stage.get("url") or ""),
+                "staging_identity_url_sha256": url_sha256(normalize_url(stage["url"]))
+                if stage.get("url") else None,
+                "staging_effective_url_sha256": url_sha256(stage["effective_url"])
+                if stage.get("effective_url") else None,
+                "staging_effective_identity_url_sha256": url_sha256(normalize_url(stage["effective_url"]))
+                if stage.get("effective_url") else None,
+                "staging_canonical_url_sha256": url_sha256(stage["canonical_url"])
+                if stage.get("canonical_url") else None,
+                "staging_canonical_identity_url_sha256": url_sha256(normalize_url(stage["canonical_url"]))
+                if stage.get("canonical_url") else None,
+                "staging_status": stage.get("status"),
+                "cleansed_url_sha256": url_sha256(clean.get("url") or "") if clean else None,
+                "cleansed_effective_url_sha256": url_sha256(clean["effective_url"])
+                if clean and clean.get("effective_url") else None,
+                "cleansed_effective_identity_url_sha256": url_sha256(normalize_url(clean["effective_url"]))
+                if clean and clean.get("effective_url") else None,
+                "cleansed_canonical_url_sha256": url_sha256(clean["canonical_url"])
+                if clean and clean.get("canonical_url") else None,
+                "cleansed_canonical_identity_url_sha256": url_sha256(normalize_url(clean["canonical_url"]))
+                if clean and clean.get("canonical_url") else None,
+                "cleansed_status": clean.get("status") if clean else None,
+                "enriched_url_sha256": url_sha256(enriched.get("url") or "") if enriched else None,
+                "enriched_status": enriched.get("status") if enriched else None,
+                "course_url_sha256": url_sha256(course.get("url") or "") if course else None,
+            }
+            if (
+                row["cleansed_id"] != prior.get("cleansed_id")
+                or row["enriched_id"] != prior.get("enriched_id")
+            ):
+                raise InvalidControlledRun("sync scheduled alias downstream identity changed")
+            post_lineage.append(row)
+        return post_lineage
+
+    def _persist_scheduled_alias_transition(self, cohort_manifest, resolution, synced_enriched_ids):
+        selected_enriched_id = str(resolution.get("enriched_id") or "").lower()
+        if selected_enriched_id not in synced_enriched_ids:
+            return False
+        owner_id = str(resolution.get("institution_id") or "").lower()
+        rows = self.db.select_service_raise(
+            "fg2_sitemap_windows",
+            filters=f"id=eq.{quote(owner_id, safe='')}",
+            columns="id,state",
+            limit=2,
+        )
+        if not rows:
+            return False
+        if len(rows) != 1 or rows[0].get("id") != owner_id or not isinstance(rows[0].get("state"), dict):
+            raise InvalidControlledRun("sync scheduled alias continuation state is malformed")
+        state = rows[0]["state"]
+        payload = cohort_manifest.payload
+        aliases = sorted(
+            [
+                item for item in payload.get("resolved_staging_aliases", [])
+                if isinstance(item, dict)
+                and item.get("institution_id") == owner_id
+                and item.get("basis") == "versioned_owner_decision"
+            ],
+            key=lambda item: (item.get("url_sha256", ""), item.get("decision_id", "")),
+        )
+        expected_window_run = {
+            "run_id": str(payload.get("run_id") or ""),
+            "run_attempt": payload.get("run_attempt"),
+            "source_sha": payload.get("source_sha"),
+            "alias_resolution_sha256": stable_json_sha256(aliases),
+        }
+        selected_staging_id = str(resolution.get("selected_staging_id") or "").lower()
+        completed = state.get("completed")
+        if (
+            state.get("version") != 1
+            or not isinstance(state.get("binding"), str)
+            or state.get("window_run") != expected_window_run
+            or state.get("claimed_until") is not None
+            or not isinstance(completed, dict)
+            or not any(
+                proof.get("staging_id") == selected_staging_id
+                for proof in completed.values() if isinstance(proof, dict)
+            )
+        ):
+            raise InvalidControlledRun("sync scheduled alias continuation run binding changed")
+        post_lineage = self._capture_scheduled_alias_post_lineage(resolution)
+        receipt = build_scheduled_alias_transition_receipt(
+            resolution,
+            post_lineage,
+            window_binding_sha256=state["binding"],
+            run_id=expected_window_run["run_id"],
+            run_attempt=expected_window_run["run_attempt"],
+            source_sha=expected_window_run["source_sha"],
+            window_alias_resolution_sha256=expected_window_run["alias_resolution_sha256"],
+        )
+        transitions = state.get("alias_transitions", {})
+        if not isinstance(transitions, dict):
+            raise InvalidControlledRun("sync scheduled alias transition state is malformed")
+        transition_key = str(resolution.get("decision_sha256") or "")
+        existing = transitions.get(transition_key)
+        if existing is not None:
+            if existing != receipt:
+                raise InvalidControlledRun("sync scheduled alias transition already differs")
+            return True
+        next_state = json.loads(json.dumps(state))
+        next_state.setdefault("alias_transitions", {})[transition_key] = receipt
+        prior_token = state.get("token")
+        if not isinstance(prior_token, str) or not prior_token:
+            raise InvalidControlledRun("sync scheduled alias continuation token is missing")
+        next_state["token"] = uuid4().hex
+        filters = (
+            f"id=eq.{quote(owner_id, safe='')}"
+            f"&state->>token=eq.{quote(prior_token, safe='')}"
+            "&state->>claimed_until=is.null"
+        )
+        persisted = self.db.patch_exact_one_raise(
+            "fg2_sitemap_windows",
+            filters=filters,
+            data={"state": next_state},
+            expected_id=owner_id,
+        )
+        if persisted.get("id") != owner_id or persisted.get("state") != next_state:
+            raise InvalidControlledRun("sync scheduled alias transition CAS did not persist")
+        logger.info(
+            "FG2_SITEMAP_ALIAS_TRANSITION result=PASS institution=%s decision=%s receipt=%s",
+            owner_id,
+            resolution.get("decision_id"),
+            receipt["receipt_sha256"],
+        )
+        return True
 
     def _load_fg2_course_inventory(self):
         """Read the alias-check inventory once for this run-scoped worker."""
@@ -319,16 +574,18 @@ class SyncVectorWorker:
                 )
                 actual_url_sha = url_sha256(row.get("url", ""))
                 if actual_url_sha != expected_cleaned_url_sha:
-                    # A URL-keyed promotion can leave the old, already enriched
-                    # raw-URL descendant alongside its new canonical descendant.
-                    if (
+                    preserved_refresh_key = (
                         entry.get("kind") == "refresh_existing"
                         and entry.get("course_id")
-                        and row.get("status") == "enriched"
                         and actual_url_sha == entry["url_sha256"]
-                    ):
-                        continue
-                    raise InvalidControlledRun("sync cleansed cohort URL identity changed")
+                        and cleansed_url_sha256_for_record(
+                            str(row.get("url") or ""),
+                            effective_url=row.get("effective_url"),
+                            canonical_url=row.get("canonical_url"),
+                        ) == expected_cleaned_url_sha
+                    )
+                    if not preserved_refresh_key:
+                        raise InvalidControlledRun("sync cleansed cohort URL identity changed")
                 if raw_id in current_cleansed_by_staging:
                     raise InvalidControlledRun("sync cleansed cohort identity is ambiguous")
                 current_cleansed_by_staging[raw_id] = row
@@ -358,6 +615,10 @@ class SyncVectorWorker:
                 for row in eligible_cleansed
             }
             expected_url_by_cleansed = {
+                row["id"].lower(): url_sha256(str(row.get("url") or ""))
+                for row in eligible_cleansed
+            }
+            expected_semantic_url_by_cleansed = {
                 row["id"].lower(): entry_by_staging[row["staging_id"].lower()].get(
                     "cleansed_url_sha256",
                     entry_by_staging[row["staging_id"].lower()]["url_sha256"],
@@ -388,6 +649,7 @@ class SyncVectorWorker:
                 if url_sha256(row.get("url", "")) != expected_url_sha:
                     raise InvalidControlledRun("sync enriched cohort URL identity changed")
                 row["_fg2_approved_course_id"] = approved_course_by_cleansed[cleansed_id]
+                row["_fg2_expected_semantic_url_sha256"] = expected_semantic_url_by_cleansed[cleansed_id]
                 row["_fg2_expected_url_sha256"] = expected_url_sha
                 row["_fg2_expected_raw_url_sha256"] = expected_raw_url_by_cleansed[cleansed_id]
                 row["_fg2_manifest_staging_id"] = staging_by_cleansed[cleansed_id]
@@ -411,6 +673,7 @@ class SyncVectorWorker:
                         "id",
                         "institution_id",
                         "_fg2_expected_url_sha256",
+                        "_fg2_expected_semantic_url_sha256",
                         "_fg2_expected_raw_url_sha256",
                         "_fg2_manifest_staging_id",
                         "_fg2_manifest_cleansed_id",
@@ -454,7 +717,7 @@ class SyncVectorWorker:
             current_cleansed = self.db.select_pipeline_raise(
                 "cleansed_programs",
                 filters=f"id=eq.{quote(cleansed_id, safe='')}",
-                columns="id,staging_id,institution_id,url,status",
+                columns="id,staging_id,institution_id,url,effective_url,canonical_url,status",
                 limit=2,
             )
             current_raw = self.db.select_pipeline_raise(
@@ -483,6 +746,14 @@ class SyncVectorWorker:
             or str(cleansed_row.get("institution_id", "")).lower() != institution_id
             or cleansed_row.get("status") != "enriched"
             or url_sha256(cleansed_row.get("url", "")) != expected_url_sha
+            or (
+                enriched.get("_fg2_expected_semantic_url_sha256") is not None
+                and cleansed_url_sha256_for_record(
+                    str(cleansed_row.get("url") or ""),
+                    effective_url=cleansed_row.get("effective_url"),
+                    canonical_url=cleansed_row.get("canonical_url"),
+                ) != enriched.get("_fg2_expected_semantic_url_sha256")
+            )
             or str(raw_row.get("id")) != staging_id
             or str(raw_row.get("institution_id", "")).lower() != institution_id
             or raw_row.get("status") != "processed"
@@ -776,30 +1047,68 @@ class SyncVectorWorker:
                     or len({value.lower() for value in ignored_course_ids}) != len(ignored_course_ids)
                 ):
                     raise InvalidControlledRun("scheduled alias course decision is malformed at sync")
-                try:
-                    current_course_bindings = sorted(
-                        [scheduled_alias_course_binding(row) for row in source_aliases],
-                        key=lambda item: item["course_id"],
-                    )
-                except InvalidControlledRun as exc:
-                    raise InvalidControlledRun("scheduled alias course inventory is malformed at sync") from exc
                 expected_course_ids = {
                     selected_course_id,
                     *(value.lower() for value in ignored_course_ids),
                 }
-                current_course_ids = {item["course_id"] for item in current_course_bindings}
-                current_course_sha = stable_json_sha256(current_course_bindings)
+                expected_course_rows = [
+                    row for row in course_inventory
+                    if isinstance(row, dict)
+                    and str(row.get("id") or "").lower() in expected_course_ids
+                ]
+                try:
+                    expected_course_bindings = sorted(
+                        [scheduled_alias_course_binding(row) for row in expected_course_rows],
+                        key=lambda item: item["course_id"],
+                    )
+                except InvalidControlledRun as exc:
+                    raise InvalidControlledRun("scheduled alias course inventory is malformed at sync") from exc
+                expected_course_row_ids = [item["course_id"] for item in expected_course_bindings]
+                current_course_sha = stable_json_sha256(expected_course_bindings)
                 if (
-                    current_course_ids != expected_course_ids
+                    len(expected_course_bindings) != len(expected_course_ids)
+                    or set(expected_course_row_ids) != expected_course_ids
+                    or any(item["institution_id"] != str(inst_id).lower() for item in expected_course_bindings)
                     or current_course_sha != alias_resolution.get("observed_course_inventory_sha256")
                     or alias_resolution.get("course_inventory_sha256") != current_course_sha
+                ):
+                    raise InvalidControlledRun("scheduled alias course inventory drifted at sync")
+                # The reviewed alias cluster can span several distinct URL
+                # identities. Re-read the union of those identities, then
+                # compare the complete cluster to the owner decision. Looking
+                # only at source_aliases (the selected URL) falsely reports
+                # drift when the decision also pins ignored alias rows.
+                reviewed_course_identities = {
+                    course_identity_url(str(row.get("url") or ""))
+                    for row in expected_course_rows
+                }
+                current_alias_rows = [
+                    row for row in course_inventory
+                    if isinstance(row, dict)
+                    and course_identity_url(str(row.get("url") or "")) in reviewed_course_identities
+                ]
+                try:
+                    current_course_bindings = sorted(
+                        [scheduled_alias_course_binding(row) for row in current_alias_rows],
+                        key=lambda item: item["course_id"],
+                    )
+                except InvalidControlledRun as exc:
+                    raise InvalidControlledRun("scheduled alias course inventory is malformed at sync") from exc
+                current_course_ids = [item["course_id"] for item in current_course_bindings]
+                if (
+                    len(current_course_bindings) != len(expected_course_ids)
+                    or set(current_course_ids) != expected_course_ids
+                    or stable_json_sha256(current_course_bindings) != current_course_sha
                 ):
                     raise InvalidControlledRun("scheduled alias course inventory drifted at sync")
                 selected_aliases = [
                     row for row in source_aliases
                     if str(row.get("id") or "").lower() == selected_course_id
                 ]
-                if len(selected_aliases) != 1:
+                if len(selected_aliases) != 1 or any(
+                    str(row.get("id") or "").lower() not in expected_course_ids
+                    for row in source_aliases
+                ):
                     raise InvalidControlledRun("scheduled alias selected course is missing at sync")
             elif (
                 len(source_aliases) != 1
@@ -812,15 +1121,12 @@ class SyncVectorWorker:
                 and course_identity_url(row.get('url') or '') == course_identity_url(validated_url)
             ]
             if alias_resolution is not None:
-                canonical_bindings = sorted(
-                    [scheduled_alias_course_binding(row) for row in canonical_aliases],
-                    key=lambda item: item["course_id"],
-                )
-                if (
-                    canonical_bindings != current_course_bindings
-                    or stable_json_sha256(canonical_bindings)
-                    != alias_resolution.get("observed_course_inventory_sha256")
-                ):
+                canonical_alias_ids = {
+                    str(row.get("id") or "").lower()
+                    for row in canonical_aliases
+                    if isinstance(row, dict)
+                }
+                if not canonical_alias_ids.issubset(expected_course_ids):
                     raise InvalidControlledRun("canonical scheduled alias course inventory drifted at sync")
             elif canonical_aliases and (
                 len(canonical_aliases) != 1
@@ -1086,6 +1392,7 @@ def main():
     synced = 0
     failed = 0
     partial = False
+    synced_enriched_ids = set()
     for record in pending:
         if guard.should_exit:
             logger.warning(f"⚠️ [TIME_GUARD] Shutdown durante sync. Synced: {synced}/{len(pending)}")
@@ -1093,6 +1400,7 @@ def main():
             break
         if worker.sync_to_production(record):
             synced += 1
+            synced_enriched_ids.add(str(record.get("id") or "").lower())
         else:
             failed += 1
         guard.tick(every=50)
@@ -1100,6 +1408,26 @@ def main():
     if reviewed_exact_progress_missing(cohort_manifest, synced):
         logger.error("FG2_REVIEWED_EXACT_PROGRESS stage=sync result=FAIL category=zero_effective_syncs")
         sys.exit(1)
+    if not failed and not partial and cohort_manifest is not None:
+        try:
+            for resolution in cohort_manifest.payload.get("resolved_staging_aliases", []):
+                if isinstance(resolution, dict) and resolution.get("basis") == "versioned_owner_decision":
+                    worker._persist_scheduled_alias_transition(
+                        cohort_manifest,
+                        resolution,
+                        synced_enriched_ids,
+                    )
+        except Exception as exc:
+            reason_code = (
+                _SCHEDULED_ALIAS_TRANSITION_FAILURE_CODES.get(str(exc), "invalid_controlled_run")
+                if isinstance(exc, InvalidControlledRun)
+                else type(exc).__name__
+            )
+            logger.error(
+                "FG2_SYNC_ABORT stage=scheduled_alias_transition category=%s reason=%s",
+                type(exc).__name__, reason_code,
+            )
+            sys.exit(1)
     sys.exit(1 if failed or partial else 0)
 
 

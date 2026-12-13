@@ -137,6 +137,18 @@ FG2_FILL_ONLY_RECOVERY_MIGRATION = "20261128000100_fg2_fill_only_recovery"
 FG2_FILL_ONLY_RECOVERY_MIGRATIONS = (FG2_FILL_ONLY_RECOVERY_MIGRATION,)
 FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256 = "7a997ed025a16674033716198b593b35479d6bb1f6787ca1ea98bfcc2739bad1"
 
+# Scheduled sitemap continuity state is additive schema and stays separate from
+# the existing FG2 recovery manifests so it receives an independent JIT record.
+FG2_SITEMAP_CONTINUATION_MANIFEST_NAME = "fg2-sitemap-continuation"
+FG2_SITEMAP_CONTINUATION_MIGRATIONS = (
+    "20261208_fg2_sitemap_window",
+    "20261208_fg2_sitemap_pending_receipt",
+)
+FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256 = {
+    "20261208_fg2_sitemap_window": "9218d9ebf351c4150d532111399e3264179101635d38cc6ff45e4a781f1c2530",
+    "20261208_fg2_sitemap_pending_receipt": "169b3a4e0132bdd83c902db4f8746a4b0fe4df341812106497d138dbeeda339f",
+}
+
 # The original H2 expansion remains an immutable five-migration cohort capture.
 # This additive verifier is installed only after that baseline is already present.
 H2_EXPAND_BASELINE_MIGRATIONS = (
@@ -256,6 +268,7 @@ PRO_MIGRATION_MANIFESTS = {
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME: FG2_PROFILE_ONBOARDING_MIGRATIONS,
     FG2_MODALITY_PROVENANCE_MANIFEST_NAME: FG2_MODALITY_PROVENANCE_MIGRATIONS,
     FG2_FILL_ONLY_RECOVERY_MANIFEST_NAME: FG2_FILL_ONLY_RECOVERY_MIGRATIONS,
+    FG2_SITEMAP_CONTINUATION_MANIFEST_NAME: FG2_SITEMAP_CONTINUATION_MIGRATIONS,
 }
 
 
@@ -293,6 +306,23 @@ def validate_fg2_fill_only_recovery_manifest_tree(migrations_dir: str | Path) ->
     if digest != FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256:
         raise ValueError("FG2 fill-only recovery migration hash differs from its pinned manifest")
     return digest
+
+
+def validate_fg2_sitemap_continuation_manifest_tree(migrations_dir: str | Path) -> dict[str, str]:
+    """Fail closed unless both scheduled-sitemap migrations match their pins."""
+    root = Path(migrations_dir)
+    if tuple(FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256) != FG2_SITEMAP_CONTINUATION_MIGRATIONS:
+        raise ValueError("FG2 sitemap migration pin order differs from its closed manifest")
+    actual: dict[str, str] = {}
+    for name in FG2_SITEMAP_CONTINUATION_MIGRATIONS:
+        path = root / f"{name}.sql"
+        if not path.is_file():
+            raise ValueError(f"FG2 sitemap migration is missing from its pinned manifest: {name}")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256[name]:
+            raise ValueError(f"FG2 sitemap migration hash differs from its pin: {name}")
+        actual[name] = digest
+    return actual
 
 
 def validate_h3_manifest_names(names: tuple[str, ...] | list[str]) -> None:
