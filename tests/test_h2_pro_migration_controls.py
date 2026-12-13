@@ -728,6 +728,9 @@ def test_h3_pro_manifest_is_closed_pinned_and_has_h2_compat_preflight() -> None:
 
 
 def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
+    security_audit = read(".github/workflows/security-audit.yml")
+    assert "go-version: '1.24'" in security_audit
+    assert "actionlint/cmd/actionlint@v1.7.10" in security_audit
     text = read(".github/workflows/db-sync-to-pro.yml")
     closed_manifest_preflight = text.split("Validate closed Pro manifest offline", 1)[1].split("  report:", 1)[0]
     manifest_allowlist = next(
