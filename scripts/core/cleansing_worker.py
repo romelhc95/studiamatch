@@ -35,6 +35,8 @@ from scripts.core.fg2_bounded_run import (
     FG2CohortManifest,
     InvalidControlledRun,
     cleanse_course_url,
+    course_identity_url,
+    cleansed_url_sha256_for_record,
     require_manifest_sha256,
     reviewed_exact_progress_missing,
     profile_url_policy_rejection,
@@ -385,6 +387,7 @@ def detect_expired_start_date(text: str, *, today: date = None):
 class CleansingWorker:
     def __init__(self, db_client: Optional[DatabaseClient] = None) -> None:
         self.db = db_client or get_db_client()
+        self._cohort_manifest_entries: Dict[str, Dict[str, Any]] = {}
         self.profiles = self._load_profiles()
         self.profile_exclusions_by_inst: Dict[str, List[Any]] = {}
         self._profiles_by_inst: Dict[str, Dict[str, Any]] = {}
@@ -701,6 +704,97 @@ class CleansingWorker:
             return self._url_exclusion_reason(f"{identity_url}/", institution_id)
         return "hard_db_exclusion:profile_exclusion"
 
+    def _persisted_refresh_cleansed_key(self, raw: Dict[str, Any], candidate_url: str):
+        """Keep the existing DB key for a manifest-bound refresh, never infer it by URL alone."""
+        staging_id = str(raw.get("id") or "").lower()
+        entry = self._cohort_manifest_entries.get(staging_id)
+        if not isinstance(entry, dict) or entry.get("kind") != "refresh_existing":
+            return candidate_url, None
+
+        owner_id = str(raw.get("institution_id") or "").lower()
+        course_id = str(entry.get("course_id") or "").lower()
+        if (
+            not staging_id
+            or not owner_id
+            or entry.get("staging_id", "").lower() != staging_id
+            or entry.get("institution_id", "").lower() != owner_id
+            or not course_id
+            or url_sha256(raw.get("url", "")) != entry.get("url_sha256")
+        ):
+            raise RuntimeError("cleansed refresh manifest identity is invalid")
+
+        expected_cleansed_sha = entry.get("cleansed_url_sha256")
+        if not expected_cleansed_sha:
+            expected_cleansed_sha = url_sha256(candidate_url)
+        if url_sha256(candidate_url) != expected_cleansed_sha:
+            raise RuntimeError("cleansed refresh manifest key is invalid")
+
+        existing_rows = self.db.select_pipeline_raise(
+            "cleansed_programs",
+            filters=f"staging_id=eq.{quote(staging_id, safe='')}",
+            columns="id,staging_id,institution_id,url,status",
+            limit=2,
+        )
+        if not existing_rows:
+            # A refresh can have no prior cleansing row; in that case the ordinary
+            # canonical key is the only key supported by the current lineage.
+            return candidate_url, None
+        if len(existing_rows) != 1:
+            raise RuntimeError("cleansed refresh lineage is ambiguous")
+
+        existing = existing_rows[0]
+        persisted_url = existing.get("url")
+        persisted_url_sha = url_sha256(persisted_url) if isinstance(persisted_url, str) else None
+        persisted_key_is_semantic = persisted_url_sha == expected_cleansed_sha
+        persisted_raw_key_matches_semantic_lineage = (
+            persisted_url_sha == entry.get("url_sha256")
+            and cleansed_url_sha256_for_record(
+                str(raw.get("url") or ""),
+                effective_url=raw.get("effective_url"),
+                canonical_url=raw.get("canonical_url"),
+            ) == expected_cleansed_sha
+        )
+        if (
+            str(existing.get("staging_id") or "").lower() != staging_id
+            or str(existing.get("institution_id") or "").lower() != owner_id
+            or not isinstance(persisted_url, str)
+            or not persisted_url.strip()
+            or not (persisted_key_is_semantic or persisted_raw_key_matches_semantic_lineage)
+            or existing.get("status") not in {"pending", "processing", "enriched"}
+        ):
+            raise RuntimeError("cleansed refresh persisted key is not bound to the manifest")
+
+        cleansed_id = str(existing.get("id") or "").lower()
+        enriched_rows = self.db.select_pipeline_raise(
+            "enriched_programs",
+            filters=f"cleansed_id=eq.{quote(cleansed_id, safe='')}",
+            columns="id,cleansed_id,institution_id,url,status",
+            limit=2,
+        )
+        course_rows = self.db.select_service_raise(
+            "courses",
+            filters=f"id=eq.{quote(course_id, safe='')}",
+            columns="id,institution_id,url",
+            limit=2,
+        )
+        if (
+            not cleansed_id
+            or len(enriched_rows) != 1
+            or len(course_rows) != 1
+            or str(enriched_rows[0].get("cleansed_id") or "").lower() != cleansed_id
+            or str(enriched_rows[0].get("institution_id") or "").lower() != owner_id
+            or enriched_rows[0].get("status") not in {"pending", "synced"}
+            or url_sha256(enriched_rows[0].get("url", "")) != url_sha256(persisted_url)
+            or str(course_rows[0].get("id") or "").lower() != course_id
+            or str(course_rows[0].get("institution_id") or "").lower() != owner_id
+            or course_identity_url(str(course_rows[0].get("url") or ""))
+            != course_identity_url(persisted_url)
+            or course_identity_url(str(enriched_rows[0].get("url") or ""))
+            != course_identity_url(persisted_url)
+        ):
+            raise RuntimeError("cleansed refresh downstream lineage does not match the manifest")
+        return persisted_url, cleansed_id
+
     def stream_pending_staging(
         self,
         batch_size: int = 100,
@@ -728,6 +822,7 @@ class CleansingWorker:
                 require_exact=True,
             )
             entry_by_id = {entry["staging_id"].lower(): entry for entry in entries}
+            self._cohort_manifest_entries = entry_by_id
             institution_by_id = {
                 entry["staging_id"].lower(): entry["institution_id"].lower()
                 for entry in entries
@@ -884,6 +979,7 @@ class CleansingWorker:
             if base not in groups: groups[base] = []
             groups[base].append(raw)
 
+        expected_cleansed_ids_by_url = {}
         for base_url, members in groups.items():
             member_institutions = {
                 self._institution_profile_key(m.get('institution_id')) for m in members
@@ -953,14 +1049,22 @@ class CleansingWorker:
             # Fase 62C: Perfil-driven price extraction with profile regex
             price, p_status = self._extract_price_with_regex(combined_full_text, profile)
 
+            cleansed_key_url, expected_cleansed_id = self._persisted_refresh_cleansed_key(
+                main_raw, base_url
+            )
+            if expected_cleansed_id:
+                if cleansed_key_url in expected_cleansed_ids_by_url:
+                    raise RuntimeError("cleansed refresh key is reused by multiple cohort rows")
+                expected_cleansed_ids_by_url[cleansed_key_url] = expected_cleansed_id
+
             cleansed_batch.append({
-                "staging_id": main_raw['id'], "institution_id": inst_id, "url": base_url,
+                "staging_id": main_raw['id'], "institution_id": inst_id, "url": cleansed_key_url,
                 "effective_url": main_raw.get('effective_url'), "canonical_url": main_raw.get('canonical_url'),
                 "clean_name": clean_name, "clean_description": combined_full_text[:15000],
                 "modality": mode, "location": ", ".join(locations), "base_price": price, "currency": "PEN", "status": "pending",
                 "metadata": _mark_canary_metadata({"raw_name": final_raw_name, "price_status": p_status, "cleansed_at": datetime.now().isoformat(), "locations_list": locations, "sibling_urls": [m['url'] for m in members],
                                                    "regex_price": price, "regex_start_date": regex_start_date, "temporal_scope": temporal_scope,
-                                                   "modality_evidence": _modality_evidence(main_raw, base_url, mode)})
+                                                   "modality_evidence": _modality_evidence(main_raw, cleansed_key_url, mode)})
             })
             for m in members: staging_updates.append({"id": m['id'], "status": "processed"})
             processed_count += len(members)
@@ -975,10 +1079,20 @@ class CleansingWorker:
                 existing_rows = self.db.select_pipeline_raise(
                     'cleansed_programs',
                     filters=f"url=eq.{quote(url_value.strip(), safe='')}",
-                    columns='id,institution_id',
+                    columns='id,staging_id,institution_id',
                     limit=2,
                 )
+                if len(existing_rows) > 1:
+                    raise RuntimeError("cleansed URL key is ambiguous before promotion")
                 existing = existing_rows[0] if existing_rows else {}
+                expected_id = expected_cleansed_ids_by_url.get(url_value)
+                if expected_id and (
+                    not existing
+                    or str(existing.get("id") or "").lower() != expected_id
+                    or str(existing.get("staging_id") or "").lower()
+                    != str(item.get("staging_id") or "").lower()
+                ):
+                    raise RuntimeError("cleansed refresh key changed before atomic promotion")
                 if existing and str(existing.get('institution_id')) != str(item['institution_id']):
                     raise RuntimeError("cross_institution_url_collision")
             staging_ids = [u['id'] for u in staging_updates if u['status'] == 'processed']

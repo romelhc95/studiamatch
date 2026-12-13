@@ -144,9 +144,9 @@
     "integration_projection": {
       "name": "bootstrap inicial del primer Admin — candidato local 2026-11-05",
       "source_set": "Base main 96eb696d53a7f90279afdc4d37fadec10c2056c4 más cinco fuentes nuevas exactas del paquete bootstrap, el path existente del scope guard reclasificado como candidate-only por su cambio y cinco fuentes nuevas exactas del candidato local FG2 H1: scripts/core/fg2_bounded_run.py y sus cuatro pruebas. Las ediciones del manifest y tests existentes siguen asignadas una sola vez en sus grupos originales; no se incorpora otro WIP.; isolated FG3 atomic follow-up adds exactly five new paths: one migration and four PG17/static test paths. Reconciliación 2026-11-18: base desarrollo 9435bdfd5121e804ef5bfe361cc94db6f5481c6b (tree 12087f431ccdc6c3c89d20e784c0170cd1b81067), igual a main 0037f11d0b058158b244d1bb2e1d8a487e2f62c5; cinco paths FG3 nuevos sobre esa base. Los conteos anteriores 328/774/446 siguen siendo el corte histórico 2026-11-15.",
-      "candidate_only_path_count_at_cut": 431,
+      "candidate_only_path_count_at_cut": 445,
       "note": "Corte historico local 2026-11-22: 790 fuentes, 344 candidate-only y 446 relevantes en la proyeccion. Reconciliacion 2026-11-24 del candidato local FG2: 793 fuentes, 347 candidate-only y 446 relevantes. En este candidato de correccion #283, `scripts/shared/site_profile_policy.py` agrega una fuente compartida del runtime; el corte actual se recalcula a 795 fuentes, 348 candidate-only y 447 fuentes proyectadas. Los helpers sinteticos post-#272 siguen siendo candidate-only y no son runtime ni evidencia remota. Los valores 328/774/446 del corte historico 2026-11-15 se conservan como historia. El FAIL integral historico se compara por separado y no se convierte en PASS. El candidato fill-only local del 2026-11-28 agrega siete fuentes candidate-only: el corte vigente queda en 802 fuentes, 355 candidate-only y 447 proyectadas; no altera los cortes históricos anteriores. El candidato FG1 de evaluación local del 2026-12-02 agrega once fuentes de prueba y fixture; el snapshot de metadatos se clasifica como artefacto de evidencia excluido del inventario de fuentes; corte candidate-only 369, proyección relevante 447; no modifica fuentes de FG2 ni estados remotos.",
-      "refresh": "El candidato FG1 local del 2026-12-02 agrega once fuentes candidate-only de pruebas y fixtures, además de un snapshot de Pro registrado como artefacto de evidencia; el corte entonces vigente era 816 fuentes asignadas, 369 candidate-only y 447 proyectadas. El WIP FG2 de paridad local del 2026-12-03 agrega 21 fuentes de pruebas y adaptador local, todas asignadas en el grupo tests-fg2-full-pipeline-pg17-postgrest; el corte candidate-only actual es 837 fuentes asignadas, 390 candidate-only y 447 proyectadas. Los cortes anteriores y sus diagnósticos se conservan; el checker no los convierte en PASS. Reconciliación del WIP FG2 #291 2026-12-03: el corte previo detectó 853 fuentes asignadas, 406 candidate-only y 447 proyectadas. El checkpoint del 2026-12-04 añade el helper local de ensayo del SQL status-only y `summarize_offline_cohort_completion.py` a ese grupo; la matriz schedule-variable permanece registrada como artefacto de evidencia, no como fuente. El corte candidate-only vigente queda en 408; FAIL348 no se convierte en PASS. La revisión del 2026-12-04 asigna además `tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py` al grupo PG17/PostgREST; el corte final queda en 856 fuentes asignadas, 409 candidate-only y 448 proyectadas. La matriz schedule-variable sigue registrada como artefacto de evidencia, no como fuente. Corte 2026-12-05: seis fuentes nuevas OpenAI/replay asignadas; projected_relevant=453; ninguna aprobación de ejecución remota por esta clasificación. Corte local 2026-12-08: se asignan dos migrations aditivas de continuidad/recibo sitemap y un fixture sintético de dos ventanas; el corte queda en 877 fuentes asignadas, 424 candidate-only y 453 en la proyección runtime; operación Pro pendiente. Corte local 2026-12-09: siete fuentes candidate-only de decisión de alias y pruebas terminales del ciclo sitemap quedan asignadas en tests-fg2-full-pipeline-pg17-postgrest; total vigente 884 fuentes asignadas, 431 candidate-only y 453 proyectadas. La evidencia es local sintética y no cambia el FAIL de C08 ni el estado de instalación Pro.",
+      "refresh": "El candidato FG1 local del 2026-12-02 agrega once fuentes candidate-only de pruebas y fixtures, además de un snapshot de Pro registrado como artefacto de evidencia; el corte entonces vigente era 816 fuentes asignadas, 369 candidate-only y 447 proyectadas. El WIP FG2 de paridad local del 2026-12-03 agrega 21 fuentes de pruebas y adaptador local, todas asignadas en el grupo tests-fg2-full-pipeline-pg17-postgrest; el corte candidate-only actual es 837 fuentes asignadas, 390 candidate-only y 447 proyectadas. Los cortes anteriores y sus diagnósticos se conservan; el checker no los convierte en PASS. Reconciliación del WIP FG2 #291 2026-12-03: el corte previo detectó 853 fuentes asignadas, 406 candidate-only y 447 proyectadas. El checkpoint del 2026-12-04 añade el helper local de ensayo del SQL status-only y `summarize_offline_cohort_completion.py` a ese grupo; la matriz schedule-variable permanece registrada como artefacto de evidencia, no como fuente. El corte candidate-only vigente queda en 408; FAIL348 no se convierte en PASS. La revisión del 2026-12-04 asigna además `tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py` al grupo PG17/PostgREST; el corte final queda en 856 fuentes asignadas, 409 candidate-only y 448 proyectadas. La matriz schedule-variable sigue registrada como artefacto de evidencia, no como fuente. Corte 2026-12-05: seis fuentes nuevas OpenAI/replay asignadas; projected_relevant=453; ninguna aprobación de ejecución remota por esta clasificación. Corte local 2026-12-08: se asignan dos migrations aditivas de continuidad/recibo sitemap y un fixture sintético de dos ventanas; el corte queda en 877 fuentes asignadas, 424 candidate-only y 453 en la proyección runtime; operación Pro pendiente. Corte local 2026-12-09: siete fuentes candidate-only de decisión de alias y pruebas terminales del ciclo sitemap quedan asignadas en tests-fg2-full-pipeline-pg17-postgrest; total 884 fuentes asignadas, 431 candidate-only y 453 proyectadas. Corte local 2026-12-11: catorce fuentes candidate-only de replay/scheduler y sus pruebas quedan registradas en los grupos de PG17 y continuación de sitemap; total 898 fuentes asignadas, 445 candidate-only y 453 proyectadas. El E2E sintético de dos ventanas llega a Admin con cobertura local completa, sin publicar ni modificar Pro; no cambia C08 real ni los estados de instalación/Verify H2.",
       "projected_relevant_source_paths_at_cut": 453
     }
   },
@@ -12608,7 +12608,7 @@
       "candidate_only_paths": [],
       "contracts": {
         "state": "verified",
-        "note": "Contrato local validado de `scripts/maintenance/h2_pro_preflight_report.py`: load_pro_environment, GETs REST de solo lectura, classify_h2_state, build_report, main. Lee IDs públicos y campos acotados de courses/profiles/ledger para agregados; no devuelve filas, URLs, IDs ni secretos, no invoca RPC ni escribe. Clasifica baseline, parcial sin ledger, superficie pública H2 compatible observada, inconsistencias y errores de lectura; el esquema privado y RPC de verify no se observan. Estado incompleto nunca habilita apply.",
+        "note": "Contrato local validado de `scripts/maintenance/h2_pro_preflight_report.py`: load_pro_environment, GETs REST de solo lectura, classify_h2_state, build_report, main. Lee IDs públicos y campos acotados de courses/profiles/ledger para agregados; no devuelve filas, URLs, IDs ni secretos, no invoca RPC ni escribe. Clasifica baseline, parcial sin ledger, superficie pública H2 compatible observada, inconsistencias y errores de lectura; el esquema privado y RPC de verify no se observan. El carril aditivo requiere cinco migraciones históricas exactas, una única sexta pendiente, objetos completos, ninguna crawler_exclusions, 224 elegibles, 222 visibles, dos ausentes, cero inesperados/duplicados y digest actual idéntico al aprobado; emite REVIEW_REQUIRED y nunca autoriza Apply. Estado incompleto fuera de esa única huella permanece bloqueado.",
         "evidence": [
           "path:scripts/maintenance/h2_pro_preflight_report.py",
           "path:tests/test_h2_pro_preflight_report.py",
@@ -12617,7 +12617,7 @@
       },
       "consumers": {
         "state": "verified",
-        "note": "`.github/workflows/db-sync-to-pro.yml` invoca el reporte para h2-expand-compat cuando operation != verify; guarda artefacto por 30 días y continúa con dry-run del migrador. Los guards de apply/verify no dependen de un PASS de este reporte.",
+        "note": "`.github/workflows/db-sync-to-pro.yml` invoca el reporte para h2-expand-compat cuando operation != verify; guarda artefacto por 30 días, extrae el carril y continúa con dry-run del migrador. El carril aditivo exige exactamente una migración pendiente junto con apply_authorized, backup_pitr_verified, ddl_authorization_id y aprobación del environment Production; la migración valida metadatos inmutables del snapshot dentro de su transacción y el Verify posterior valida snapshot, ACL y paridad histórica/actual/efectiva. Cualquier otro estado conserva el gate histórico fail-closed.",
         "evidence": [
           "path:.github/workflows/db-sync-to-pro.yml",
           "path:scripts/maintenance/h2_pro_preflight_report.py",
@@ -12628,7 +12628,7 @@
       },
       "data": {
         "state": "verified",
-        "note": "Lecturas REST GET: public courses.id; service courses(id,institution_id,slug,is_active,is_verified,url), institution_site_profiles(institution_id,production_enabled,notes), supabase_migrations.name; probes limit=0 de tablas/vista públicas; crawler_exclusions selecciona solo id y como máximo una fila si existe. No consulta endpoints RPC ni esquemas privados. Resume solo conteos, digest calculado sobre IDs elegibles ordenados, nombres de migración, booleanos y errores sanitizados; no expone filas ni secretos. Privilegios service-side evaden RLS y requieren JIT read-only; sin DDL/DML/RPC/write.",
+        "note": "Lecturas REST GET: public courses.id; service courses(id,institution_id,slug,is_active,is_verified,url), institution_site_profiles(institution_id,production_enabled,notes), supabase_migrations.name; probes limit=0 de tablas/vista públicas H2; crawler_exclusions selecciona solo id y como máximo una fila si existe. No consulta endpoints RPC ni esquemas privados. Resume solo conteos, digest calculado sobre IDs elegibles ordenados, nombres de migración, booleanos y errores sanitizados; no expone filas ni secretos. Privilegios service-side evaden RLS y requieren JIT read-only; sin DDL/DML/RPC/write. El carril aditivo compara el digest de cohorte actual con el digest aprobado y permanece REVIEW_REQUIRED; la integridad histórica transaccional la comprueba la migración y la ACL/paridad se comprueban en Verify posterior.",
         "evidence": [
           "path:scripts/maintenance/h2_pro_preflight_report.py",
           "path:.context/evidencia/h3req1_maintenance_static_inventory_2026-10-12.md"
@@ -12636,7 +12636,7 @@
       },
       "tests_evidence": {
         "state": "verified",
-        "note": "`tests/test_h2_pro_preflight_report.py`: baseline, parcial H2 fuera de ledger, superficie pública compatible solo como diagnóstico, ledger/schema inconsistente, errores HTTP/red/JSON/forma sanitizados, visibilidad pública divergente, probe mínimo de exclusiones, pin HTTPS canónico Pro y stdout JSON limpio; Docker sin red 29/29. Quince controles focales de lectura/paridad/migrador amplían a 44/44 PASS: grupos duplicados, GET/RPC sin redirects (incluidas cinco llamadas directas de la paridad de schema) y probes H3 privados fail-closed ante HTTP 302/500. Log SHA-256 `2bd78775f382ddb2b7640e87a241317b320cbe2badaea3ff041c0eb404ee7ae8`; `py_compile` separado SHA-256 `70dfa6a2bf0032db1311a455aa076b1fd8cefc461c31853a91323661f6f9dfd9`.",
+        "note": "`tests/test_h2_pro_preflight_report.py` cubre baseline, estados H2 parcial/completo, schema/ledger, visibilidad, digest/count de cohorte, duplicados y errores/redirects fail-closed. Docker con red deshabilitada: 50/50 pruebas focales PASS de report, workflow, migrador y pin. El harness PG17 local confirma histórica=224, actual=224, efectiva=222, pending_new=2 e inactive_legacy=2 tras instalar y verificar la migración aditiva. Evidencia `/tmp/fg2-h2-pg17-harness.mjKtlV/harness.log`, SHA-256 `a0c0f0b00a3d677130d06c4f88f7c26ae516572afccbb0cbf3ec1bded7c6e326`; no se ejecutó contra Pro.",
         "evidence": [
           "path:scripts/maintenance/h2_pro_preflight_report.py",
           "path:tests/test_h2_pro_preflight_report.py",
@@ -12646,7 +12646,7 @@
       },
       "operations": {
         "state": "verified",
-        "note": "Ejecución futura en DB Sync to Production selecciona environment Production y service key (bypass RLS), incluso desde ref certificacion; requiere JIT de lectura. Report-only, manifest h2-expand-compat, SHA integrado inmutable y cohort inputs REPORT_ONLY; no ejecutar por defecto 224. Host Pro fijado al ref canónico. Estados incompletos nunca autorizan apply; guards propios del migrador/workflow permanecen.",
+        "note": "La ejecución futura en DB Sync to Production selecciona environment Production y service key (bypass RLS), incluso desde ref certificacion; requiere JIT de lectura. Report-only con manifest h2-expand-compat sigue sin DDL. El carril aditivo no es autorización: exige digest aprobado igual al observado, exactamente una sexta migración pendiente y todos los gates JIT/backup/PITR/Production; otros estados usan el preflight histórico. Pro y su esquema no se modificaron.",
         "evidence": [
           "path:scripts/maintenance/h2_pro_preflight_report.py",
           "path:.context/evidencia/h3req1_maintenance_static_inventory_2026-10-12.md"
@@ -16640,7 +16640,7 @@
       },
       "tests_evidence": {
         "state": "verified",
-        "note": "Cada suite está asociada a sus casos/inputs en pruebas_evidencia.md#pipeline-cases. R160 sigue siendo el agregado histórico; los cuatro casos live de test_harvester.py fueron skipped. El paquete local FG2 2026-11-09 pasó focal 73 tests y regresión 145 con 1 deselected; fixtures sintéticos, Docker --network none, sin fuentes, Pro o proveedor. Esto no acredita run funcional ni ejecución remota. Current focused validation in Docker --network none covered test_security_flow.py, test_h2_pro_migration_controls.py, test_fg2_bounded_run.py and test_h3req1_local_pipeline_walk.py: 166 passed, 1 PyPDF2 deprecation warning. The sitemap starvation case reserves detail capacity and the manual approved-lot order [sitemap, detail] continues to the selected detail after quota yield; H2 cases cover H1 pass, unrelated candidate rejection, H2 drift rejection, and altered evidence/artifact rejection. This does not claim GitHub Actions, source traffic, or Pro execution. En el WIP FG2 del 2026-12-03, la suite Docker de 16 archivos afectados terminó 694 passed, 8 subtests passed y 1 warning PyPDF2. El E2E PG17/PostgREST de dos pasadas y el fallback loopback completaron hasta Admin, sin egreso externo ni Pro; New Horizons blocked y Lima partial mantienen complete_cohort=false.",
+        "note": "Cada suite está asociada a sus casos/inputs en pruebas_evidencia.md#pipeline-cases. R160 sigue siendo el agregado histórico; los cuatro casos live de test_harvester.py fueron skipped. El paquete local FG2 2026-11-09 pasó focal 73 tests y regresión 145 con 1 deselected; fixtures sintéticos, Docker --network none, sin fuentes, Pro o proveedor. Esto no acredita run funcional ni ejecución remota. Current focused validation in Docker --network none covered test_security_flow.py, test_h2_pro_migration_controls.py, test_fg2_bounded_run.py and test_h3req1_local_pipeline_walk.py: 166 passed, 1 PyPDF2 deprecation warning. The sitemap starvation case reserves detail capacity and the manual approved-lot order [sitemap, detail] continues to the selected detail after quota yield; H2 cases cover H1 pass, unrelated candidate rejection, H2 drift rejection, and altered evidence/artifact rejection. This does not claim GitHub Actions, source traffic, or Pro execution. En el WIP FG2 del 2026-12-03, la suite Docker de 16 archivos afectados terminó 694 passed, 8 subtests passed y 1 warning PyPDF2. El E2E PG17/PostgREST de dos pasadas y el fallback loopback completaron hasta Admin, sin egreso externo ni Pro; New Horizons blocked y Lima partial mantienen complete_cohort=false. El candidato local FG2 del 2026-12-12 añade tres helpers de replay con mapa de capturas validado por digest y un test del overlay Marketing; son fixtures/artefactos locales, no solicitudes HTTP, estado Pro ni aceptación C08. Su resultado debe vincularse a la huella integrada antes de atribuir PASS.",
         "evidence": [
           "path:.context/componentes/pruebas_evidencia.md",
           "path:tests/test_fg2_bounded_run.py",
@@ -16658,7 +16658,11 @@
           "path:tests/test_fg2_real_schedule_readiness.py",
           "path:tests/test_fg2_second_pass_effect_cap.py",
           "path:tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh",
-          "path:tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe.py"
+          "path:tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe.py",
+          "path:tests/fg2_full_pipeline_pg17/apply_capture_overlay.py",
+          "path:tests/fg2_full_pipeline_pg17/apply_marketing_capture_overlay.py",
+          "path:tests/fg2_full_pipeline_pg17/capture_sitemap_window_state.py",
+          "path:tests/test_fg2_marketing_capture_overlay.py"
         ]
       },
       "operations": {
@@ -16672,19 +16676,23 @@
       },
       "provenance": {
         "state": "verified",
-        "note": "Per-path `git log --all --follow` search was completed in both local checkouts. The history index has one candidate and one read-only original row for each exact path, with worktree/index status, latest local commit/date where found, or an explicit no-local-history result. This verifies the local provenance search and its result only; it does not establish design rationale, tests, runtime, deployment, upstream origin or adoption. No remote refs were queried.",
+        "note": "Per-path `git log --all --follow` search was completed in both local checkouts. The history index has one candidate and one read-only original row for each exact path, with worktree/index status, latest local commit/date where found, or an explicit no-local-history result. This verifies the local provenance search and its result only; it does not establish design rationale, tests, runtime, deployment, upstream origin or adoption. No remote refs were queried. Las cuatro rutas candidate-only añadidas el 2026-12-12 aparecen como WIP en el árbol local integrado; no tienen historia previa en la base certificada fb604e0. La asignación no afirma origen remoto ni adopción.",
         "evidence": [
           "path:.context/evidencia/h3req1_historia_paths_local_2026-10-12.md"
         ],
         "resolution": "Run git log --all --follow -- <path> and git blame on both local checkouts; if local refs do not contain the origin, keep it unknown and request the corresponding remote history read during G10 rather than inferring it."
       },
       "paths": [
+        "tests/fg2_full_pipeline_pg17/apply_capture_overlay.py",
+        "tests/fg2_full_pipeline_pg17/apply_marketing_capture_overlay.py",
+        "tests/fg2_full_pipeline_pg17/capture_sitemap_window_state.py",
         "tests/h3req1_pipeline_postgrest_pg17_integration.py",
         "tests/test_fase121_extractors.py",
         "tests/test_fg2_bounded_orchestration.py",
         "tests/test_fg2_bounded_run.py",
         "tests/test_fg2_bounded_workers.py",
         "tests/test_fg2_bounded_workflow.py",
+        "tests/test_fg2_marketing_capture_overlay.py",
         "tests/test_h2_pipeline_contract.py",
         "tests/test_h3req1_local_pipeline_walk.py",
         "tests/test_h3req1_pipeline_discovery_boundaries.py",
@@ -16695,11 +16703,15 @@
         "anchor": "pipeline-cases"
       },
       "candidate_only_paths": [
+        "tests/fg2_full_pipeline_pg17/apply_capture_overlay.py",
+        "tests/fg2_full_pipeline_pg17/apply_marketing_capture_overlay.py",
+        "tests/fg2_full_pipeline_pg17/capture_sitemap_window_state.py",
         "tests/h3req1_pipeline_postgrest_pg17_integration.py",
         "tests/test_fg2_bounded_orchestration.py",
         "tests/test_fg2_bounded_run.py",
         "tests/test_fg2_bounded_workers.py",
         "tests/test_fg2_bounded_workflow.py",
+        "tests/test_fg2_marketing_capture_overlay.py",
         "tests/test_h3req1_pipeline_discovery_boundaries.py"
       ]
     },
@@ -21324,11 +21336,16 @@
       "id": "tests-fg2-full-pipeline-pg17-postgrest",
       "purpose": "Pruebas PG17/PostgREST, selector natural del snapshot y política opt-in de egreso real para la paridad FG2.",
       "paths": [
+        "config/fg2_scheduled_alias_decisions.json",
         "scripts/shared/openai_capacity.py",
         "tests/fg2_full_pipeline_pg17/assert_post272_recovery.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_continuation_postflight.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_counts.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
         "tests/fg2_full_pipeline_pg17/assert_state.sql",
         "tests/fg2_full_pipeline_pg17/build_current_snapshot_responses.py",
         "tests/fg2_full_pipeline_pg17/build_fg2_291_responses.py",
+        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
         "tests/fg2_full_pipeline_pg17/capture_current_rotation_state.py",
         "tests/fg2_full_pipeline_pg17/fg2_291_lineage.py",
         "tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh",
@@ -21346,6 +21363,8 @@
         "tests/fg2_full_pipeline_pg17/real_service_rehearsal.inc.sh",
         "tests/fg2_full_pipeline_pg17/responses_initial.json",
         "tests/fg2_full_pipeline_pg17/responses_refresh.json",
+        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
+        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias_no_decision.json",
         "tests/fg2_full_pipeline_pg17/run.sh",
         "tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe.py",
         "tests/fg2_full_pipeline_pg17/run_current_snapshot_readiness.sh",
@@ -21356,6 +21375,7 @@
         "tests/fg2_full_pipeline_pg17/seed_current_snapshot.py",
         "tests/fg2_full_pipeline_pg17/seed_fg2_291_snapshot.py",
         "tests/fg2_full_pipeline_pg17/seed_profiles.sql",
+        "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
         "tests/fg2_full_pipeline_pg17/seed_utec_snapshot.py",
         "tests/fg2_full_pipeline_pg17/sitecustomize.py",
         "tests/fg2_full_pipeline_pg17/summarize_offline_cohort_completion.py",
@@ -21373,6 +21393,11 @@
         "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
         "tests/fg2_full_pipeline_pg17/verify_schedule_effect_gate_offline.py",
         "tests/fg2_full_pipeline_pg17/verify_schedule_process_evidence.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_transition_state.py",
         "tests/fg2_local_auth_adapter/fg2_openai_capacity.py",
         "tests/fg2_local_auth_adapter/fg2_real_external_policy.py",
         "tests/fg2_local_auth_adapter/sitecustomize.py",
@@ -21387,20 +21412,18 @@
         "tests/test_fg2_real_manifest_summary.py",
         "tests/test_fg2_real_schedule_readiness.py",
         "tests/test_fg2_second_pass_effect_cap.py",
-        "tests/test_fg2_stored_response_replay.py",
-        "config/fg2_scheduled_alias_decisions.json",
-        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
-        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
-        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
-        "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
-        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
-        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py"
+        "tests/test_fg2_stored_response_replay.py"
       ],
       "candidate_only_paths": [
+        "config/fg2_scheduled_alias_decisions.json",
         "tests/fg2_full_pipeline_pg17/assert_post272_recovery.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_continuation_postflight.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_counts.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
         "tests/fg2_full_pipeline_pg17/assert_state.sql",
         "tests/fg2_full_pipeline_pg17/build_current_snapshot_responses.py",
         "tests/fg2_full_pipeline_pg17/build_fg2_291_responses.py",
+        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
         "tests/fg2_full_pipeline_pg17/capture_current_rotation_state.py",
         "tests/fg2_full_pipeline_pg17/fg2_291_lineage.py",
         "tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh",
@@ -21417,6 +21440,8 @@
         "tests/fg2_full_pipeline_pg17/real_service_rehearsal.inc.sh",
         "tests/fg2_full_pipeline_pg17/responses_initial.json",
         "tests/fg2_full_pipeline_pg17/responses_refresh.json",
+        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
+        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias_no_decision.json",
         "tests/fg2_full_pipeline_pg17/run.sh",
         "tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe.py",
         "tests/fg2_full_pipeline_pg17/run_current_snapshot_readiness.sh",
@@ -21427,6 +21452,7 @@
         "tests/fg2_full_pipeline_pg17/seed_current_snapshot.py",
         "tests/fg2_full_pipeline_pg17/seed_fg2_291_snapshot.py",
         "tests/fg2_full_pipeline_pg17/seed_profiles.sql",
+        "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
         "tests/fg2_full_pipeline_pg17/seed_utec_snapshot.py",
         "tests/fg2_full_pipeline_pg17/sitecustomize.py",
         "tests/fg2_full_pipeline_pg17/summarize_offline_cohort_completion.py",
@@ -21441,8 +21467,14 @@
         "tests/fg2_full_pipeline_pg17/verify_fg2_291_manifest.py",
         "tests/fg2_full_pipeline_pg17/verify_real_effect_ledger.py",
         "tests/fg2_full_pipeline_pg17/verify_real_schedule_readiness.py",
+        "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
         "tests/fg2_full_pipeline_pg17/verify_schedule_effect_gate_offline.py",
         "tests/fg2_full_pipeline_pg17/verify_schedule_process_evidence.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_transition_state.py",
         "tests/fg2_local_auth_adapter/fg2_real_external_policy.py",
         "tests/fg2_local_auth_adapter/sitecustomize.py",
         "tests/fg2_local_auth_adapter/verify_private_bindings.py",
@@ -21453,15 +21485,7 @@
         "tests/test_fg2_real_external_policy.py",
         "tests/test_fg2_real_manifest_summary.py",
         "tests/test_fg2_real_schedule_readiness.py",
-        "tests/test_fg2_second_pass_effect_cap.py",
-        "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
-        "config/fg2_scheduled_alias_decisions.json",
-        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
-        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
-        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
-        "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
-        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
-        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py"
+        "tests/test_fg2_second_pass_effect_cap.py"
       ],
       "contracts": {
         "state": "verified",
@@ -22497,12 +22521,28 @@
       "inline_comment": "none",
       "comment_target": null,
       "id": "tests-fg2-sitemap-window-continuation",
-      "purpose": "Generador y verificador del fixture sintético de dos ventanas de sitemap con continuación entre run IDs y revisión de Admin.",
+      "purpose": "Fixture sintético de dos ventanas de sitemap y auditoría de cobertura terminal por identidad, con verificación de Admin.",
       "paths": [
-        "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+        "tests/fg2_full_pipeline_pg17/audit_offline_budget_continuation.py",
+        "tests/test_fg2_offline_budget_continuation_audit.py",
+        "tests/fg2_full_pipeline_pg17/config_only_natural_schedule.inc.sh",
+        "tests/fg2_full_pipeline_pg17/responses_config_only_natural_schedule.json",
+        "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+        "tests/fg2_full_pipeline_pg17/validate_offline_captured_response_map.py",
+        "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_manifest.py",
+        "tests/fg2_full_pipeline_pg17/write_offline_incomplete_checkpoint.py"
       ],
       "candidate_only_paths": [
-        "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+        "tests/fg2_full_pipeline_pg17/audit_offline_budget_continuation.py",
+        "tests/test_fg2_offline_budget_continuation_audit.py",
+        "tests/fg2_full_pipeline_pg17/config_only_natural_schedule.inc.sh",
+        "tests/fg2_full_pipeline_pg17/responses_config_only_natural_schedule.json",
+        "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+        "tests/fg2_full_pipeline_pg17/validate_offline_captured_response_map.py",
+        "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_manifest.py",
+        "tests/fg2_full_pipeline_pg17/write_offline_incomplete_checkpoint.py"
       ],
       "source_document": {
         "path": ".context/componentes/pipeline.md",
@@ -22510,9 +22550,17 @@
       },
       "contracts": {
         "state": "verified",
-        "note": "Genera respuestas sintéticas para 11 detalles y comprueba ventana 1 deferred con 9 detalles, ventana 2 con los 2 restantes y postflight completo por IDs.",
+        "note": "El fixture sintético comprueba dos ventanas; el auditor requiere evidencia terminal por cada identidad diferida mediante entrada exacta o recibo de alias validado, y exige que los IDs pending reaparezcan en ventana 2.",
         "evidence": [
+          "path:tests/fg2_full_pipeline_pg17/audit_offline_budget_continuation.py",
+          "path:tests/test_fg2_offline_budget_continuation_audit.py",
+          "path:tests/fg2_full_pipeline_pg17/config_only_natural_schedule.inc.sh",
+          "path:tests/fg2_full_pipeline_pg17/responses_config_only_natural_schedule.json",
           "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+          "path:tests/fg2_full_pipeline_pg17/validate_offline_captured_response_map.py",
+          "path:tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_admin.py",
+          "path:tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_manifest.py",
+          "path:tests/fg2_full_pipeline_pg17/write_offline_incomplete_checkpoint.py",
           "path:.context/componentes/pipeline.md"
         ]
       },
@@ -22534,10 +22582,24 @@
       },
       "tests_evidence": {
         "state": "verified",
-        "note": "E2E local sintético confirma 11 pending_review, cero duplicados, cero cursos públicos y cierre del checkpoint tras dos run IDs.",
+        "note": "E2E local PG17/PostgREST con decisiones solo de fixture, red externa deshabilitada: primera ventana run 9000101 difiere 2 URLs al límite contractual (Admin no-cobertura PASS); segunda run 9000102 selecciona naturalmente solo esas 2 URLs sin refetch del alias, llega a Sync y Admin, coverage completa, 11 filas, cero duplicados/publicación. manifests bdf17f1b18f745ffee5c193ca0da689dffcbcffb0fdb021852f166b99c9456be y 2d71c4cda9fbbb814d75f7bbc5732a8a59f1325b6ef414c9a110f45aa82f2d01; recibo 9d91c15d408d14a97206d179865aa619579673e42c2339609bff7a355a086c5; efectos sha256 566a1dd91a940ad44c81dcf536aee662e6d9db082bde5374f8142a89894503e1. Son fixtures: no acreditan C08 real, CI, H2/Pro ni GO de producción.",
         "evidence": [
           "path:tests/fg2_full_pipeline_pg17/run.sh",
-          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py"
+          "path:tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+          "path:tests/fg2_full_pipeline_pg17/assert_scheduled_alias_continuation_postflight.sql",
+          "path:tests/fg2_full_pipeline_pg17/assert_scheduled_alias_counts.sql",
+          "path:tests/fg2_full_pipeline_pg17/responses_scheduled_alias_no_decision.json",
+          "path:tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_admin.py",
+          "path:tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_manifest.py",
+          "path:tests/fg2_full_pipeline_pg17/verify_scheduled_alias_transition_state.py",
+          "path:tests/fg2_full_pipeline_pg17/audit_offline_budget_continuation.py",
+          "path:tests/test_fg2_offline_budget_continuation_audit.py",
+          "path:tests/fg2_full_pipeline_pg17/config_only_natural_schedule.inc.sh",
+          "path:tests/fg2_full_pipeline_pg17/responses_config_only_natural_schedule.json",
+          "path:tests/fg2_full_pipeline_pg17/validate_offline_captured_response_map.py",
+          "path:tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_admin.py",
+          "path:tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_manifest.py",
+          "path:tests/fg2_full_pipeline_pg17/write_offline_incomplete_checkpoint.py"
         ]
       },
       "operations": {
@@ -24316,7 +24378,7 @@
       "status_note": "Registro preservado de un corte anterior; no prueba por sí solo el comportamiento vigente ni crea una autorización actual.",
       "source_family": ".context/evidencia/**",
       "preservation_reason": "Evidencia fechada y sellada que se conserva por su corte; el índice activo enlaza resultados pertinentes sin promover todo resultado histórico a estado vigente.",
-      "content_review": "local Markdown and path references scanned; historical files were not edited"
+      "content_review": "local Markdown and path references scanned; a narrow additive-lane JIT note was added; this historical plan still grants no current authorization"
     },
     {
       "path": ".context/evidencia/h3_course_editorial_local_cycle_2026-10-01.md",

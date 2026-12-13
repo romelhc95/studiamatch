@@ -49,6 +49,14 @@ fail() {
   exit 2
 }
 
+assert_sitemap_migration_pin() {
+  local migration="$1" expected="$2" actual
+  actual="$(sha256sum "$ROOT/db/migrations/${migration}.sql" | awk '{print $1}')"
+  [[ "$actual" == "$expected" ]] || fail sitemap_migration_pin "${migration}_sha256_mismatch"
+}
+assert_sitemap_migration_pin '20261208_fg2_sitemap_window' '9218d9ebf351c4150d532111399e3264179101635d38cc6ff45e4a781f1c2530'
+assert_sitemap_migration_pin '20261208_fg2_sitemap_pending_receipt' '169b3a4e0132bdd83c902db4f8746a4b0fe4df341812106497d138dbeeda339f'
+
 cleanup_fixture_output() {
   local out="$1" run_dir="$2" original_status="$3" app_image="$4" expected_image_id="$5"
   local real_out budget_dir actual_image_id app_user
@@ -330,6 +338,8 @@ pg_id="$(docker run --pull=never --detach --name "$pg" --network "$net" --networ
   --mount "type=bind,src=$FIXTURE/prepare_post272_recovery.sql,dst=/fixture/prepare_post272_recovery.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/seed_scheduled_alias_decision.sql,dst=/fixture/seed_scheduled_alias_decision.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/assert_scheduled_alias_postflight.sql,dst=/fixture/assert_scheduled_alias_postflight.sql,readonly" \
+  --mount "type=bind,src=$FIXTURE/assert_scheduled_alias_continuation_postflight.sql,dst=/fixture/assert_scheduled_alias_continuation_postflight.sql,readonly" \
+  --mount "type=bind,src=$FIXTURE/assert_scheduled_alias_counts.sql,dst=/fixture/assert_scheduled_alias_counts.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/assert_post272_recovery.sql,dst=/fixture/assert_post272_recovery.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/assert_fill_only_recovery.sql,dst=/fixture/assert_fill_only_recovery.sql,readonly" \
   --mount "type=bind,src=$FIXTURE/inject_one_cleansing_failure.sql,dst=/fixture/inject_one_cleansing_failure.sql,readonly" \
@@ -587,7 +597,8 @@ run_master() {
   local manifest_sha log="$out/${phase}.log"
   local crash_after_patch="${4:-0}" window_clock="${5:-current}"
   local institution_slug="${6:-}"
-  local diagnostics_enabled=true
+  local diagnostics_enabled="${7:-true}"
+  local diagnostic_slugs="${8:-fg2-ssr-onboard,fg2-ambiguous}"
   local institution_args=()
   local fixture_trace_args=()
   local response_path="/workspace/tests/fg2_full_pipeline_pg17/$response_file"
@@ -595,6 +606,9 @@ run_master() {
     institution_args+=(--institution-slug "$institution_slug")
     fixture_trace_args+=(--env FG2_FIXTURE_TRACE_FAILURE_FILE=/run/scheduled_alias_failure_diagnostics.jsonl)
     diagnostics_enabled=false
+  fi
+  if [[ "$phase" == "scheduled_alias_window_1" ]]; then
+    fixture_trace_args+=(--env FG2_FIXTURE_TRACE_FAILURE_FILE=/run/scheduled_alias_window_1_failure_diagnostics.jsonl)
   fi
   if [[ "$response_file" == 'sitemap-windows-responses.json' ]]; then
     response_path="/run/$response_file"
@@ -610,7 +624,7 @@ run_master() {
       --env FG2_FIXTURE_SITEMAP_WINDOW_CLOCK="$window_clock" \
       --env FG2_FIXTURE_RESPONSE_FILE="$response_path" \
       --env FG2_PROFILE_DIAGNOSTICS_ENABLED="$diagnostics_enabled" \
-      --env FG2_PROFILE_DIAGNOSTIC_SLUGS=fg2-ssr-onboard,fg2-ambiguous \
+      --env FG2_PROFILE_DIAGNOSTIC_SLUGS="$diagnostic_slugs" \
       --env FG2_PROFILE_DIAGNOSTIC_PERSIST_ENABLED=true \
       --env FG2_PROFILE_AUTO_ACTIVATE_VERIFIED=true \
       --env FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
@@ -626,6 +640,11 @@ run_master() {
     printf 'phase=%s|result=FAIL|diagnostic_log=%s\n' "$phase" "$log"
     tail -n 100 "$log"
     grep -E '"boundary":"postgrest_api"' "$events" | tail -n 20 || true
+    if [[ -s "$run_dir/scheduled_alias_window_1_failure_diagnostics.jsonl" ]]; then
+      cp -- "$run_dir/scheduled_alias_window_1_failure_diagnostics.jsonl" \
+        "$out/scheduled_alias_window_1_failure_diagnostics.jsonl"
+      cat "$run_dir/scheduled_alias_window_1_failure_diagnostics.jsonl"
+    fi
     exit 2
   fi
   if [[ "$crash_after_patch" == "1" ]]; then
@@ -893,6 +912,13 @@ assert_counts() {
     -f /fixture/assert_state.sql >/dev/null
 }
 
+assert_scheduled_alias_counts() {
+  local staging="$1" cleansed="$2" enriched="$3" courses="$4"
+  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+    -c "SELECT set_config('fg2.fixture_expected_staging','$staging',false), set_config('fg2.fixture_expected_cleansed','$cleansed',false), set_config('fg2.fixture_expected_enriched','$enriched',false), set_config('fg2.fixture_expected_courses','$courses',false)" \
+    -f /fixture/assert_scheduled_alias_counts.sql >/dev/null
+}
+
 if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" ]]; then
   # Reproduce the pinned schedule selection with a read-only product snapshot,
   # PG17/PostgREST, synthetic HTML, and the local-only sanitized exception trace.
@@ -921,13 +947,70 @@ docker run --pull=never --rm --network "$net" --read-only --tmpfs /tmp:rw,noexec
 printf 'phase=postgrest_readiness|result=PASS|network=internal_no_egress\n'
 
 if [[ "${FG2_SCHEDULED_ALIAS_DECISION_E2E:-0}" == "1" ]]; then
-  if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" || "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" ]]; then
+  if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" \
+     || "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" \
+     || "${FG2_CONFIG_ONLY_NATURAL_SCHEDULE_E2E:-0}" == "1" ]]; then
     fail scheduled_alias_decision mode_conflict
   fi
-  # Config-only synthetic owner decision exercises the ordinary schedule CLI,
-  # durable database lineage and Admin read path; the network is internal-only.
+
+  # The negative uses the real schedule CLI with the v4 config empty. It must
+  # reject the redirect before any row or downstream lineage changes.
   docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
     -f /fixture/seed_scheduled_alias_decision.sql >/dev/null
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 \
+    --mount "type=bind,src=$alias_config_dir,dst=/workspace/config,readonly" \
+    --entrypoint /opt/venv/bin/python "$APP_IMAGE" -c \
+    'import json,pathlib; p=json.loads(pathlib.Path("/workspace/config/fg2_scheduled_alias_decisions.json").read_text()); assert p=={"schema_version":4,"decisions":[]}; print("phase=scheduled_alias_no_decision_setup|result=PASS|decisions=0")' \
+    >"$out/scheduled_alias_no_decision_config.log" 2>&1 \
+    || { cat "$out/scheduled_alias_no_decision_config.log"; fail scheduled_alias_no_decision CONFIG_NOT_EMPTY; }
+  cat "$out/scheduled_alias_no_decision_config.log"
+
+  alias_state_snapshot() {
+    docker exec "$pg" psql -X -U postgres -d "$DATABASE" -At -v ON_ERROR_STOP=1 -c \
+      "SELECT jsonb_build_object(
+        'staging',(SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY s.id),'[]'::jsonb) FROM public.staging_raw s WHERE institution_id='25000000-0000-0000-0000-000000000001'),
+        'cleansed',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id),'[]'::jsonb) FROM public.cleansed_programs c WHERE institution_id='25000000-0000-0000-0000-000000000001'),
+        'enriched',(SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY e.id),'[]'::jsonb) FROM public.enriched_programs e WHERE institution_id='25000000-0000-0000-0000-000000000001'),
+        'courses',(SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id),'[]'::jsonb) FROM public.courses c WHERE institution_id='25000000-0000-0000-0000-000000000001'),
+        'editorial',(SELECT COALESCE(jsonb_agg(to_jsonb(e) ORDER BY e.course_id),'[]'::jsonb) FROM public.course_editorial_state e WHERE e.course_id IN ('75000000-0000-0000-0000-000000000001','75000000-0000-0000-0000-000000000002'))
+      )::text"
+  }
+  alias_before_no_decision="$(alias_state_snapshot)"
+  rm -f -- "$manifest"
+  no_decision_trace="$run_dir/scheduled_alias_failure_diagnostics.jsonl"
+  rm -f -- "$no_decision_trace"
+  no_decision_log="$out/scheduled_alias_without_decision.log"
+  if docker run "${common_docker_args[@]}" \
+      --env GITHUB_RUN_ID=9000100 \
+      --env FG2_FIXTURE_RESPONSE_FILE=/workspace/tests/fg2_full_pipeline_pg17/responses_scheduled_alias_no_decision.json \
+      --env FG2_PROFILE_DIAGNOSTICS_ENABLED=false \
+      --env FG2_FIXTURE_TRACE_FAILURE_FILE=/run/scheduled_alias_failure_diagnostics.jsonl \
+      --env FG2_LOCAL_SCHEDULE_EXPORT_MANIFEST=/run/fg2-cohort-manifest.json \
+      "$APP_IMAGE" /opt/venv/bin/python /workspace/tests/fg2_full_pipeline_pg17/run_entrypoint.py \
+      /workspace/scripts/core/master_orchestrator.py --limit 10 --max-urls 10 --skip-cleansing \
+      --scheduled-cohort --cohort-manifest /run/fg2-cohort-manifest.json \
+      >"$no_decision_log" 2>&1; then
+    fail scheduled_alias_no_decision UNREVIEWED_REDIRECT_WAS_ACCEPTED
+  fi
+  if [[ ! -s "$no_decision_trace" ]] \
+     || [[ "$(wc -l < "$no_decision_trace" | tr -d ' ')" != 1 ]] \
+     || ! grep -Fxq 'staging_write|harvester_rejected|harvester_run_error|reason_code=unclassified_error_sha256_bbfcde9ce5face9c|cause_type=other|cause_table=unknown|cause_http=unknown' "$no_decision_trace"; then
+    cat "$no_decision_trace" 2>/dev/null || true
+    tail -n 80 "$no_decision_log"
+    fail scheduled_alias_no_decision WRONG_FAIL_CLOSED_REASON
+  fi
+  cp -- "$no_decision_trace" "$out/scheduled_alias_failure_diagnostics.jsonl"
+  cat "$no_decision_trace"
+  alias_after_no_decision="$(alias_state_snapshot)"
+  [[ "$alias_before_no_decision" == "$alias_after_no_decision" ]] \
+    || fail scheduled_alias_no_decision DATABASE_STATE_CHANGED
+  grep -F 'phase=fg2_selection' "$no_decision_log" >/dev/null \
+    || grep -F 'FG2_SELECTION mode=rotation_prefix outcome=accepted' "$no_decision_log" >/dev/null \
+    || fail scheduled_alias_no_decision NATURAL_SELECTOR_NOT_USED
+  printf 'phase=scheduled_alias_no_decision|result=PASS|selector=scheduled_rotation|redirect=blocked|pipeline_rows_changed=0|public=0\n'
+
+  # Construct a hypothetical, fixture-only v4 decision from the current
+  # two-chain PG17 snapshot. This is never copied to product config or Pro.
   if ! docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000100 \
       "$APP_IMAGE" /opt/venv/bin/python \
       /workspace/tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py \
@@ -940,23 +1023,31 @@ if [[ "${FG2_SCHEDULED_ALIAS_DECISION_E2E:-0}" == "1" ]]; then
     "$alias_config_dir/fg2_scheduled_alias_decisions.json"
   chmod 644 "$alias_config_dir/fg2_scheduled_alias_decisions.json"
 
-  run_master scheduled_alias_window_1 responses_scheduled_alias.json 9000101 0 current fg2-scheduled-alias
+  # The failed no-decision attempt updates last_harvest_at. Move only the
+  # fixture selector's as-of clock forward so ordinary schedule eligibility
+  # is restored without filtering by institution slug or forcing selection.
+  run_master scheduled_alias_window_1 responses_scheduled_alias.json 9000101 0 later '' false ''
   cp -- "$manifest" "$run_dir/scheduled_alias_manifest_window_1.json"
   docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000101 \
     "$APP_IMAGE" /opt/venv/bin/python \
     /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py \
-    /run/scheduled_alias_manifest_window_1.json 9000101 initial \
+    /run/scheduled_alias_manifest_window_1.json 9000101 \
     >"$out/scheduled_alias_manifest_window_1.log" 2>&1 \
     || { cat "$out/scheduled_alias_manifest_window_1.log"; fail scheduled_alias_window_1 manifest_invalid; }
   cat "$out/scheduled_alias_manifest_window_1.log"
   run_worker scheduled_alias_window_1_cleansing cleansing_worker.py 9000101
-  assert_counts 3 1 1 3
+  assert_scheduled_alias_counts 11 9 2 2
   run_worker scheduled_alias_window_1_enrichment enrichment_worker.py 9000101
-  assert_counts 3 1 1 3
+  assert_scheduled_alias_counts 11 9 9 2
   run_worker scheduled_alias_window_1_sync sync_vector_worker.py 9000101 success false rotation_prefix https://synthetic-alias.example
-  assert_counts 3 1 1 3
-  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
-    -f /fixture/assert_scheduled_alias_postflight.sql >/dev/null
+  assert_scheduled_alias_counts 11 9 9 9
+  if ! docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+      -f /fixture/assert_scheduled_alias_postflight.sql \
+      >"$out/scheduled_alias_window_1_postflight.log" 2>&1; then
+    cat "$out/scheduled_alias_window_1_postflight.log"
+    fail scheduled_alias_window_1 postflight_failed
+  fi
+  cat "$out/scheduled_alias_window_1_postflight.log"
   docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000101 \
     "$APP_IMAGE" /opt/venv/bin/python \
     /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py \
@@ -964,25 +1055,147 @@ if [[ "${FG2_SCHEDULED_ALIAS_DECISION_E2E:-0}" == "1" ]]; then
     || { cat "$out/scheduled_alias_window_1_admin.log"; fail scheduled_alias_window_1 admin_postflight_failed; }
   cat "$out/scheduled_alias_window_1_admin.log"
 
-  run_master scheduled_alias_window_2 responses_scheduled_alias.json 9000102 0 current fg2-scheduled-alias
+  # Sync must persist a post-Sync transition receipt while the second sitemap
+  # detail remains in the same identity-bound window. The next natural run uses
+  # a fresh run_id and validates the completed holder before resuming the other
+  # detail on the same PG17 database.
+  state_json="$run_dir/scheduled_alias_window_state_after_sync.json"
+  if ! docker exec "$pg" psql -X -U postgres -d "$DATABASE" -At -v ON_ERROR_STOP=1 \
+      -c "SELECT jsonb_build_object('id',id,'state',state)::text FROM public.fg2_sitemap_windows WHERE id='25000000-0000-0000-0000-000000000001'" \
+      >"$state_json"; then
+    fail scheduled_alias_transition state_read_failed
+  fi
+  if [[ ! -s "$state_json" ]]; then
+    fail scheduled_alias_transition state_missing
+  fi
+  if ! docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
+      "$APP_IMAGE" /opt/venv/bin/python \
+      /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_transition_state.py \
+      /run/scheduled_alias_manifest_window_1.json /run/scheduled_alias_window_state_after_sync.json \
+      >"$out/scheduled_alias_transition_state.log" 2>&1; then
+    cat "$out/scheduled_alias_transition_state.log"
+    fail scheduled_alias_transition state_invalid
+  fi
+  cat "$out/scheduled_alias_transition_state.log"
+
+  run_master scheduled_alias_window_2 responses_scheduled_alias.json 9000102 0 later '' false '' 10
   cp -- "$manifest" "$run_dir/scheduled_alias_manifest_window_2.json"
-  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
-    "$APP_IMAGE" /opt/venv/bin/python \
-    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py \
-    /run/scheduled_alias_manifest_window_2.json 9000102 refreshed \
-    >"$out/scheduled_alias_manifest_window_2.log" 2>&1 \
-    || { cat "$out/scheduled_alias_manifest_window_2.log"; fail scheduled_alias_window_2 manifest_invalid; }
-  cat "$out/scheduled_alias_manifest_window_2.log"
-  printf 'phase=scheduled_alias_window_2_downstream|result=PASS|reason=unchanged_refresh_noop|writes=0\n'
-  docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
-    -f /fixture/assert_scheduled_alias_postflight.sql >/dev/null
-  docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
-    "$APP_IMAGE" /opt/venv/bin/python \
-    /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py \
-    >"$out/scheduled_alias_window_2_admin.log" 2>&1 \
-    || { cat "$out/scheduled_alias_window_2_admin.log"; fail scheduled_alias_window_2 admin_postflight_failed; }
+  if ! grep -Fq 'FG2_SELECTION mode=rotation_prefix outcome=accepted' "$out/scheduled_alias_window_2.log"; then
+    tail -n 80 "$out/scheduled_alias_window_2.log"
+    fail scheduled_alias_window_2 NATURAL_SELECTOR_NOT_USED
+  fi
+  if ! docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
+      "$APP_IMAGE" /opt/venv/bin/python \
+      /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_manifest.py \
+      /run/scheduled_alias_manifest_window_2.json; then
+    fail scheduled_alias_window_2 manifest_invalid
+  fi
+  run_worker scheduled_alias_window_2_cleansing cleansing_worker.py 9000102
+  assert_scheduled_alias_counts 11 11 9 9
+  run_worker scheduled_alias_window_2_enrichment enrichment_worker.py 9000102
+  assert_scheduled_alias_counts 11 11 11 9
+  run_worker scheduled_alias_window_2_sync sync_vector_worker.py 9000102 success false rotation_prefix https://synthetic-alias.example
+  assert_scheduled_alias_counts 11 11 11 11
+  if ! docker exec "$pg" psql -X -U postgres -d "$DATABASE" -v ON_ERROR_STOP=1 \
+      -f /fixture/assert_scheduled_alias_continuation_postflight.sql \
+      >"$out/scheduled_alias_window_2_postflight.log" 2>&1; then
+    cat "$out/scheduled_alias_window_2_postflight.log"
+    fail scheduled_alias_window_2 postflight_failed
+  fi
+  cat "$out/scheduled_alias_window_2_postflight.log"
+  if ! docker run "${common_docker_args[@]}" --env GITHUB_RUN_ID=9000102 \
+      "$APP_IMAGE" /opt/venv/bin/python \
+      /workspace/tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_admin.py \
+      >"$out/scheduled_alias_window_2_admin.log" 2>&1; then
+    cat "$out/scheduled_alias_window_2_admin.log"
+    fail scheduled_alias_window_2 admin_postflight_failed
+  fi
   cat "$out/scheduled_alias_window_2_admin.log"
-  printf 'phase=scheduled_alias_decision_two_windows|result=PASS|runs=2|institutions=1|staging=3|courses=3|provider=fixture|external_network=none|public=0\n'
+
+  fixture_provider_calls="$(( \
+    $(grep -Fc 'Provider fixture-provider success (0ms)' "$out/scheduled_alias_window_1_enrichment.log" || true) + \
+    $(grep -Fc 'Provider fixture-provider success (0ms)' "$out/scheduled_alias_window_2_enrichment.log" || true) \
+  ))"
+  docker run --pull=never --rm --network none --read-only --user 1000:1000 -i \
+    --mount "type=bind,src=$events,dst=/run/events.jsonl,readonly" \
+    --entrypoint /opt/venv/bin/python "$APP_IMAGE" - "$fixture_provider_calls" \
+    <<'PY' >"$out/scheduled_alias_effect_ledger.log" 2>&1
+import json
+import sys
+from pathlib import Path
+
+rows = [json.loads(line) for line in Path('/run/events.jsonl').read_text().splitlines() if line]
+expected = {
+    "9000100": {"/sitemap.xml": 200, "/programas/oferta-legacy/": 301, "/programas/oferta/": 200},
+    "9000101": {
+        "/sitemap.xml": 200,
+        "/programas/oferta-legacy/": 301,
+        "/programas/oferta/": 200,
+        "/programas/segunda-oferta/": 200,
+        "/programas/extra-01/": 200,
+        "/programas/extra-02/": 200,
+        "/programas/extra-03/": 200,
+        "/programas/extra-04/": 200,
+        "/programas/extra-05/": 200,
+        "/programas/extra-06/": 200,
+    },
+    "9000102": {
+        "/sitemap.xml": 200,
+        "/programas/extra-07/": 200,
+        "/programas/extra-08/": 200,
+    },
+}
+for run_id, routes in expected.items():
+    events = [row for row in rows if row.get("run_id") == run_id and row.get("boundary") == "harvester_budget"]
+    if len(events) != len(routes) or {row.get("path"): row.get("status") for row in events} != routes:
+        raise SystemExit(f"phase=scheduled_alias_effects|result=FAIL|run_id={run_id}|transport_ledger")
+providers = [row for row in rows if row.get("boundary") in {"provider_loopback", "provider_fixture"}]
+if providers:
+    raise SystemExit("phase=scheduled_alias_effects|result=FAIL|unexpected_provider_network_boundary")
+try:
+    fixture_calls = int(sys.argv[1])
+except (IndexError, ValueError):
+    raise SystemExit("phase=scheduled_alias_effects|result=FAIL|fixture_provider_call_count") from None
+if fixture_calls != 10:
+    raise SystemExit("phase=scheduled_alias_effects|result=FAIL|fixture_provider_call_count")
+print("phase=scheduled_alias_effects|result=PASS|runs=3|positive_windows=2|http_starts=16|redirects=2|provider_calls=10|provider=openai_in_process_fixture|provider_network=0|cloudflare=0|pro=0")
+PY
+  cat "$out/scheduled_alias_effect_ledger.log"
+
+  proof_dir="$(mktemp -d /tmp/fg2-scheduled-alias-two-chain.XXXXXX)"
+  chmod 700 "$proof_dir"
+  cp -- "$run_dir/scheduled_alias_manifest_window_1.json" "$proof_dir/manifest.json"
+  cp -- "$run_dir/fg2_scheduled_alias_decisions.json" "$proof_dir/hypothetical-decision.json"
+  cp -- "$no_decision_log" "$proof_dir/no-decision.log"
+  cp -- "$out/scheduled_alias_window_1.log" "$proof_dir/harvest.log"
+  cp -- "$out/scheduled_alias_window_1_cleansing.log" "$proof_dir/cleansing.log"
+  cp -- "$out/scheduled_alias_window_1_enrichment.log" "$proof_dir/enrichment.log"
+  cp -- "$out/scheduled_alias_window_1_sync.log" "$proof_dir/sync.log"
+  cp -- "$out/scheduled_alias_window_1_admin.log" "$proof_dir/admin.log"
+  cp -- "$out/scheduled_alias_window_2.log" "$proof_dir/second-harvest.log"
+  cp -- "$out/scheduled_alias_window_2_cleansing.log" "$proof_dir/second-cleansing.log"
+  cp -- "$out/scheduled_alias_window_2_enrichment.log" "$proof_dir/second-enrichment.log"
+  cp -- "$out/scheduled_alias_window_2_sync.log" "$proof_dir/second-sync.log"
+  cp -- "$out/scheduled_alias_window_2_admin.log" "$proof_dir/second-admin.log"
+  cp -- "$run_dir/scheduled_alias_manifest_window_2.json" "$proof_dir/second-manifest.json"
+  cp -- "$run_dir/scheduled_alias_window_state_after_sync.json" "$proof_dir/transition-state.json"
+  cp -- "$out/scheduled_alias_transition_state.log" "$proof_dir/transition-state-check.log"
+  cp -- "$out/scheduled_alias_manifest_window_1.log" "$proof_dir/manifest-check.log"
+  cp -- "$out/scheduled_alias_effect_ledger.log" "$proof_dir/effects.log"
+  cp -- "$events" "$proof_dir/http-provider-events.jsonl"
+  chmod 600 "$proof_dir"/*
+  printf 'phase=scheduled_alias_decision_e2e|result=PASS|run_ids=9000101,9000102|staging=11|cleansed=11|enriched=11|courses=11|redirect_coverage=1|transition_receipt=validated|deferred=2|resumed=2|hypothetical_decision=true|external_network=none|provider=fixture|public=0\n'
+  printf 'phase=scheduled_alias_decision_evidence|result=RETAINED|path=%s\n' "$proof_dir"
+  exit 0
+fi
+
+if [[ "${FG2_CONFIG_ONLY_NATURAL_SCHEDULE_E2E:-0}" == "1" ]]; then
+  if [[ "${FG2_291_SCHEDULED_REPLAY:-0}" == "1" \
+     || "${FG2_UTEC_REAL_IDENTITY_E2E:-0}" == "1" \
+     || "${FG2_SCHEDULED_ALIAS_DECISION_E2E:-0}" == "1" ]]; then
+    fail config_only_natural_schedule mode_conflict
+  fi
+  source "$FIXTURE/config_only_natural_schedule.inc.sh"
   exit 0
 fi
 

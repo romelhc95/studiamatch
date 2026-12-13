@@ -79,6 +79,19 @@ def compare_schema_contract(snapshot: dict, pro_schema: dict, fixture_schema: di
     return issues
 
 
+def compare_fixture_presence(snapshot: dict, fixture_schema: dict) -> list[str]:
+    """Validate only that the isolated PG17 fixture can represent the retained snapshot."""
+    required = required_snapshot_columns(snapshot)
+    required["institution_site_profiles"] |= set(PROFILE_FIXTURE_METADATA)
+    fixture = _columns(fixture_schema)
+    return [
+        f"missing_fixture:{table}.{column}"
+        for table, columns in sorted(required.items())
+        for column in sorted(columns)
+        if (table, column) not in fixture
+    ]
+
+
 def _read_json(path: Path, expected_sha256: str) -> dict:
     raw = path.read_bytes()
     actual = hashlib.sha256(raw).hexdigest()
@@ -109,6 +122,28 @@ def _read_fixture_tsv(path: Path) -> dict:
 
 
 def main() -> None:
+    if len(sys.argv) == 5 and sys.argv[1] == "--fixture-only":
+        snapshot_path, fixture_tsv_path = map(Path, sys.argv[2:4])
+        snapshot_sha = sys.argv[4]
+        try:
+            snapshot = _read_json(snapshot_path, snapshot_sha)
+            fixture_schema = _read_fixture_tsv(fixture_tsv_path)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"phase=fg2_snapshot_schema_fixture|result=FAIL|code={type(exc).__name__}:{exc}", file=sys.stderr)
+            raise SystemExit(2) from exc
+        issues = compare_fixture_presence(snapshot, fixture_schema)
+        if issues:
+            for issue in issues:
+                print(f"phase=fg2_snapshot_schema_fixture|result=FAIL|issue={issue}", file=sys.stderr)
+            raise SystemExit(1)
+        required = required_snapshot_columns(snapshot)
+        print(
+            "phase=fg2_snapshot_schema_fixture|result=PASS|scope=isolated_pg17_fixture"
+            "|pro_schema_parity=NOT_PROVEN"
+            f"|tables={len(required)}|columns={sum(len(columns) for columns in required.values())}"
+            f"|snapshot_sha256={snapshot_sha}"
+        )
+        return
     if len(sys.argv) != 6:
         print("phase=fg2_snapshot_schema|result=FAIL|code=expected_5_arguments", file=sys.stderr)
         raise SystemExit(2)

@@ -59,6 +59,7 @@ def cohort_manifest(result: str = "complete") -> FG2CohortManifest:
                 "staging_id": RAW_ID,
                 "course_id": "70000000-0000-0000-0000-000000000001",
                 "url_sha256": url_sha256(URL),
+                "cleansed_url_sha256": cleansed_url_sha256(URL),
                 "content_sha256": CONTENT_SHA,
                 "kind": "refresh_existing",
             }
@@ -84,8 +85,9 @@ class SelectAdapter:
         return [dict(row) for row in self.responses.get(table, [])]
 
     def select_service_raise(self, table: str, **_kwargs):
-        assert table == "institutions"
-        return [{"website_url": "https://synthetic.example/"}]
+        if table == "institutions":
+            return [{"website_url": "https://synthetic.example/"}]
+        return [dict(row) for row in self.responses.get(table, [])]
 
     def select_all_pipeline(self, table: str, filters: str = "", **_kwargs):
         self.calls.append((table, filters))
@@ -359,6 +361,151 @@ def test_canonical_identity_has_priority_over_excluded_effective_and_requested_u
     assert worker_db.writes == []
 
 
+@pytest.mark.parametrize("persisted_key_kind", ["raw", "semantic"])
+@pytest.mark.parametrize("enriched_status", ["pending", "synced"])
+def test_scheduled_refresh_reuses_exact_persisted_cleansed_key(
+    persisted_key_kind: str,
+    enriched_status: str,
+) -> None:
+    raw_url = "https://synthetic.example/program/legacy/"
+    canonical_url = "https://synthetic.example/program/current"
+    course_id = "70000000-0000-0000-0000-000000000001"
+    cleansed_id = "50000000-0000-0000-0000-000000000011"
+    enriched_id = "60000000-0000-0000-0000-000000000011"
+    row = {
+        **raw_row(),
+        "url": raw_url,
+        "effective_url": canonical_url,
+        "canonical_url": canonical_url,
+        "raw_name": "Programa vigente de diseño",
+    }
+    persisted_url = raw_url if persisted_key_kind == "raw" else f"{canonical_url}/"
+    entry = {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": RAW_ID,
+        "course_id": course_id,
+        "url_sha256": url_sha256(raw_url),
+        "cleansed_url_sha256": cleansed_url_sha256(canonical_url),
+        "content_sha256": CONTENT_SHA,
+        "kind": "refresh_existing",
+    }
+    responses = {
+        "cleansed_programs": [{
+            "id": cleansed_id,
+            "staging_id": RAW_ID,
+            "institution_id": INSTITUTION_ID,
+            "url": persisted_url,
+            "status": "enriched",
+        }],
+        "enriched_programs": [{
+            "id": enriched_id,
+            "cleansed_id": cleansed_id,
+            "institution_id": INSTITUTION_ID,
+            "url": persisted_url,
+            "status": enriched_status,
+        }],
+    }
+
+    class RefreshAdapter(SelectAdapter):
+        def select_service_raise(self, table: str, **_kwargs):
+            if table == "courses":
+                return [{
+                    "id": course_id,
+                    "institution_id": INSTITUTION_ID,
+                    "url": persisted_url,
+                }]
+            return super().select_service_raise(table, **_kwargs)
+
+    worker_db = RefreshAdapter(responses)
+    worker = CleansingWorker(db_client=worker_db)
+    worker._cohort_manifest_entries = {RAW_ID.lower(): entry}
+    worker._get_institution_website = lambda _institution_id: ""
+    worker._get_noise_patterns_for_inst = lambda _institution_id: []
+
+    assert worker.process_batch([row]) == 1
+    assert len(worker_db.rpc_calls) == 1
+    payload = worker_db.rpc_calls[0][1]["p_cleansed_data"][0]
+    assert payload["url"] == persisted_url
+    assert payload["effective_url"] == canonical_url
+    assert payload["canonical_url"] == canonical_url
+    assert payload["staging_id"] == RAW_ID
+    assert payload["metadata"]["modality_evidence"]["cleansed_url_sha256"] == url_sha256(persisted_url)
+
+
+@pytest.mark.parametrize(
+    "drift",
+    ["duplicate_clean", "foreign_owner", "enriched_url", "course_url", "manifest_cleaned_digest", "enriched_discarded"],
+)
+def test_scheduled_refresh_rejects_drift_before_cleansing_rpc(drift: str) -> None:
+    raw_url = "https://synthetic.example/program/legacy/"
+    canonical_url = "https://synthetic.example/program/current"
+    course_id = "70000000-0000-0000-0000-000000000001"
+    cleansed_id = "50000000-0000-0000-0000-000000000011"
+    enriched_id = "60000000-0000-0000-0000-000000000011"
+    row = {
+        **raw_row(),
+        "url": raw_url,
+        "effective_url": canonical_url,
+        "canonical_url": canonical_url,
+        "raw_name": "Programa vigente de diseño",
+    }
+    entry = {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": RAW_ID,
+        "course_id": course_id,
+        "url_sha256": url_sha256(raw_url),
+        "cleansed_url_sha256": cleansed_url_sha256(canonical_url),
+        "content_sha256": CONTENT_SHA,
+        "kind": "refresh_existing",
+    }
+    if drift == "manifest_cleaned_digest":
+        entry["cleansed_url_sha256"] = cleansed_url_sha256("https://synthetic.example/program/unbound")
+    clean = {
+        "id": cleansed_id,
+        "staging_id": RAW_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "enriched",
+    }
+    enriched = {
+        "id": enriched_id,
+        "cleansed_id": cleansed_id,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "synced",
+    }
+    course = {"id": course_id, "institution_id": INSTITUTION_ID, "url": raw_url}
+    if drift == "duplicate_clean":
+        cleansed_rows = [clean, {**clean, "id": "50000000-0000-0000-0000-000000000012"}]
+    else:
+        cleansed_rows = [clean]
+    if drift == "foreign_owner":
+        cleansed_rows[0] = {**clean, "institution_id": "00000000-0000-0000-0000-000000000099"}
+    if drift == "enriched_url":
+        enriched = {**enriched, "url": "https://synthetic.example/program/foreign/"}
+    if drift == "course_url":
+        course = {**course, "url": "https://synthetic.example/program/foreign/"}
+    if drift == "enriched_discarded":
+        enriched = {**enriched, "status": "discarded"}
+    responses = {"cleansed_programs": cleansed_rows, "enriched_programs": [enriched]}
+
+    class RefreshAdapter(SelectAdapter):
+        def select_service_raise(self, table: str, **_kwargs):
+            if table == "courses":
+                return [course]
+            return super().select_service_raise(table, **_kwargs)
+
+    worker_db = RefreshAdapter(responses)
+    worker = CleansingWorker(db_client=worker_db)
+    worker._cohort_manifest_entries = {RAW_ID.lower(): entry}
+    worker._get_institution_website = lambda _institution_id: ""
+    worker._get_noise_patterns_for_inst = lambda _institution_id: []
+
+    with pytest.raises(RuntimeError):
+        worker.process_batch([row])
+    assert worker_db.rpc_calls == []
+
+
 def test_malformed_pucp_profile_fails_closed_without_blocking_another_owner() -> None:
     pucp_id = "f6b22a7f-62e8-4ef4-a91b-56096a6a7b6b"
     other_id = "00000000-0000-0000-0000-000000000009"
@@ -579,9 +726,11 @@ def test_enrichment_reads_only_cleansed_children_of_manifest_raw_ids(result: str
     expected_cleansed = dict(
         cleansed,
         _fg2_expected_url_sha256=url_sha256(URL),
+        _fg2_expected_semantic_url_sha256=cleansed_url_sha256(URL),
         _fg2_expected_raw_url_sha256=url_sha256(URL),
         _fg2_manifest_staging_id=RAW_ID,
         _fg2_manifest_content_sha256=CONTENT_SHA,
+        _fg2_manifest_course_id="70000000-0000-0000-0000-000000000001",
     )
     assert worker.get_pending_cleansed(cohort_manifest=manifest) == [expected_cleansed]
     assert database.calls == [
@@ -619,6 +768,11 @@ def test_enrichment_rejects_url_substitution_after_selection_before_provider_or_
             ],
         }
     )
+    database.responses["courses"] = [{
+        "id": "70000000-0000-0000-0000-000000000001",
+        "institution_id": INSTITUTION_ID,
+        "url": URL,
+    }]
     worker = EnrichmentWorker.__new__(EnrichmentWorker)
     worker.db = database
     worker.ready_inst_ids = {INSTITUTION_ID}
@@ -630,7 +784,7 @@ def test_enrichment_rejects_url_substitution_after_selection_before_provider_or_
         "URL drift must stop before source lookup/provider work"
     )
 
-    with pytest.raises(InvalidControlledRun, match="URL identity changed"):
+    with pytest.raises(InvalidControlledRun, match="enrichment cohort URL identity changed before write"):
         worker.enrich_record(selected[0])
     assert database.writes == []
 
@@ -662,6 +816,7 @@ def test_sync_reads_only_enriched_children_of_manifest_cleansed_ids(result: str)
             enriched,
             _fg2_approved_course_id="70000000-0000-0000-0000-000000000001",
             _fg2_expected_url_sha256=url_sha256(URL),
+            _fg2_expected_semantic_url_sha256=cleansed_url_sha256(URL),
             _fg2_expected_raw_url_sha256=url_sha256(URL),
             _fg2_manifest_staging_id=RAW_ID,
             _fg2_manifest_cleansed_id=CLEANSED_ID,
@@ -748,6 +903,11 @@ def test_manifest_identity_accepts_cleansing_url_normalization_and_still_checks_
         "status": "pending",
     }
     database = SelectAdapter({"cleansed_programs": [cleansed], "staging_raw": [raw]})
+    database.responses["courses"] = [{
+        "id": "70000000-0000-0000-0000-000000000001",
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+    }]
     enrichment = EnrichmentWorker.__new__(EnrichmentWorker)
     enrichment.db = database
     enrichment.ready_inst_ids = {INSTITUTION_ID}
@@ -1543,6 +1703,12 @@ def test_scheduled_legacy_modality_without_evidence_stays_unverified(monkeypatch
             return []
 
         def select_service_raise(self, _table, **_kwargs):
+            if _table == "courses":
+                return [{
+                    "id": "70000000-0000-0000-0000-000000000001",
+                    "institution_id": INSTITUTION_ID,
+                    "url": URL,
+                }]
             return []
 
         def rpc_raise(self, function, params):
@@ -2419,7 +2585,10 @@ def test_unique_h1_conflicting_with_staging_name_does_not_supply_start_date():
     assert text=='' and scope=='ambiguous_course_identity'
 
 
-@pytest.mark.parametrize("case", ["valid", "missing", "duplicate", "foreign", "unknown", "pending_old"])
+@pytest.mark.parametrize(
+    "case",
+    ["valid", "preserved", "missing", "duplicate", "duplicate_old", "extra_old", "old_last", "foreign", "unknown", "pending_old"],
+)
 def test_sync_selects_only_manifest_canonical_descendant(case):
     canonical = "https://synthetic.example/program/canonical/"
     payload = dict(cohort_manifest().payload)
@@ -2431,11 +2600,17 @@ def test_sync_selects_only_manifest_canonical_descendant(case):
         "url": URL, "status": "enriched",
     }
     current = {**history, "id": CLEANSED_ID, "url": canonical}
-    rows = [history, current]
+    rows = [current] if case in {"valid", "duplicate"} else [history, current]
+    if case == "preserved":
+        rows = [{**history, "id": CLEANSED_ID, "canonical_url": canonical}]
+    elif case == "old_last":
+        rows.reverse()
     if case == "missing":
         rows.pop()
     elif case == "duplicate":
         rows.append({**current, "id": "90000000-0000-0000-0000-000000000002"})
+    elif case == "duplicate_old":
+        rows.append({**history, "id": "90000000-0000-0000-0000-000000000002"})
     elif case == "foreign":
         history["institution_id"] = "90000000-0000-0000-0000-000000000003"
     elif case == "unknown":
@@ -2446,13 +2621,13 @@ def test_sync_selects_only_manifest_canonical_descendant(case):
         "cleansed_programs": rows,
         "enriched_programs": [{
             "id": ENRICHED_ID, "cleansed_id": CLEANSED_ID,
-            "institution_id": INSTITUTION_ID, "url": canonical, "status": "pending",
+            "institution_id": INSTITUTION_ID, "url": URL if case == "preserved" else canonical, "status": "pending",
         }],
     })
     worker = SyncVectorWorker.__new__(SyncVectorWorker)
     worker.db = database
     worker.ready_inst_ids = {INSTITUTION_ID}
-    if case == "valid":
+    if case in {"valid", "preserved"}:
         selected = worker.get_pending_enriched(cohort_manifest=manifest)
         assert [row["cleansed_id"] for row in selected] == [CLEANSED_ID]
         assert all(history["id"] not in filters for table, filters in database.calls
@@ -2461,3 +2636,31 @@ def test_sync_selects_only_manifest_canonical_descendant(case):
         with pytest.raises(InvalidControlledRun):
             worker.get_pending_enriched(cohort_manifest=manifest)
     assert database.writes == []
+
+
+@pytest.mark.parametrize("stage", ["enrichment", "sync"])
+@pytest.mark.parametrize("changed", ["url", "canonical_url"])
+def test_recovery_literal_url_keeps_exact_and_semantic_guards(stage, changed):
+    payload = dict(cohort_manifest().payload)
+    entry = dict(payload["entries"][0], cleansed_url_sha256=url_sha256(URL))
+    manifest = FG2CohortManifest.from_payload(dict(payload, entries=[entry]))
+    base = {"institution_id": INSTITUTION_ID, "url": URL}
+    clean = dict(base, id=CLEANSED_ID, staging_id=RAW_ID, canonical_url=URL,
+                 status="pending" if stage == "enrichment" else "enriched")
+    db = SelectAdapter({
+        "staging_raw": [dict(base, id=RAW_ID, status="processed", content_hash=CONTENT_SHA)],
+        "cleansed_programs": [clean],
+        "enriched_programs": [dict(base, id=ENRICHED_ID, cleansed_id=CLEANSED_ID, status="pending")],
+        "courses": [dict(base, id=entry["course_id"])],
+    })
+    cls = EnrichmentWorker if stage == "enrichment" else SyncVectorWorker
+    worker = cls.__new__(cls)
+    worker.db = db
+    worker.ready_inst_ids = {INSTITUTION_ID}
+    select = worker.get_pending_cleansed if stage == "enrichment" else worker.get_pending_enriched
+    record, = select(cohort_manifest=manifest)
+    worker._verify_fg2_manifest_url_identity(record)
+    clean[changed] = URL + ("/" if changed == "url" else "-foreign")
+    with pytest.raises(InvalidControlledRun, match="URL identity changed"):
+        worker._verify_fg2_manifest_url_identity(record)
+    assert not db.writes and not db.rpc_calls

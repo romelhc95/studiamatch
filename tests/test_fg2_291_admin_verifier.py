@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fg2_full_pipeline_pg17"))
 from fg2_291_lineage import (
+    _cleansed_url_matches_observed_or_staging,
     validate_manifest_lineage,
     validate_harvest_transition,
     validate_real_source_coverage,
@@ -154,6 +155,46 @@ def valid_postflight():
 
 def verify(case):
     return validate_manifest_lineage(**case)
+
+
+def test_alias_postflight_allows_only_missing_cleansed_urls_matching_staging():
+    canonical = "https://source.example/programs/holder"
+    staging_digest = url_sha256(canonical)
+    evidence = {
+        "cleansed_canonical_url_sha256": None,
+        "staging_canonical_url_sha256": staging_digest,
+    }
+    assert _cleansed_url_matches_observed_or_staging(
+        {"canonical_url": canonical},
+        cleansed_field="canonical_url",
+        observed_cleansed_digest_field="cleansed_canonical_url_sha256",
+        observed_staging_digest_field="staging_canonical_url_sha256",
+        target_evidence=evidence,
+    )
+    assert not _cleansed_url_matches_observed_or_staging(
+        {"canonical_url": "https://foreign.example/programs/other"},
+        cleansed_field="canonical_url",
+        observed_cleansed_digest_field="cleansed_canonical_url_sha256",
+        observed_staging_digest_field="staging_canonical_url_sha256",
+        target_evidence=evidence,
+    )
+    evidence["cleansed_canonical_url_sha256"] = url_sha256(
+        "https://source.example/programs/older"
+    )
+    assert not _cleansed_url_matches_observed_or_staging(
+        {"canonical_url": canonical},
+        cleansed_field="canonical_url",
+        observed_cleansed_digest_field="cleansed_canonical_url_sha256",
+        observed_staging_digest_field="staging_canonical_url_sha256",
+        target_evidence=evidence,
+    )
+    assert not _cleansed_url_matches_observed_or_staging(
+        {"canonical_url": "not-a-url"},
+        cleansed_field="canonical_url",
+        observed_cleansed_digest_field="cleansed_canonical_url_sha256",
+        observed_staging_digest_field="staging_canonical_url_sha256",
+        target_evidence=evidence,
+    )
 
 
 def test_manifest_lineage_accepts_existing_refresh_and_new_pending_course():

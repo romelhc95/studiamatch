@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import shutil
@@ -22,6 +23,9 @@ from scripts.maintenance.pro_h3_migration_manifest import (
     FG2_PROFILE_ONBOARDING_MANIFEST_NAME,
     FG2_PROFILE_ONBOARDING_MIGRATION,
     FG2_PROFILE_ONBOARDING_MIGRATION_SHA256,
+    FG2_SITEMAP_CONTINUATION_MANIFEST_NAME,
+    FG2_SITEMAP_CONTINUATION_MIGRATIONS,
+    FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256,
     FG2_PROFILE_ONBOARDING_MIGRATIONS,
     H2_EXPAND_BASELINE_MIGRATIONS,
     H2_EXPAND_MIGRATIONS,
@@ -31,12 +35,15 @@ from scripts.maintenance.pro_h3_migration_manifest import (
     validate_fg2_modality_provenance_manifest_tree,
     validate_fg2_fill_only_recovery_manifest_tree,
     validate_fg2_profile_onboarding_manifest_tree,
+    validate_fg2_sitemap_continuation_manifest_tree,
     validate_h2_current_observation_manifest_tree,
     validate_h2_verification_result,
 )
 
 
 ROOT = Path(__file__).resolve().parents[1]
+H2_CURRENT_OBSERVATION_JIT_AUTH_ID = "DDL-H2-CURRENT-OBSERVATION-PRO-20261211"
+FG2_SITEMAP_CONTINUATION_JIT_AUTH_ID = "DDL-FG2-SITEMAP-CONTINUATION-PRO-20261211"
 
 
 def read(relative: str) -> str:
@@ -70,6 +77,11 @@ def test_h2_followup_verifier_preserves_frozen_history_and_checks_live_visibilit
 
     harness = read("tests/sql/h2_pro_pg17_harness.sql")
     assert f"\\ir ../../db/migrations/{migration_name}.sql" in harness
+    assert "legacy verifier unexpectedly accepted 224/224/222" in harness
+    assert "H2 count mismatch: expected 224, cohort 224, effective 222" in harness
+    assert harness.index("legacy verifier unexpectedly accepted 224/224/222") < harness.index(
+        f"\\ir ../../db/migrations/{migration_name}.sql"
+    )
     assert "h2_current_observation_identity_case" in harness
     assert "new eligible pending-review courses remain excluded" in harness
     assert "inactive frozen legacy courses remain excluded" in harness
@@ -107,6 +119,12 @@ def test_db_migrate_requires_closed_manifest_for_pro() -> None:
         assert validate_fg2_fill_only_recovery_manifest_tree(ROOT / "db/migrations") == (
             FG2_FILL_ONLY_RECOVERY_MIGRATION_SHA256
         )
+    assert db_migrate.PRO_MIGRATION_MANIFESTS[FG2_SITEMAP_CONTINUATION_MANIFEST_NAME] == (
+        FG2_SITEMAP_CONTINUATION_MIGRATIONS
+    )
+    assert validate_fg2_sitemap_continuation_manifest_tree(ROOT / "db/migrations") == (
+        FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256
+    )
     assert 'parser.error("--manifest es obligatorio para Pro")' in text
     assert "--only no esta permitido con --env pro" in text
     assert "resolve_migration_files(requested_migrations)" in text
@@ -169,8 +187,139 @@ def test_h2_expand_preapply_guard_is_retained_except_for_verifier_refresh() -> N
         baseline, {H2_CURRENT_OBSERVATION_MIGRATION}
     )
     assert db_migrate.requires_h2_expand_baseline_guard(
+        (*baseline, "20261206_h2_pro_unexpected_transition"),
+        {H2_CURRENT_OBSERVATION_MIGRATION},
+    )
+    assert db_migrate.requires_h2_expand_baseline_guard(
         baseline, {"unexpected-migration"}
     )
+
+
+def test_h2_additive_apply_guard_binds_distinct_current_and_historical_digests(monkeypatch) -> None:
+    historical_digest = "sha256:" + "a" * 64
+    current_digest = "sha256:" + "b" * 64
+    monkeypatch.setenv("H2_EXPECTED_ELIGIBLE_COUNT", "224")
+    monkeypatch.setenv("H2_EXPECTED_COHORT_DIGEST", historical_digest)
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_COUNT", "224")
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST", current_digest)
+
+    guard = db_migrate.build_h2_additive_apply_guard_sql()
+
+    assert "LOCK TABLE public.supabase_migrations IN SHARE ROW EXCLUSIVE MODE" in guard
+    assert "LOCK TABLE public.courses IN SHARE MODE" in guard
+    assert "LOCK TABLE public.institution_site_profiles IN SHARE MODE" in guard
+    assert "LOCK TABLE private.h2_legacy_public_course_cohort IN SHARE MODE" in guard
+    assert "exactly five historical migrations" in guard
+    assert all(name in guard for name in H2_EXPAND_BASELINE_MIGRATIONS)
+    assert historical_digest in guard
+    assert current_digest in guard
+    assert "frozen snapshot changed after Report" in guard
+    assert "current eligible cohort changed after Report" in guard
+
+
+def test_h2_additive_apply_rechecks_ledger_and_manifest_pin_before_rpc(monkeypatch) -> None:
+    baseline = set(H2_EXPAND_BASELINE_MIGRATIONS)
+    monkeypatch.setattr(db_migrate, "get_applied_migrations", lambda _db: baseline | {"20261206_h2_pro_extra"})
+    with pytest.raises(RuntimeError, match="ledger is no longer exactly five historical"):
+        db_migrate.assert_h2_additive_preapply_guard(
+            object(), {H2_CURRENT_OBSERVATION_MIGRATION}
+        )
+    monkeypatch.setattr(db_migrate, "get_applied_migrations", lambda _db: baseline)
+    monkeypatch.setattr(
+        db_migrate,
+        "validate_h2_current_observation_manifest_tree",
+        lambda _path: (_ for _ in ()).throw(ValueError("hash differs")),
+    )
+    monkeypatch.setenv("H2_EXPECTED_ELIGIBLE_COUNT", "224")
+    monkeypatch.setenv("H2_EXPECTED_COHORT_DIGEST", "sha256:" + "a" * 64)
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_COUNT", "224")
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST", "sha256:" + "b" * 64)
+    with pytest.raises(RuntimeError, match="pinned migration changed"):
+        db_migrate.assert_h2_additive_preapply_guard(
+            object(), {H2_CURRENT_OBSERVATION_MIGRATION}
+        )
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_h2_additive_preapply_guard_rechecks_current_eligible_digest_read_only(monkeypatch, drift) -> None:
+    current_ids = ["synthetic-course-001", "synthetic-course-002"]
+    expected_ids = current_ids if not drift else ["synthetic-course-001", "synthetic-course-003"]
+    expected_digest = "sha256:" + hashlib.sha256(",".join(expected_ids).encode("utf-8")).hexdigest()
+    monkeypatch.setenv("H2_EXPECTED_ELIGIBLE_COUNT", "224")
+    monkeypatch.setenv("H2_EXPECTED_COHORT_DIGEST", "sha256:" + "a" * 64)
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_COUNT", str(len(expected_ids)))
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST", expected_digest)
+    monkeypatch.setattr(db_migrate, "get_applied_migrations", lambda _db: set(H2_EXPAND_BASELINE_MIGRATIONS))
+    monkeypatch.setattr(db_migrate, "validate_h2_current_observation_manifest_tree", lambda _path: "pinned")
+    courses = [
+        {
+            "id": "synthetic-course-001",
+            "institution_id": "synthetic-institution-001",
+            "is_active": True,
+            "is_verified": True,
+            "url": "https://synthetic.invalid/one",
+        },
+        {
+            "id": "synthetic-course-002",
+            "institution_id": "synthetic-institution-001",
+            "is_active": not drift,
+            "is_verified": True,
+            "url": "https://synthetic.invalid/two",
+        },
+    ]
+    profiles = [{
+        "institution_id": "synthetic-institution-001",
+        "production_enabled": True,
+        "notes": None,
+    }]
+    reads = []
+
+    def select_service(_db, table, columns):
+        reads.append((table, columns))
+        if table == "courses":
+            return courses
+        if table == "institution_site_profiles":
+            return profiles
+        raise AssertionError(f"unexpected H2 pre-apply read: {table}")
+
+    monkeypatch.setattr(db_migrate, "_select_service_all", select_service)
+    if drift:
+        with pytest.raises(RuntimeError, match="current eligible cohort changed after Report"):
+            db_migrate.assert_h2_additive_preapply_guard(
+                object(), {H2_CURRENT_OBSERVATION_MIGRATION}
+            )
+    else:
+        db_migrate.assert_h2_additive_preapply_guard(
+            object(), {H2_CURRENT_OBSERVATION_MIGRATION}
+        )
+    assert reads == [
+        ("courses", "id,institution_id,is_active,is_verified,url"),
+        ("institution_site_profiles", "institution_id,production_enabled,notes"),
+    ]
+
+
+def test_h2_additive_apply_wrapper_reaches_executor_only_with_transaction_guard(monkeypatch) -> None:
+    historical_digest = "sha256:" + "a" * 64
+    current_digest = "sha256:" + "b" * 64
+    monkeypatch.setenv("H2_EXPECTED_ELIGIBLE_COUNT", "224")
+    monkeypatch.setenv("H2_EXPECTED_COHORT_DIGEST", historical_digest)
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_COUNT", "224")
+    monkeypatch.setenv("H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST", current_digest)
+    captured = []
+    monkeypatch.setattr(db_migrate, "_exec_sql_with_retry", lambda _db, sql: captured.append(sql) or True)
+
+    migration_path = ROOT / "db/migrations" / f"{H2_CURRENT_OBSERVATION_MIGRATION}.sql"
+    assert db_migrate.apply_migration(
+        type("FakeDb", (), {"rpc": staticmethod(lambda *_args, **_kwargs: None)})(),
+        str(migration_path),
+        h2_additive_guard=True,
+    ) is True
+
+    assert len(captured) == 1
+    assert captured[0].startswith("DO $h2_additive_apply_guard$")
+    assert historical_digest in captured[0]
+    assert current_digest in captured[0]
+    assert "20261206_h2_pro_verify_current_observation" in captured[0]
 
 
 def test_h2_preflight_recognizes_only_the_additive_verifier_refresh_as_pending() -> None:
@@ -579,6 +728,9 @@ def test_h3_pro_manifest_is_closed_pinned_and_has_h2_compat_preflight() -> None:
 
 
 def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
+    security_audit = read(".github/workflows/security-audit.yml")
+    assert "go-version: '1.24'" in security_audit
+    assert "actionlint/cmd/actionlint@v1.7.10" in security_audit
     text = read(".github/workflows/db-sync-to-pro.yml")
     closed_manifest_preflight = text.split("Validate closed Pro manifest offline", 1)[1].split("  report:", 1)[0]
     manifest_allowlist = next(
@@ -594,6 +746,7 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     assert "fg2-profile-onboarding" in text
     assert "fg2-modality-provenance" in text
     assert "fg2-fill-only-recovery" in text
+    assert "fg2-sitemap-continuation" in text
     assert "h3-editorial-expand" in manifest_allowlist
     assert 'test "${GITHUB_REF_NAME}" = "main"' in text
     assert 'case "$MIGRATION_MANIFEST" in' in text
@@ -601,6 +754,10 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     assert "validate_h2_current_observation_manifest_tree" in text
     assert "validate_fg2_profile_onboarding_manifest_tree" in text
     assert "validate_fg2_fill_only_recovery_manifest_tree" in text
+    assert "validate_fg2_sitemap_continuation_manifest_tree" in text
+    assert 'test "${GITHUB_REF_NAME}" = "main"' in text.split(
+        "            fg2-sitemap-continuation)", 1
+    )[1].split(";;", 1)[0]
     assert "--h3-manifest \"$MIGRATION_MANIFEST\"" in text
     assert "h2_expected_eligible_count:" in text
     assert "Frozen historical H2 cohort count" in text
@@ -614,12 +771,29 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     assert 'db_migrate.py --env pro --manifest "$MIGRATION_MANIFEST"' in text
     authorization_gate = text.split("      - name: Verify explicit DDL authorization", 1)[1].split("      - name:", 1)[0]
     authorization_gate_run = authorization_gate.split("        run: |", 1)[1]
+    apply_job = text.split("  apply:\n", 1)[1].split("  verify:\n", 1)[0]
+    assert apply_job.index("      - name: Verify explicit DDL authorization") < apply_job.index(
+        "      - name: Apply migrations to Pro"
+    )
     assert 'MIGRATION_MANIFEST: ${{ inputs.migration_manifest }}' in authorization_gate
     assert 'H2_EXPECTED_ELIGIBLE_COUNT: ${{ inputs.h2_expected_eligible_count }}' in authorization_gate
     assert 'H2_EXPECTED_COHORT_DIGEST: ${{ inputs.h2_expected_cohort_digest }}' in authorization_gate
+    assert 'H2_EXPECTED_CURRENT_ELIGIBLE_COUNT: ${{ inputs.h2_expected_current_eligible_count }}' in authorization_gate
+    assert 'H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST: ${{ inputs.h2_expected_current_eligible_digest }}' in authorization_gate
+    assert 'H2_APPLY_LANE: ${{ needs.report.outputs.h2_apply_lane }}' in authorization_gate
     assert 'grep -Fx "Authorized manifest: ${MIGRATION_MANIFEST}" "$auth_file"' in authorization_gate_run
     assert 'grep -Fx "H2 expected eligible count: ${H2_EXPECTED_ELIGIBLE_COUNT}" "$auth_file"' in authorization_gate_run
     assert 'grep -Fx "H2 expected cohort digest: ${H2_EXPECTED_COHORT_DIGEST}" "$auth_file"' in authorization_gate_run
+    assert 'grep -Fx "H2 current eligible count: ${H2_EXPECTED_CURRENT_ELIGIBLE_COUNT}" "$auth_file"' in authorization_gate_run
+    assert 'grep -Fx "H2 current eligible digest: ${H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST}" "$auth_file"' in authorization_gate_run
+    assert 'validate_h2_current_observation_manifest_tree(Path("db/migrations"))' in authorization_gate_run
+    assert 'grep -Fx "Authorized H2 current observation migration: ${h2_current_observation_pin}" "$auth_file"' in authorization_gate_run
+    assert 'if [ "$MIGRATION_MANIFEST" = "fg2-sitemap-continuation" ]; then' in authorization_gate_run
+    assert 'test "$DDL_AUTHORIZATION_ID" = "DDL-H2-CURRENT-OBSERVATION-PRO-20261211"' in authorization_gate_run
+    assert 'test "$DDL_AUTHORIZATION_ID" = "DDL-FG2-SITEMAP-CONTINUATION-PRO-20261211"' in authorization_gate_run
+    assert 'validate_fg2_sitemap_continuation_manifest_tree("db/migrations")' in authorization_gate_run
+    assert 'grep -Fx "Authorized FG2 sitemap continuation migration SHA256: ${pin}" "$auth_file"' in authorization_gate_run
+    assert 'if [ "$MIGRATION_MANIFEST" = "h2-expand-compat" ] && [ "$H2_APPLY_LANE" = "additive_verifier_only" ]; then' in authorization_gate_run
     assert '${{ inputs.migration_manifest }}' not in authorization_gate_run
     assert '${{ inputs.h2_expected_eligible_count }}' not in authorization_gate_run
     assert '${{ inputs.h2_expected_cohort_digest }}' not in authorization_gate_run
@@ -656,6 +830,18 @@ def test_db_sync_workflow_uses_manifest_and_authorization_gate() -> None:
     assert 'Authorized FG2 modality migration SHA256: ${fg2_modality_migration_sha}' in authorization_gate_run
     assert 'Authorized FG2 fill-only migration SHA256: ${fg2_fill_only_migration_sha}' in authorization_gate_run
 
+    detect = text.split("  detect-db-changes:\n", 1)[1].split("  report:\n", 1)[0]
+    assert 'candidate="$PUSH_SHA"' in detect
+    assert 'candidate="$DISPATCH_SHA"' in detect
+    assert 'echo "candidate_sha=$candidate" >> "$GITHUB_OUTPUT"' in detect
+    assert "candidate_sha: ${{ steps.resolve.outputs.candidate_sha }}" in detect
+    for job_name, next_job in (("report", "apply"), ("apply", "verify"), ("verify", "defer-fg2")):
+        job = text.split(f"  {job_name}:\n", 1)[1].split(f"  {next_job}:\n", 1)[0]
+        assert "ref: ${{ needs.detect-db-changes.outputs.candidate_sha }}" in job, job_name
+        assert "CANDIDATE_SHA: ${{ needs.detect-db-changes.outputs.candidate_sha }}" in job, job_name
+        assert 'test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"' in job, job_name
+        assert 'test "$(git rev-parse "origin/${GITHUB_REF_NAME}")" = "$CANDIDATE_SHA"' in job, job_name
+
 
 def test_fg2_report_and_verify_are_read_only_and_apply_requires_jit() -> None:
     workflow = read(".github/workflows/db-sync-to-pro.yml")
@@ -670,10 +856,14 @@ def test_fg2_report_and_verify_are_read_only_and_apply_requires_jit() -> None:
     assert "inputs.backup_pitr_verified" in apply_condition
     assert "inputs.ddl_authorization_id != ''" in apply_condition
     assert "fromJSON(needs.report.outputs.pending_count) > 0" in apply_condition
+    assert "needs.report.outputs.h2_apply_lane == 'legacy_preflight'" in apply_condition
+    assert "needs.report.outputs.h2_apply_lane == 'additive_verifier_only'" in apply_condition
+    assert "fromJSON(needs.report.outputs.pending_count) == 1" in apply_condition
     assert 'if: inputs.operation == \'apply\'' in apply
     assert "Authorized FG2 migration SHA256:" in apply
     assert "check_db_parity.py --env pro --target-only --fg2-manifest" in verify
     assert "check_db_parity.py --env pro --target-only --fg2-modality-manifest" in verify
+    assert "check_db_parity.py --env pro --target-only --fg2-sitemap-manifest" in verify
     assert "db_migrate.py --env pro --manifest" not in verify
 
     auth_step = workflow.split("      - name: Verify explicit DDL authorization\n", 1)[1].split(
@@ -697,6 +887,323 @@ def test_fg2_report_and_verify_are_read_only_and_apply_requires_jit() -> None:
         timeout=10,
         check=False,
     )
+    assert rejected.returncode != 0
+
+
+def run_h2_additive_ddl_authorization_gate(
+    tmp_path: Path,
+    *,
+    authorized_current_count: str,
+    authorized_current_digest: str,
+    authorized_migration_pin: str,
+    input_current_count: str,
+    input_current_digest: str,
+    apply_lane: str = "additive_verifier_only",
+    include_current_jit: bool = True,
+    authorization_id: str = H2_CURRENT_OBSERVATION_JIT_AUTH_ID,
+) -> subprocess.CompletedProcess:
+    """Run the actual workflow authorization shell step in an isolated Git fixture."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Workflow Contract Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "workflow-contract@example.invalid"], cwd=repo, check=True)
+
+    manifest_module = Path("scripts/maintenance/pro_h3_migration_manifest.py")
+    (repo / manifest_module.parent).mkdir(parents=True)
+    shutil.copyfile(ROOT / manifest_module, repo / manifest_module)
+    package_init = ROOT / "scripts/maintenance/__init__.py"
+    if package_init.is_file():
+        shutil.copyfile(package_init, repo / manifest_module.parent / "__init__.py")
+    migration = Path("db/migrations") / f"{H2_CURRENT_OBSERVATION_MIGRATION}.sql"
+    (repo / migration.parent).mkdir(parents=True)
+    shutil.copyfile(ROOT / migration, repo / migration)
+
+    subprocess.run(["git", "add", "scripts", "db"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "fixture base"], cwd=repo, check=True)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "payload"], cwd=repo, check=True)
+    payload_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    auth_rel = Path(".context/operaciones/ddl_authorizations") / f"{authorization_id}.md"
+    auth_path = repo / auth_rel
+    auth_path.parent.mkdir(parents=True)
+    non_auth_digest = "sha256:" + hashlib.sha256(b"[]").hexdigest()
+    auth_lines = [
+        "Status: APPROVED_FOR_PRODUCTION_DDL",
+        "Authorized manifest: h2-expand-compat",
+        f"Authorized payload SHA: {payload_sha}",
+        "H2 expected eligible count: 224",
+        "H2 expected cohort digest: sha256:" + "c" * 64,
+    ]
+    if include_current_jit:
+        auth_lines.extend(
+            [
+                f"H2 current eligible count: {authorized_current_count}",
+                f"H2 current eligible digest: {authorized_current_digest}",
+                f"Authorized H2 current observation migration: {authorized_migration_pin}",
+            ]
+        )
+    auth_lines.extend(
+        [
+            "Backup/PITR gate: BACKUP_PITR_RUNTIME_GATE_REQUIRED",
+            "Pro apply gate: APPLY_REQUIRES_WORKFLOW_DISPATCH_PRODUCTION_ENVIRONMENT_APPROVAL_AND_RUNTIME_BACKUP_PITR",
+            f"Authorized base SHA: {base_sha}",
+            f"Authorized non-auth digest SHA256: {non_auth_digest}",
+            "",
+        ]
+    )
+    auth_path.write_text("\n".join(auth_lines), encoding="utf-8")
+    subprocess.run(["git", "add", str(auth_rel)], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "fixture authorization record"], cwd=repo, check=True)
+    candidate_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    workflow = read(".github/workflows/db-sync-to-pro.yml")
+    step = workflow.split("      - name: Verify explicit DDL authorization\n", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    return subprocess.run(
+        ["bash", "-eu", "-c", script],
+        cwd=repo,
+        env={
+            "PATH": os.environ["PATH"],
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "DDL_AUTHORIZATION_ID": authorization_id,
+            "CANDIDATE_SHA": candidate_sha,
+            "MIGRATION_MANIFEST": "h2-expand-compat",
+            "PAYLOAD_SHA": payload_sha,
+            "H2_EXPECTED_ELIGIBLE_COUNT": "224",
+            "H2_EXPECTED_COHORT_DIGEST": "sha256:" + "c" * 64,
+            "H2_EXPECTED_CURRENT_ELIGIBLE_COUNT": input_current_count,
+            "H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST": input_current_digest,
+            "H2_APPLY_LANE": apply_lane,
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("authorized_current_count", "authorized_current_digest", "authorized_migration_pin",
+     "input_current_count", "input_current_digest", "expected_returncode"),
+    [
+        (
+            "224", "sha256:" + "a" * 64,
+            f"{H2_CURRENT_OBSERVATION_MIGRATION}:sha256:{H2_CURRENT_OBSERVATION_MIGRATION_SHA256}",
+            "224", "sha256:" + "a" * 64, 0,
+        ),
+        (
+            "224", "sha256:" + "a" * 64,
+            f"{H2_CURRENT_OBSERVATION_MIGRATION}:sha256:{H2_CURRENT_OBSERVATION_MIGRATION_SHA256}",
+            "224", "sha256:" + "b" * 64, 1,
+        ),
+        (
+            "224", "sha256:" + "a" * 64,
+            f"{H2_CURRENT_OBSERVATION_MIGRATION}:sha256:{H2_CURRENT_OBSERVATION_MIGRATION_SHA256}",
+            "223", "sha256:" + "a" * 64, 1,
+        ),
+        (
+            "224", "sha256:" + "a" * 64,
+            f"{H2_CURRENT_OBSERVATION_MIGRATION}:sha256:{'0' * 64}",
+            "224", "sha256:" + "a" * 64, 1,
+        ),
+    ],
+    ids=("authorized-pair", "current-digest-drift", "current-count-drift", "migration-pin-drift"),
+)
+def test_h2_additive_ddl_authorization_binds_current_observation_and_pin(
+    tmp_path: Path,
+    authorized_current_count: str,
+    authorized_current_digest: str,
+    authorized_migration_pin: str,
+    input_current_count: str,
+    input_current_digest: str,
+    expected_returncode: int,
+) -> None:
+    result = run_h2_additive_ddl_authorization_gate(
+        tmp_path,
+        authorized_current_count=authorized_current_count,
+        authorized_current_digest=authorized_current_digest,
+        authorized_migration_pin=authorized_migration_pin,
+        input_current_count=input_current_count,
+        input_current_digest=input_current_digest,
+    )
+    assert result.returncode == expected_returncode, result.stdout + result.stderr
+    if expected_returncode == 0:
+        assert "Production DDL authorization governance boundary passed" in result.stdout
+    else:
+        assert "Production DDL authorization governance boundary passed" not in result.stdout
+
+
+def test_h2_legacy_apply_lane_keeps_historic_authorization_contract(tmp_path: Path) -> None:
+    result = run_h2_additive_ddl_authorization_gate(
+        tmp_path,
+        authorized_current_count="",
+        authorized_current_digest="",
+        authorized_migration_pin="",
+        input_current_count="",
+        input_current_digest="",
+        apply_lane="legacy_preflight",
+        include_current_jit=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Production DDL authorization governance boundary passed" in result.stdout
+
+
+def test_h2_additive_authorization_rejects_neighbor_record_id(tmp_path: Path) -> None:
+    result = run_h2_additive_ddl_authorization_gate(
+        tmp_path,
+        authorized_current_count="224",
+        authorized_current_digest="sha256:" + "a" * 64,
+        authorized_migration_pin=(
+            f"{H2_CURRENT_OBSERVATION_MIGRATION}:sha256:{H2_CURRENT_OBSERVATION_MIGRATION_SHA256}"
+        ),
+        input_current_count="224",
+        input_current_digest="sha256:" + "a" * 64,
+        authorization_id=H2_CURRENT_OBSERVATION_JIT_AUTH_ID + "-EXTRA",
+    )
+    assert result.returncode != 0
+    assert "Production DDL authorization governance boundary passed" not in result.stdout
+
+
+def run_sitemap_ddl_authorization_gate(
+    tmp_path: Path,
+    *,
+    tamper_pin: str | None = None,
+    authorization_id: str = FG2_SITEMAP_CONTINUATION_JIT_AUTH_ID,
+) -> subprocess.CompletedProcess:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "--quiet"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Workflow Contract Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "workflow-contract@example.invalid"], cwd=repo, check=True)
+
+    module = Path("scripts/maintenance/pro_h3_migration_manifest.py")
+    (repo / module.parent).mkdir(parents=True)
+    shutil.copyfile(ROOT / module, repo / module)
+    package_init = ROOT / "scripts/maintenance/__init__.py"
+    if package_init.is_file():
+        shutil.copyfile(package_init, repo / module.parent / "__init__.py")
+    migrations_dir = repo / "db/migrations"
+    migrations_dir.mkdir(parents=True)
+    for name in FG2_SITEMAP_CONTINUATION_MIGRATIONS:
+        shutil.copyfile(ROOT / "db/migrations" / f"{name}.sql", migrations_dir / f"{name}.sql")
+
+    subprocess.run(["git", "add", "scripts", "db"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "fixture base"], cwd=repo, check=True)
+    base_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    subprocess.run(["git", "commit", "--quiet", "--allow-empty", "-m", "payload"], cwd=repo, check=True)
+    payload_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    auth_rel = Path(".context/operaciones/ddl_authorizations") / f"{authorization_id}.md"
+    auth_path = repo / auth_rel
+    auth_path.parent.mkdir(parents=True)
+    non_auth_digest = "sha256:" + hashlib.sha256(b"[]").hexdigest()
+    lines = [
+        "Status: APPROVED_FOR_PRODUCTION_DDL",
+        f"Authorized manifest: {FG2_SITEMAP_CONTINUATION_MANIFEST_NAME}",
+        f"Authorized payload SHA: {payload_sha}",
+    ]
+    for name, digest in FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256.items():
+        if name == tamper_pin:
+            digest = "0" * 64
+        lines.append(f"Authorized FG2 sitemap continuation migration SHA256: {name}:sha256:{digest}")
+    lines.extend(
+        [
+            "Backup/PITR gate: BACKUP_PITR_RUNTIME_GATE_REQUIRED",
+            "Pro apply gate: APPLY_REQUIRES_WORKFLOW_DISPATCH_PRODUCTION_ENVIRONMENT_APPROVAL_AND_RUNTIME_BACKUP_PITR",
+            f"Authorized base SHA: {base_sha}",
+            f"Authorized non-auth digest SHA256: {non_auth_digest}",
+            "",
+        ]
+    )
+    auth_path.write_text("\n".join(lines), encoding="utf-8")
+    subprocess.run(["git", "add", str(auth_rel)], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "--quiet", "-m", "fixture authorization record"], cwd=repo, check=True)
+    candidate_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    workflow = read(".github/workflows/db-sync-to-pro.yml")
+    step = workflow.split("      - name: Verify explicit DDL authorization\n", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+    return subprocess.run(
+        ["bash", "-eu", "-c", script],
+        cwd=repo,
+        env={
+            "PATH": os.environ["PATH"],
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "DDL_AUTHORIZATION_ID": authorization_id,
+            "CANDIDATE_SHA": candidate_sha,
+            "MIGRATION_MANIFEST": FG2_SITEMAP_CONTINUATION_MANIFEST_NAME,
+            "PAYLOAD_SHA": payload_sha,
+        },
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("tamper_pin", [None, *FG2_SITEMAP_CONTINUATION_MIGRATIONS])
+def test_sitemap_apply_authorization_requires_every_exact_sql_pin(
+    tmp_path: Path, tamper_pin: str | None
+) -> None:
+    result = run_sitemap_ddl_authorization_gate(tmp_path, tamper_pin=tamper_pin)
+    if tamper_pin is None:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Production DDL authorization governance boundary passed" in result.stdout
+    else:
+        assert result.returncode != 0
+        assert "Production DDL authorization governance boundary passed" not in result.stdout
+
+
+def test_sitemap_authorization_rejects_neighbor_record_id(tmp_path: Path) -> None:
+    result = run_sitemap_ddl_authorization_gate(
+        tmp_path,
+        authorization_id=FG2_SITEMAP_CONTINUATION_JIT_AUTH_ID + "-EXTRA",
+    )
+    assert result.returncode != 0
+    assert "Production DDL authorization governance boundary passed" not in result.stdout
+
+
+@pytest.mark.parametrize("runner", [
+    "tests/fg2_full_pipeline_pg17/run.sh",
+    "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh",
+])
+def test_pg17_sitemap_runners_bind_both_sql_files_to_manifest_pins(tmp_path: Path, runner: str) -> None:
+    source = read(runner)
+    for migration, digest in FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256.items():
+        call = f"assert_sitemap_migration_pin '{migration}' '{digest}'"
+        assert call in source
+        assert source.index(call) < source.index(f"-f /fixture/{migration}.sql")
+
+    start = source.index("assert_sitemap_migration_pin() {")
+    end = source.index("\n}", start) + 2
+    function = source[start:end]
+    fixture_root = tmp_path / runner.replace("/", "_")
+    migrations_dir = fixture_root / "db/migrations"
+    migrations_dir.mkdir(parents=True)
+    for migration in FG2_SITEMAP_CONTINUATION_MIGRATIONS:
+        shutil.copyfile(ROOT / "db/migrations" / f"{migration}.sql", migrations_dir / f"{migration}.sql")
+    script = "\n".join((
+        "set -euo pipefail",
+        f"ROOT={str(fixture_root)!r}",
+        "fail() { printf 'fail:%s:%s\\n' \"$1\" \"$2\" >&2; return 1; }",
+        function,
+        *(
+            f"assert_sitemap_migration_pin '{migration}' '{digest}'"
+            for migration, digest in FG2_SITEMAP_CONTINUATION_MIGRATION_SHA256.items()
+        ),
+    ))
+    accepted = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+
+    tampered = fixture_root / "db/migrations" / f"{FG2_SITEMAP_CONTINUATION_MIGRATIONS[-1]}.sql"
+    tampered.write_text(tampered.read_text(encoding="utf-8") + "\n-- local pin drift\n", encoding="utf-8")
+    rejected = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
     assert rejected.returncode != 0
 
 
@@ -758,11 +1265,22 @@ def test_actual_workflow_preflight_rejects_changed_h3_sql(isolated_manifest_tree
     assert run_workflow_manifest_preflight(isolated_manifest_tree, "h3-editorial-expand").returncode != 0
 
 
+@pytest.mark.parametrize("migration_name", FG2_SITEMAP_CONTINUATION_MIGRATIONS)
+def test_sitemap_continuation_manifest_rejects_sql_pin_drift(
+    isolated_manifest_tree: Path,
+    migration_name: str,
+) -> None:
+    path = isolated_manifest_tree / "db/migrations" / f"{migration_name}.sql"
+    path.write_text(path.read_text(encoding="utf-8") + "\n-- unauthorized drift\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="hash differs from its pin"):
+        validate_fg2_sitemap_continuation_manifest_tree(isolated_manifest_tree / "db/migrations")
+
+
 def test_shared_manifest_registry_needs_only_standard_library() -> None:
     code = (
         "import sys; sys.path.insert(0, 'scripts'); "
         "from maintenance.pro_h3_migration_manifest import PRO_MIGRATION_MANIFESTS; "
-            "assert len(PRO_MIGRATION_MANIFESTS) == 9; "
+            "assert len(PRO_MIGRATION_MANIFESTS) == 10; "
         "assert not {'requests', 'dotenv', 'shared.db_client'} & sys.modules.keys()"
     )
     result = subprocess.run(
@@ -792,6 +1310,85 @@ def test_check_db_parity_has_h2_manifest_specific_contracts() -> None:
     assert "debe preservar lectura publica legacy de courses" in text
     assert "h2 contract debe retirar lectura publica directa de courses" in text
     assert "legacy_public_required" in text
+
+
+def test_sitemap_target_verify_checks_ledger_schema_acl_and_exact_rpc(monkeypatch) -> None:
+    expected_source = check_db_parity._expected_fg2_sitemap_schema_contract_source()
+    contract = {
+        "schema_version": 1,
+        "windows_table_exists": True,
+        "windows_state_nullable_jsonb": True,
+        "windows_id_primary_key": True,
+        "windows_id_institution_fk_cascade": True,
+        "windows_rls_enabled": True,
+        "windows_service_policy_exact": True,
+        "windows_service_role_select": True,
+        "windows_service_role_insert": True,
+        "windows_service_role_update": True,
+        "windows_service_role_delete": False,
+        "windows_anon_no_table_access": True,
+        "windows_authenticated_no_table_access": True,
+        "receipt_nullable_jsonb": True,
+        "receipt_object_check_validated": True,
+        "function": {
+            "identity_arguments": "",
+            "return_type": "jsonb",
+            "language": "sql",
+            "volatility": "s",
+            "security_definer": True,
+            "search_path": ["search_path=pg_catalog"],
+            "anon_can_execute": False,
+            "authenticated_can_execute": False,
+            "service_role_can_execute": True,
+            "source": expected_source,
+        },
+    }
+
+    class Response:
+        def __init__(self, status_code: int, body: dict | None = None) -> None:
+            self.status_code = status_code
+            self.body = body
+
+        def json(self):
+            return self.body
+
+    monkeypatch.setattr(
+        check_db_parity,
+        "service_select",
+        lambda *_args, **_kwargs: [{"name": name} for name in FG2_SITEMAP_CONTINUATION_MIGRATIONS],
+    )
+    monkeypatch.setattr(check_db_parity, "service_get", lambda *_args, **_kwargs: Response(200, contract))
+    monkeypatch.setattr(check_db_parity, "public_get", lambda *_args, **_kwargs: Response(403))
+
+    status, errors = check_db_parity.check_fg2_sitemap_continuation_manifest_contract(
+        object(), FG2_SITEMAP_CONTINUATION_MANIFEST_NAME
+    )
+    assert status == "OK", errors
+
+    contract["windows_service_role_delete"] = True
+    status, errors = check_db_parity.check_fg2_sitemap_continuation_manifest_contract(
+        object(), FG2_SITEMAP_CONTINUATION_MANIFEST_NAME
+    )
+    assert status == "ERROR"
+    assert any("DELETE" in error for error in errors)
+    contract["windows_service_role_delete"] = False
+    contract["function"] = dict(contract["function"], source="drifted schema function")
+    status, errors = check_db_parity.check_fg2_sitemap_continuation_manifest_contract(
+        object(), FG2_SITEMAP_CONTINUATION_MANIFEST_NAME
+    )
+    assert status == "ERROR"
+    assert any("cuerpo desplegado" in error for error in errors)
+
+    monkeypatch.setattr(
+        check_db_parity,
+        "service_select",
+        lambda *_args, **_kwargs: [{"name": FG2_SITEMAP_CONTINUATION_MIGRATIONS[0]}],
+    )
+    status, errors = check_db_parity.check_fg2_sitemap_continuation_manifest_contract(
+        object(), FG2_SITEMAP_CONTINUATION_MANIFEST_NAME
+    )
+    assert status == "ERROR"
+    assert any("faltantes" in error for error in errors)
 
 
 def test_fg2_schema_verify_is_separate_read_only_contract(monkeypatch) -> None:
@@ -1182,7 +1779,36 @@ def test_h2_pro_preflight_report_outputs_jit_digest_contract() -> None:
     assert "assert_h2_expand_preapply_guard(db)" in read("scripts/maintenance/db_migrate.py")
     assert "h2_pro_preflight_report.py | tee h2-pro-preflight-report.json" in workflow
     assert "set -euo pipefail" in preflight_step
+    assert "id: h2_preflight" in preflight_step
+    assert "H2_EXPECTED_ELIGIBLE_COUNT" in preflight_step
+    assert "H2_EXPECTED_CURRENT_ELIGIBLE_COUNT" in preflight_step
+    assert "H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST" in preflight_step
+    assert "H2_EXPECTED_COHORT_DIGEST" not in preflight_step
+    assert "h2_apply_lane={lane}" in preflight_step
+    assert "h2_apply_lane: ${{ steps.h2_preflight.outputs.h2_apply_lane }}" in workflow
+    assert "additive_verifier_only" in text
     assert "Upload H2 Pro preflight report" in workflow
+
+
+def test_h2_workflow_keeps_report_current_digest_separate_from_apply_and_verify_history() -> None:
+    workflow = read(".github/workflows/db-sync-to-pro.yml")
+    report_step = workflow.split("      - name: H2 Pro preflight digest report", 1)[1].split(
+        "      - name: Report pending migrations dry-run", 1
+    )[0]
+    apply_step = workflow.split("      - name: Apply migrations to Pro", 1)[1].split(
+        "  verify:", 1
+    )[0]
+    verify_step = workflow.split("      - name: Run target schema check", 1)[1].split(
+        "      - name: Report target schema result", 1
+    )[0]
+
+    assert "H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST: ${{ inputs.h2_expected_current_eligible_digest }}" in report_step
+    assert "H2_EXPECTED_COHORT_DIGEST" not in report_step
+    assert "H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST: ${{ inputs.h2_expected_current_eligible_digest }}" in apply_step
+    assert "H2_EXPECTED_COHORT_DIGEST: ${{ inputs.h2_expected_cohort_digest }}" in apply_step
+    assert "H2_EXPECTED_COHORT_DIGEST: ${{ inputs.h2_expected_cohort_digest }}" in verify_step
+    assert "H2_EXPECTED_CURRENT_ELIGIBLE_DIGEST" not in verify_step
+    assert "h2_expected_current_eligible_digest:" in workflow
 
 
 def test_h2_pro_expand_reconciles_empty_legacy_crawler_exclusions_drift() -> None:

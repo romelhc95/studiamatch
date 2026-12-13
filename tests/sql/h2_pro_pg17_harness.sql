@@ -237,11 +237,11 @@ END;
 $$;
 
 \ir ../../db/migrations/20260827_h2_pro_enable_legacy_cohort_rls.sql
-\ir ../../db/migrations/20261206_h2_pro_verify_current_observation.sql
 
 -- h2_current_observation_identity_case
 -- A live current observation may differ from the immutable historical cohort.
--- New pending-review rows and inactive legacy rows remain excluded from the view.
+-- Establish the observed 224 historical / 224 eligible / 222 direct-public state
+-- before installing the additive verifier.
 UPDATE public.courses
    SET is_active = false
  WHERE id IN (
@@ -261,6 +261,32 @@ INSERT INTO public.course_editorial_state (course_id, editorial_status, quality_
 VALUES
     ('40000000-0000-0000-0000-000000000001', 'pending_review', 'complete', 'unknown'),
     ('40000000-0000-0000-0000-000000000002', 'pending_review', 'complete', 'unknown');
+
+-- The installed legacy verifier rejects this state because it requires the
+-- effective view to equal the frozen 224. The additive migration instead
+-- validates frozen metadata transactionally and installs a verifier that
+-- checks current effective visibility without rewriting the historical cohort.
+DO $$
+DECLARE
+    frozen_digest TEXT;
+    observed_error TEXT;
+BEGIN
+    SELECT max(snapshot_ids_sha256)
+      INTO frozen_digest
+      FROM private.h2_legacy_public_course_cohort;
+    BEGIN
+        PERFORM public.h2_verify_expand_compat(224, frozen_digest);
+        RAISE EXCEPTION 'legacy verifier unexpectedly accepted 224/224/222';
+    EXCEPTION WHEN OTHERS THEN
+        GET STACKED DIAGNOSTICS observed_error = MESSAGE_TEXT;
+        IF observed_error NOT LIKE 'H2 count mismatch: expected 224, cohort 224, effective 222%' THEN
+            RAISE;
+        END IF;
+    END;
+END;
+$$;
+
+\ir ../../db/migrations/20261206_h2_pro_verify_current_observation.sql
 
 DO $$
 DECLARE

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import importlib
 import json
+from datetime import datetime, timezone
 from urllib.parse import urlsplit
 import os
 import runpy
@@ -78,6 +79,156 @@ def assert_current_selection(plan: dict, rows: list[dict], allowed_hosts: set[st
             if urlsplit(url).hostname not in allowed_hosts:
                 raise SystemExit("phase=selection_pre_egress|result=FAIL|code=host_not_authorized")
     print("phase=selection_pre_egress|result=PASS|clock=runtime_current|external_requests=0")
+
+
+def explicit_fixture_selector_context() -> tuple[datetime, dict]:
+    """Load the exact as-of already bound into an offline selector artifact."""
+    if (
+        os.environ.get("FG2_FIXTURE_SELECTOR_CLOCK_MODE") != "explicit_as_of"
+        or os.environ.get("FG2_OFFLINE_FULL_REHEARSAL") != "1"
+        or os.environ.get("FG2_LOCAL_FIXTURE_PROFILE_ONLY") != "1"
+        or os.environ.get("FG2_REAL_SERVICE_REHEARSAL") == "1"
+        or os.environ.get("FG2_REAL_EGRESS_MODE") == "1"
+        or os.environ.get("FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY") != "1"
+        or os.environ.get("GITHUB_EVENT_NAME") != "schedule"
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+    ):
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_clock_not_offline_scoped")
+    selector_path = os.environ.get("FG2_FIXTURE_EXPECTED_SELECTOR", "")
+    source = Path(selector_path)
+    if not source.is_absolute() or source.is_symlink() or not source.is_file():
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_selector_path_invalid")
+    try:
+        plan = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_selector_unreadable") from None
+    clock = plan.get("fixture_clock") if isinstance(plan, dict) else None
+    requested = os.environ.get("FG2_FIXTURE_SELECTOR_AS_OF", "")
+    if (
+        not isinstance(clock, dict)
+        or clock.get("mode") != "fixture_three_day_window_after_previous_selected_harvest"
+        or not isinstance(clock.get("as_of"), str)
+        or requested != clock.get("as_of")
+    ):
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_selector_clock_binding_mismatch")
+    try:
+        as_of = datetime.fromisoformat(requested.replace("Z", "+00:00"))
+    except ValueError:
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_selector_clock_invalid") from None
+    if as_of.tzinfo is None or as_of.utcoffset() != timezone.utc.utcoffset(as_of):
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_selector_clock_not_utc")
+    return as_of, plan
+
+
+def assert_fixture_expected_selection(plan: dict, rows: list[dict]) -> None:
+    """Fail before harvest if runtime selection differs from the captured plan."""
+    selected = plan.get("selected") if isinstance(plan, dict) else None
+    if not isinstance(selected, list) or not selected:
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_selector_sources_missing")
+
+    def expected_binding(items):
+        return [
+            (
+                str(item.get("institution_id") or "").lower(),
+                item.get("slug"),
+                item.get("profile_sha256"),
+                item.get("seed_sha256"),
+                item.get("seed_urls"),
+            )
+            for item in items
+        ]
+
+    def runtime_binding(items):
+        return [
+            (
+                str(item.get("id") or "").lower(),
+                item.get("slug"),
+                item.get("_controlled_profile_sha256"),
+                item.get("_controlled_seed_sha256"),
+                item.get("_controlled_seed_urls"),
+            )
+            for item in items
+        ]
+
+    if expected_binding(selected) != runtime_binding(rows):
+        raise SystemExit("phase=selection_pre_egress|result=FAIL|code=natural_selection_drift")
+    clock = plan.get("fixture_clock") if isinstance(plan, dict) else None
+    as_of = clock.get("as_of", "not_applicable") if isinstance(clock, dict) else "not_applicable"
+    print(
+        "phase=selection_pre_egress|result=PASS|clock=explicit_as_of"
+        f"|selected_sources={len(rows)}|as_of={as_of}"
+        "|external_requests=0"
+    )
+
+
+def write_fixture_selection_evidence(plan: dict, rows: list[dict]) -> None:
+    """Persist a private, pre-egress binding after the natural selector matches."""
+    destination_text = os.environ.get("FG2_FIXTURE_SELECTOR_EVIDENCE_PATH", "")
+    selector_text = os.environ.get("FG2_FIXTURE_EXPECTED_SELECTOR", "")
+    destination = Path(destination_text)
+    selector_path = Path(selector_text)
+    if (
+        not destination.is_absolute()
+        or destination.is_symlink()
+        or destination.exists()
+        or not selector_path.is_absolute()
+        or selector_path.is_symlink()
+        or not selector_path.is_file()
+    ):
+        raise SystemExit("phase=selection_pre_egress_evidence|result=FAIL|code=output_or_selector_path_invalid")
+    clock = plan.get("fixture_clock")
+    planned_selected = plan.get("selected")
+    selected_ids = [str(row.get("id") or "").lower() for row in rows]
+    planned_ids = [
+        str(row.get("institution_id") or "").lower()
+        for row in planned_selected
+        if isinstance(row, dict)
+    ] if isinstance(planned_selected, list) else []
+    if (
+        not isinstance(clock, dict)
+        or not isinstance(clock.get("as_of"), str)
+        or clock.get("as_of") != plan.get("selector_profile_snapshot_at")
+        or not selected_ids
+        or selected_ids != planned_ids
+        or any(not value for value in selected_ids)
+        or len(set(selected_ids)) != len(selected_ids)
+    ):
+        raise SystemExit("phase=selection_pre_egress_evidence|result=FAIL|code=runtime_selection_identity_invalid")
+    selector_sha = hashlib.sha256(selector_path.read_bytes()).hexdigest()
+    binding_payload = {
+        "as_of": clock["as_of"],
+        "schema_version": 2,
+        "selected_source_ids": selected_ids,
+        "selector_sha256": selector_sha,
+    }
+    binding_raw = json.dumps(
+        binding_payload, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    evidence = {
+        "schema_version": 2,
+        "result": "PASS",
+        "clock_mode": "explicit_as_of",
+        "external_requests": 0,
+        "as_of": clock["as_of"],
+        "selected_source_ids": selected_ids,
+        "selector_sha256": selector_sha,
+        "selection_binding_algorithm": "sha256-canonical-json-v1",
+        "selection_binding_sha256": hashlib.sha256(binding_raw).hexdigest(),
+    }
+    raw = (json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except OSError:
+        raise SystemExit("phase=selection_pre_egress_evidence|result=FAIL|code=output_create_failed") from None
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(raw)
+        handle.flush()
+        os.fsync(handle.fileno())
+    print(
+        "phase=selection_pre_egress_evidence|result=PASS|schema=2"
+        f"|selected_sources={len(selected_ids)}|selector_sha256={selector_sha}"
+        "|external_requests=0|mode=0600"
+    )
 
 
 def install_fixture_public_dns_map(namespace: dict):
@@ -154,6 +305,26 @@ def main() -> None:
                 entrypoint_main()
             finally:
                 restore_public_dns()
+        elif (
+            script_path.name == "master_orchestrator.py"
+            and os.environ.get("FG2_FIXTURE_SELECTOR_CLOCK_MODE") == "explicit_as_of"
+        ):
+            as_of, plan = explicit_fixture_selector_context()
+            namespace = runpy.run_path(str(script_path), run_name="fg2_fixture_explicit_selector_clock")
+            entrypoint = namespace["main"]
+            original = entrypoint.__globals__["get_institutions"]
+
+            def select_at_bound_as_of(*args, **kwargs):
+                if kwargs.get("now") not in (None, as_of):
+                    raise SystemExit("phase=selection_pre_egress|result=FAIL|code=fixture_selector_clock_override_conflict")
+                kwargs["now"] = as_of
+                rows = original(*args, **kwargs)
+                assert_fixture_expected_selection(plan, rows)
+                write_fixture_selection_evidence(plan, rows)
+                return rows
+
+            entrypoint.__globals__["get_institutions"] = select_at_bound_as_of
+            raise SystemExit(entrypoint())
         elif script_path.name == "master_orchestrator.py" and os.environ.get("FG2_REAL_EGRESS_MODE") == "1":
             plan = json.loads(Path(os.environ["FG2_291_SELECTOR"]).read_text())
             allowed = set(os.environ["FG2_REAL_WEB_HOSTS"].split(","))
