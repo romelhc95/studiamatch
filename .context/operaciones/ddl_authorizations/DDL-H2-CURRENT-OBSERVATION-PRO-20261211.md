@@ -2,9 +2,9 @@
 
 Status: APPROVED_FOR_PRODUCTION_DDL
 Authorized manifest: h2-expand-compat
-Authorized payload SHA: d27044942a5f9d7704f9159f4b476c1e27ec8598
+Authorized payload SHA: c70f9ad4bf5fa17ddfc8a3a27a9af5bfc46d836f
 Authorized base SHA: d27044942a5f9d7704f9159f4b476c1e27ec8598
-Authorized non-auth digest SHA256: sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945
+Authorized non-auth digest SHA256: sha256:2cbdd74afdfb42b9466465ea2106be6b9113c951809a6033ddd9514df138205b
 H2 expected eligible count: 224
 H2 expected cohort digest: sha256:c217dbffc9d50cca0e1f111fcddf1268db9a34e8671a409f3663dcfff1d735e9
 H2 current eligible count: 224
@@ -15,7 +15,7 @@ Pro apply gate: APPLY_REQUIRES_WORKFLOW_DISPATCH_PRODUCTION_ENVIRONMENT_APPROVAL
 
 ## Alcance de este registro
 
-Este registro vincula exclusivamente el manifiesto `h2-expand-compat`, el payload certificado `d27044942a5f9d7704f9159f4b476c1e27ec8598`, la observación de cohorte indicada arriba y la migración `20261206_h2_pro_verify_current_observation.sql` con el pin SHA-256 exacto. No autoriza otras migraciones, cambios de filas, writers, schedules, flags ni despliegues.
+Este registro vincula exclusivamente el manifiesto `h2-expand-compat`, el payload documental `c70f9ad4bf5fa17ddfc8a3a27a9af5bfc46d836f` sobre la base certificada `d27044942a5f9d7704f9159f4b476c1e27ec8598`, la observación de cohorte indicada arriba y la migración `20261206_h2_pro_verify_current_observation.sql` con el pin SHA-256 exacto. No autoriza otras migraciones, cambios de filas, writers, schedules, flags ni despliegues.
 
 El Report-only #109 observó `224` elegibles, `missing=2`, `unexpected=0`, la migración indicada como única pendiente y cero migraciones aplicadas. Sus valores son evidencia del Report, no una afirmación de estado actual de Pro; el workflow debe revalidar refs, pin, ledger y digest al ejecutar cualquier operación posterior.
 

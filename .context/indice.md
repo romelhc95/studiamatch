@@ -86,6 +86,7 @@ Las fichas explican el módulo; el [registro verificable de fuentes](trazabilida
 - [Paquete local de FG2 fill-only y lote ordinario](operaciones/fg2_fill_only_general_recovery_pilot_2026-11-28.md) separa el piloto `mode` de la corrida ordinaria y mantiene DML/proveedores en gates posteriores.
 - [Uso, precedencia y compatibilidad de campos FG2](evidencia/fg2_field_use_review_2026-12-01.md) documenta productores/consumidores, identidad, gates, límites y snapshots editoriales sin proponer retiros de columnas.
 - [Registro DML FG2 fill-only de Data Analytics](operaciones/dml_authorizations/FG2-FILL-DML-MODE-DATA-ANALYTICS-20261129.md) conserva el payload exacto en estado `PENDING_HUMAN_APPROVAL`; no acredita autorización ni ejecución.
+- [Autorización JIT H2 de observación vigente](operaciones/ddl_authorizations/DDL-H2-CURRENT-OBSERVATION-PRO-20261211.md) registra el alcance aprobado para una única migración; no ejecuta Apply ni Verify.
 
 ## Recorridos para cambios comunes
 
