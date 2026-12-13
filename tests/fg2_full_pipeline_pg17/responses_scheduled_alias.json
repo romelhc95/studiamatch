@@ -1,0 +1,65 @@
+{
+  "https://synthetic-alias.example/sitemap.xml": {
+    "status": 200,
+    "content_type": "application/xml; charset=utf-8",
+    "body": "<?xml version=\"1.0\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://synthetic-alias.example/programas/oferta-legacy/</loc></url><url><loc>https://synthetic-alias.example/programas/segunda-oferta/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-01/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-02/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-03/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-04/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-05/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-06/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-07/</loc></url><url><loc>https://synthetic-alias.example/programas/extra-08/</loc></url></urlset>"
+  },
+  "https://synthetic-alias.example/programas/oferta-legacy/": {
+    "status": 301,
+    "content_type": "text/html; charset=utf-8",
+    "headers": {
+      "location": "/programas/oferta/"
+    },
+    "body": ""
+  },
+  "https://synthetic-alias.example/programas/oferta/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética actualizada</title><meta name=\"description\" content=\"Programa sintético actualizado, duración 9 meses, modalidad virtual.\"><link rel=\"canonical\" href=\"https://synthetic-alias.example/programas/oferta/\"></head><body><main><h1>Oferta sintética actualizada</h1><p>Duración: 9 meses. Modalidad virtual. Inversión total S/ 1250.</p><h2>Requisitos</h2><p>Conocimientos básicos de hojas de cálculo.</p><h2>Objetivos</h2><p>Modelar datos y explicar resultados.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/segunda-oferta/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Segunda oferta sintética</title><meta name=\"description\" content=\"Oferta sintética independiente, duración 4 meses, modalidad híbrida.\"></head><body><main><h1>Segunda oferta sintética</h1><p>Duración: 4 meses. Modalidad híbrida. Inversión total S/ 900.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-01/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 01</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 01</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-02/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 02</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 02</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-03/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 03</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 03</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-04/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 04</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 04</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-05/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 05</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 05</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-06/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 06</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 06</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-07/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 07</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 07</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  },
+  "https://synthetic-alias.example/programas/extra-08/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Oferta sintética extra 08</title><meta name=\"description\" content=\"Programa sintético independiente, duración 6 meses, modalidad virtual.\"></head><body><main><h1>Oferta sintética extra 08</h1><p>Duración: 6 meses. Modalidad virtual. Inversión total S/ 1000.</p><h2>Requisitos</h2><p>Conocimientos básicos.</p><h2>Objetivos</h2><p>Completar un proyecto aplicado.</p></main></body></html>"
+  }
+}

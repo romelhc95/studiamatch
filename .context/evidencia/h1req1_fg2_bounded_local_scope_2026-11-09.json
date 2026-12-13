@@ -154,6 +154,22 @@
       {
         "path": "tests/test_supabase_credentials_contract.py",
         "status": "included"
+      },
+      {
+        "path": "tests/fg2_full_pipeline_pg17/apply_capture_overlay.py",
+        "status": "included"
+      },
+      {
+        "path": "tests/fg2_full_pipeline_pg17/apply_marketing_capture_overlay.py",
+        "status": "included"
+      },
+      {
+        "path": "tests/fg2_full_pipeline_pg17/capture_sitemap_window_state.py",
+        "status": "included"
+      },
+      {
+        "path": "tests/test_fg2_marketing_capture_overlay.py",
+        "status": "included"
       }
     ]
   },

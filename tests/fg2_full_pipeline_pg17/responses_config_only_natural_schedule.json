@@ -1,0 +1,12 @@
+{
+  "https://synthetic-alias.example/sitemap.xml": {
+    "status": 200,
+    "content_type": "application/xml; charset=utf-8",
+    "body": "<?xml version=\"1.0\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://synthetic-alias.example/programas/analitica-operativa/</loc></url></urlset>"
+  },
+  "https://synthetic-alias.example/programas/analitica-operativa/": {
+    "status": 200,
+    "content_type": "text/html; charset=utf-8",
+    "body": "<!doctype html><html><head><title>Analítica operativa sintética</title><meta name=\"description\" content=\"Programa sintético de analítica operativa, duración 8 meses y modalidad virtual.\"><link rel=\"canonical\" href=\"https://synthetic-alias.example/programas/analitica-operativa/\"></head><body><main><h1>Analítica operativa sintética</h1><p>Duración: 8 meses. Modalidad virtual. Inversión total S/ 1100.</p><h2>Requisitos</h2><p>Conocimientos básicos de estadística.</p><h2>Objetivos</h2><p>Interpretar indicadores y comunicar hallazgos.</p></main></body></html>"
+  }
+}

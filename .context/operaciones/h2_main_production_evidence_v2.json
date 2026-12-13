@@ -1,0 +1,58 @@
+{
+  "current_verification": {
+    "advisors": {
+      "blocking_high_critical": 0,
+      "performance_sha256": "64b09008c8ba20e38f69e587f2365709d2ec2943826dd2e212db22aa3ac326a5",
+      "security_sha256": "47f4e740dc38178403512ea2c294924d47894578d9bb33e82ab35f04903087de"
+    },
+    "apply_authorized": false,
+    "apply_job_conclusion": "success",
+    "apply_migration_step_conclusion": "skipped",
+    "apply_mode": "verify_noop",
+    "apply_noop_step_conclusion": "success",
+    "backup_pitr_verified": false,
+    "branch": "certificacion",
+    "branch_head_sha": "dd7024435abcd31a2a7125dc7fa1a9f20ed99c59",
+    "candidate_sha": "dd7024435abcd31a2a7125dc7fa1a9f20ed99c59",
+    "ddl_authorization_id": "",
+    "event": "workflow_dispatch",
+    "expected_cohort_digest": "sha256:c217dbffc9d50cca0e1f111fcddf1268db9a34e8671a409f3663dcfff1d735e9",
+    "expected_eligible_count": 224,
+    "historical_payload_reference_sha": "17d2d9b57fe9e5f32430a83ec843a3c3df9baa3b",
+    "manifest": "h2-expand-compat",
+    "operation": "verify",
+    "project_ref": "xwhtiqmboljkshrtviyw",
+    "report_job_conclusion": "success",
+    "report_pending_count": 0,
+    "run_id": 49173584365,
+    "schema": "h2-current-verification-attestation-v2",
+    "verify_contract_conclusion": "success",
+    "workflow_name": "DB Sync to Production"
+  },
+  "durable_attestation": {
+    "format": "versioned-sanitized-attestation-v2",
+    "path": ".context/operaciones/h2_main_production_evidence_v2.json",
+    "sha256": "e3358c9a03cdd0e8552bf031263ddc16beaea737ac284c30501afb3bdb35e7cf"
+  },
+  "historical_installation": {
+    "artifact": {
+      "availability": "expired_unavailable",
+      "bytes_recovered": false,
+      "id": 13481325792,
+      "name": "h2-production-expand-verify-17d2d9b57fe9e5f32430a83ec843a3c3df9baa3b",
+      "retention_days": 30,
+      "sha256": "7d370b48fb23a563a3ca3b9c51406b1b4bbaa5278f39fca2409bf4b97cb85a45"
+    },
+    "record_path": ".context/operaciones/h2_main_production_expand_evidence.json",
+    "record_sha256": "7082bb5a19f08a10f56cfb0d1198bb38021d575d05e18c144f81e799aed252f9",
+    "verified_main_boundary_sha": "646f14afa845ea3200f40ce919e273f090059c63"
+  },
+  "schema": "h2-main-production-evidence-v2",
+  "source_artifact": {
+    "format": "sanitized-v2-live-artifact",
+    "id": 16702441451,
+    "name": "h2-production-expand-verify-v2-dd7024435abcd31a2a7125dc7fa1a9f20ed99c59-49173584365",
+    "retention_days": 90,
+    "sha256": "6805b882a6dc966760500a6d22c2a2f2a91ad8696baac15a106d3b16d757499c"
+  }
+}

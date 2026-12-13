@@ -6,6 +6,9 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
@@ -25,18 +28,22 @@ from scripts.core.fg2_bounded_run import (
     SourceBlocked,
     UnsafePublicTarget,
     append_manifest_entry,
+    append_manifest_alias_resolution,
     append_manifest_blocker,
+    append_manifest_discovery_row,
     cleansed_url_sha256,
     cleansed_url_sha256_for_record,
     initialize_manifest,
     manifest_file_sha256,
     load_manifest_b64,
     require_manifest_sha256,
+    scheduled_alias_identity_binding,
     stable_json_sha256,
     uuid_in_filter,
     update_manifest_institution,
     update_manifest_origin_state,
     url_sha256,
+    _canonical_request_url,
     public_url_resolve_entry,
     parse_retry_after,
     profile_gate_enabled,
@@ -46,6 +53,8 @@ from scripts.core.fg2_bounded_run import (
     validate_fg2_profile_runtime_contract,
     validate_harvester_run_mode,
 )
+from scripts.shared.utils import normalize_url
+from tests.fg2_full_pipeline_pg17.validate_offline_captured_response_map import lookup_captured_route
 
 
 INSTITUTION_ID = "00000000-0000-0000-0000-000000000001"
@@ -296,6 +305,220 @@ def test_redirect_and_retry_requests_are_counted_and_retry_after_is_respected() 
         assert session.calls[2][1] - session.calls[1][1] >= 7
 
     asyncio.run(scenario())
+
+
+def test_request_budget_attaches_only_digest_bound_redirect_hops_to_final_response() -> None:
+    async def scenario() -> None:
+        clock = FakeClock()
+        requested = "https://synthetic.example/legacy"
+        redirected = "https://synthetic.example/canonical"
+        location = "/canonical"
+        session = FakeSession(clock, [
+            FakeResponse(301, {"Location": location}, url=requested),
+            FakeResponse(200, {}, url=redirected),
+        ])
+        budget = make_budget(clock)
+
+        response = await budget.get(session, requested)
+
+        observation = response._fg2_redirect_observation
+        assert observation == {
+            "schema_version": 2,
+            "requested_url_sha256": url_sha256(requested),
+            "final_url_sha256": url_sha256(redirected),
+            "requested_identity_url_sha256": url_sha256(requested),
+            "final_identity_url_sha256": url_sha256(redirected),
+            "hops": [{
+                "from_url_sha256": url_sha256(requested),
+                "status_code": 301,
+                "location_sha256": hashlib.sha256(location.encode("utf-8")).hexdigest(),
+                "to_url_sha256": url_sha256(redirected),
+            }],
+        }
+        assert budget.http_requests == 2
+        assert [call[0] for call in session.calls] == [requested, redirected]
+
+    asyncio.run(scenario())
+
+
+def test_redirect_evidence_keeps_raw_location_transport_target_and_staging_identity_distinct() -> None:
+    async def scenario() -> None:
+        clock = FakeClock()
+        requested = "https://www.certus.edu.pe/curso/programa-cajero-de-tienda"
+        raw_location = "https://www.certus.edu.pe/curso/certificacion-cajero-financiero-y-comercial/"
+        transport_target = _canonical_request_url(raw_location)
+        normalized_staging_identity = normalize_url(transport_target)
+        session = FakeSession(clock, [
+            FakeResponse(301, {"Location": raw_location}, url=requested),
+            FakeResponse(200, {}, url=transport_target),
+        ])
+        budget = make_budget(clock, allowed_urls=[requested, normalized_staging_identity])
+
+        response = await budget.get(session, requested)
+
+        observation = response._fg2_redirect_observation
+        assert observation["requested_url_sha256"] == url_sha256(requested)
+        assert observation["hops"] == [{
+            "from_url_sha256": url_sha256(requested),
+            "status_code": 301,
+            "location_sha256": hashlib.sha256(raw_location.encode("utf-8")).hexdigest(),
+            "to_url_sha256": url_sha256(transport_target),
+        }]
+        assert observation["final_url_sha256"] == url_sha256(transport_target)
+        assert transport_target.endswith("/")
+        assert normalized_staging_identity == transport_target.rstrip("/")
+        assert url_sha256(transport_target) != url_sha256(normalized_staging_identity)
+        assert [call[0] for call in session.calls] == [requested, transport_target]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("request_url", "captured_url", "captured_sha256"),
+    [
+        (
+            "https://www.certus.edu.pe/curso/gestion-de-creditos-y-cobranzas",
+            "https://www.certus.edu.pe/curso/gestion-de-creditos-y-cobranzas/",
+            "2e15f37c72ea41e2402317bae348021b996fbc1fdf1fc7cae14e325b35e812b0",
+        ),
+        (
+            "https://www.certus.edu.pe/curso/programa-cajero-de-tienda",
+            "https://www.certus.edu.pe/curso/programa-cajero-de-tienda/",
+            "290d46c8e37d72362d2967a5f5060aaec572e2a493f7e6200a07f12fdc02b5db",
+        ),
+    ],
+)
+def test_strict_retained_replay_requires_exact_path_variant(
+    request_url: str, captured_url: str, captured_sha256: str
+) -> None:
+    route = {"status": 301, "headers": {"location": captured_url}, "certus_capture": True}
+    routes = {captured_url: route}
+
+    request_key, capture_key, value, error = lookup_captured_route(
+        request_url, routes, require_exact_url=True
+    )
+    assert request_key == request_url
+    assert capture_key is None
+    assert value is None
+    assert error == "exact_capture_missing"
+
+    request_key, capture_key, value, error = lookup_captured_route(
+        captured_url, routes, require_exact_url=True
+    )
+    assert request_key == captured_url
+    assert capture_key == captured_url
+    assert value == route
+    assert error is None
+    assert hashlib.sha256(captured_url.encode("utf-8")).hexdigest() == captured_sha256
+
+    # The old convenience fallback remains available only to non-strict test fixtures.
+    _request_key, legacy_capture_key, legacy_value, legacy_error = lookup_captured_route(
+        request_url, routes, require_exact_url=False
+    )
+    assert legacy_capture_key == captured_url
+    assert legacy_value == route
+    assert legacy_error is None
+
+
+def test_strict_retained_replay_binds_redirect_location_transport_url_not_staging_identity() -> None:
+    canonical_transport_url = (
+        "https://www.certus.edu.pe/curso/certificacion-cajero-financiero-y-comercial/"
+    )
+    normalized_staging_identity = normalize_url(canonical_transport_url)
+    captured_body_route = {
+        "certus_capture": True,
+        "occurrences": [
+            {"status": 200, "body": "captured body occurrence one"},
+            {"status": 200, "body": "captured body occurrence two"},
+        ],
+    }
+    routes = {canonical_transport_url: captured_body_route}
+
+    request_key, capture_key, value, error = lookup_captured_route(
+        canonical_transport_url, routes, require_exact_url=True
+    )
+    assert request_key == canonical_transport_url
+    assert capture_key == canonical_transport_url
+    assert value == captured_body_route
+    assert error is None
+    assert hashlib.sha256(canonical_transport_url.encode("utf-8")).hexdigest() == (
+        "d37083fa30ad1224ad5528928c0c04060c1d8228fe38e981cb0e188e96d24e73"
+    )
+
+    request_key, capture_key, value, error = lookup_captured_route(
+        normalized_staging_identity, routes, require_exact_url=True
+    )
+    assert request_key == normalized_staging_identity
+    assert capture_key is None
+    assert value is None
+    assert error == "exact_capture_missing"
+    assert normalized_staging_identity == canonical_transport_url.rstrip("/")
+    assert hashlib.sha256(normalized_staging_identity.encode("utf-8")).hexdigest() == (
+        "bb8ecf5b58829c59959be4f1e9ee9447f77601511c1006fcfcd1894c1141d6c4"
+    )
+
+
+def test_sitecustomize_strict_replay_records_exact_capture_miss(tmp_path: Path) -> None:
+    alias_without_slash = "https://www.certus.edu.pe/curso/gestion-de-creditos-y-cobranzas"
+    alias_with_slash = alias_without_slash + "/"
+    canonical_with_slash = (
+        "https://www.certus.edu.pe/curso/certificacion-cajero-financiero-y-comercial/"
+    )
+    response_map = tmp_path / "responses.json"
+    event_log = tmp_path / "events.jsonl"
+    response_map.write_text(json.dumps({
+        alias_with_slash: {
+            "status": 301,
+            "content_type": "text/html",
+            "headers": {"location": canonical_with_slash},
+            "certus_capture": True,
+        },
+        canonical_with_slash: {
+            "status": 200,
+            "content_type": "text/html",
+            "body": "captured canonical transport body",
+            "certus_capture": True,
+        },
+    }), encoding="utf-8")
+    event_log.touch()
+    fixture_dir = Path(__file__).resolve().parent / "fg2_full_pipeline_pg17"
+    repo_root = Path(__file__).resolve().parents[1]
+    env = os.environ.copy()
+    env.update({
+        "FG2_FIXTURE_RESPONSE_FILE": str(response_map),
+        "FG2_FIXTURE_EVENT_LOG": str(event_log),
+        "FG2_FIXTURE_JWT_SECRET": "offline-test-secret-only",
+        "FG2_REPLAY_REQUIRE_EXACT_WEB_CAPTURE": "1",
+        "PYTHON_DOTENV_DISABLED": "1",
+        "PYTHONPATH": os.pathsep.join((
+            str(fixture_dir), str(repo_root / "scripts"), str(repo_root)
+        )),
+    })
+    code = (
+        "import os, sitecustomize; "
+        f"missing=sitecustomize._lookup_response({alias_without_slash!r}, boundary='harvester_budget', pinned=True); "
+        "assert missing.status_code == 599 and missing.text == 'exact captured URL missing'; "
+        f"exact=sitecustomize._lookup_response({alias_with_slash!r}, boundary='harvester_budget', pinned=True); "
+        "assert exact.status_code == 301; "
+        "os.environ.pop('FG2_REPLAY_REQUIRE_EXACT_WEB_CAPTURE', None); "
+        f"legacy=sitecustomize._lookup_response({alias_without_slash!r}, boundary='harvester_budget', pinned=True); "
+        "assert legacy.status_code == 301"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=repo_root,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+        timeout=30,
+    )
+    assert completed.returncode == 0, completed.stderr
+    events = [json.loads(line) for line in event_log.read_text(encoding="utf-8").splitlines()]
+    assert events[0]["boundary"] == "captured_web_exact_url_miss"
+    assert events[0]["status"] == 599
+    assert events[0]["path"] == "/curso/gestion-de-creditos-y-cobranzas"
+    assert [event["status"] for event in events] == [599, 301, 301]
 
 
 def test_transient_transport_error_recovers_on_a_later_attempt() -> None:
@@ -955,12 +1178,21 @@ def test_manifest_rejects_hash_drift_unknown_ids_and_non_candidate_limits(tmp_pa
         FG2CohortManifest.load(path, expected_sha256=digest)
 
 
-@pytest.mark.parametrize("result", ["preflight_passed", "no_op", "failed"])
-def test_manifest_rejects_downstream_entries_without_a_harvest_result(result: str) -> None:
+@pytest.mark.parametrize(
+    ("result", "expected_error"),
+    [
+        ("preflight_passed", "not eligible for downstream work"),
+        ("no_op", "NOOP must include a justified successful-fetch reason"),
+        ("failed", "not eligible for downstream work"),
+    ],
+)
+def test_manifest_rejects_downstream_entries_without_a_harvest_result(
+    result: str, expected_error: str
+) -> None:
     payload = _manifest_payload()
     payload["institutions"][0]["result"] = result
 
-    with pytest.raises(InvalidControlledRun, match="not eligible for downstream work"):
+    with pytest.raises(InvalidControlledRun, match=expected_error):
         FG2CohortManifest.from_payload(payload)
 
 
@@ -1017,6 +1249,110 @@ def test_manifest_rejects_duplicate_and_out_of_cohort_records(tmp_path: Path) ->
         )
 
 
+def test_manifest_binds_lineage_resolved_staging_aliases_and_rejects_unsafe_repeats(tmp_path: Path) -> None:
+    path = tmp_path / "fg2_alias_resolution.json"
+    initialize_manifest(
+        path,
+        run_id="123456789",
+        run_attempt=1,
+        source_sha=SOURCE_SHA,
+        institutions=[{
+            "institution_id": INSTITUTION_ID,
+            "profile_sha256": "b" * 64,
+            "seed_sha256": "c" * 64,
+            "http_requests": 0,
+            "unique_urls": 0,
+            "result": "preflight_passed",
+        }],
+    )
+    resolution = {
+        "institution_id": INSTITUTION_ID,
+        "url_sha256": "d" * 64,
+        "selected_staging_id": STAGING_ID,
+        "ignored_staging_ids": ["40000000-0000-0000-0000-000000000002"],
+        "basis": "unique_complete_downstream_lineage",
+        "cleansed_id": "50000000-0000-0000-0000-000000000001",
+        "enriched_id": "60000000-0000-0000-0000-000000000001",
+        "course_id": "70000000-0000-0000-0000-000000000001",
+    }
+
+    append_manifest_alias_resolution(path, resolution)
+    accepted = FG2CohortManifest.load(path, allow_empty=True)
+    assert accepted.payload["resolved_staging_aliases"] == [resolution]
+    assert append_manifest_alias_resolution(path, resolution) == manifest_file_sha256(path)
+    append_manifest_discovery_row(path, {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": STAGING_ID,
+        "url_sha256": "e" * 64,
+        "initial_status": "processed",
+        "content_sha256": "a" * 64,
+        "kind": "refresh_existing",
+        "course_id": resolution["course_id"],
+    })
+    append_manifest_entry(path, {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": STAGING_ID,
+        "course_id": resolution["course_id"],
+        "url_sha256": "e" * 64,
+        "cleansed_url_sha256": "f" * 64,
+        "content_sha256": "b" * 64,
+        "kind": "refresh_existing",
+    })
+    accepted_refresh = FG2CohortManifest.load(path, allow_empty=True)
+    assert accepted_refresh.staging_ids == (STAGING_ID,)
+
+    payload = json.loads(json.dumps(accepted_refresh.payload))
+    payload["entries"][0]["course_id"] = "70000000-0000-0000-0000-000000000099"
+    with pytest.raises(InvalidControlledRun, match="selected entry changed course lineage"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = json.loads(json.dumps(accepted_refresh.payload))
+    ignored_id = resolution["ignored_staging_ids"][0]
+    payload["discovery_rows"].append({
+        "institution_id": INSTITUTION_ID,
+        "staging_id": ignored_id,
+        "url_sha256": "1" * 64,
+        "initial_status": "processed",
+        "content_sha256": "2" * 64,
+        "kind": "refresh_existing",
+        "course_id": resolution["course_id"],
+    })
+    payload["entries"].append({
+        "institution_id": INSTITUTION_ID,
+        "staging_id": ignored_id,
+        "course_id": resolution["course_id"],
+        "url_sha256": "1" * 64,
+        "cleansed_url_sha256": "2" * 64,
+        "content_sha256": "3" * 64,
+        "kind": "refresh_existing",
+    })
+    with pytest.raises(InvalidControlledRun, match="repeats a protected identity"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = dict(accepted_refresh.payload)
+    payload["resolved_staging_aliases"] = [
+        {**resolution, "basis": "first_row_wins"}
+    ]
+    with pytest.raises(InvalidControlledRun, match="evidence is malformed"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+    payload = dict(accepted_refresh.payload)
+    payload["resolved_staging_aliases"] = [resolution, dict(resolution)]
+    with pytest.raises(InvalidControlledRun, match="repeats a protected identity"):
+        FG2CohortManifest.from_payload(payload, allow_empty=True)
+
+
+def test_manifest_rejects_noop_without_successful_request_evidence() -> None:
+    payload = _manifest_payload()
+    payload["institutions"][0].update({
+        "result": "no_op",
+        "result_reason": "successful_fetch_no_new_course_rows",
+        "http_requests": 0,
+    })
+    with pytest.raises(InvalidControlledRun, match="successful source outcome requires HTTP and URL progress"):
+        FG2CohortManifest.from_payload(payload)
+
+
 def _eligible_institution_and_profile() -> tuple[dict, dict]:
     return (
         {
@@ -1057,6 +1393,50 @@ def test_profile_preflight_checks_all_gates_and_normalizes_seeds_without_network
     profile_as_json["seed_urls"] = json.dumps(profile["seed_urls"])
     json_result = validate_controlled_profile(institution, profile_as_json)
     assert json_result["profile_sha256"] == result["profile_sha256"]
+
+
+def test_scheduled_alias_decision_digest_is_bound_to_profile_only_for_scheduled_runs() -> None:
+    institution, profile = _eligible_institution_and_profile()
+    baseline = validate_controlled_profile(institution, profile, scheduled_cohort=True)
+    decision_a = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="a" * 64
+    )
+    decision_b = validate_controlled_profile(
+        institution, profile, scheduled_cohort=True, scheduled_alias_decisions_sha256="b" * 64
+    )
+
+    assert baseline["profile_sha256"] != decision_a["profile_sha256"]
+    assert decision_a["profile_sha256"] != decision_b["profile_sha256"]
+    assert decision_a["seed_sha256"] == decision_b["seed_sha256"] == baseline["seed_sha256"]
+    with pytest.raises(InvalidControlledRun, match="scheduled alias decision binding is invalid"):
+        validate_controlled_profile(
+            institution, profile, scheduled_alias_decisions_sha256="a" * 64
+        )
+
+
+def test_scheduled_alias_identity_binding_survives_refresh_state_but_not_identity_drift() -> None:
+    row = {
+        "id": "40000000-0000-0000-0000-000000000021",
+        "institution_id": INSTITUTION_ID,
+        "url": "https://institution.example/programs/offer",
+        "status": "processed",
+        "content_hash": "a" * 64,
+        "effective_url": "https://institution.example/programs/offer",
+        "canonical_url": "https://institution.example/programs/offer",
+    }
+    initial = scheduled_alias_identity_binding(row)
+    refreshed = scheduled_alias_identity_binding({
+        **row,
+        "status": "processed",
+        "content_hash": "b" * 64,
+    })
+    drifted = scheduled_alias_identity_binding({
+        **row,
+        "canonical_url": "https://institution.example/programs/another-offer",
+    })
+
+    assert initial == refreshed
+    assert initial != drifted
 
 
 def test_controlled_preflight_does_not_infer_discovery_from_pipeline_ready() -> None:

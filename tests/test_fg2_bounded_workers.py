@@ -59,6 +59,7 @@ def cohort_manifest(result: str = "complete") -> FG2CohortManifest:
                 "staging_id": RAW_ID,
                 "course_id": "70000000-0000-0000-0000-000000000001",
                 "url_sha256": url_sha256(URL),
+                "cleansed_url_sha256": cleansed_url_sha256(URL),
                 "content_sha256": CONTENT_SHA,
                 "kind": "refresh_existing",
             }
@@ -84,8 +85,9 @@ class SelectAdapter:
         return [dict(row) for row in self.responses.get(table, [])]
 
     def select_service_raise(self, table: str, **_kwargs):
-        assert table == "institutions"
-        return [{"website_url": "https://synthetic.example/"}]
+        if table == "institutions":
+            return [{"website_url": "https://synthetic.example/"}]
+        return [dict(row) for row in self.responses.get(table, [])]
 
     def select_all_pipeline(self, table: str, filters: str = "", **_kwargs):
         self.calls.append((table, filters))
@@ -359,6 +361,151 @@ def test_canonical_identity_has_priority_over_excluded_effective_and_requested_u
     assert worker_db.writes == []
 
 
+@pytest.mark.parametrize("persisted_key_kind", ["raw", "semantic"])
+@pytest.mark.parametrize("enriched_status", ["pending", "synced"])
+def test_scheduled_refresh_reuses_exact_persisted_cleansed_key(
+    persisted_key_kind: str,
+    enriched_status: str,
+) -> None:
+    raw_url = "https://synthetic.example/program/legacy/"
+    canonical_url = "https://synthetic.example/program/current"
+    course_id = "70000000-0000-0000-0000-000000000001"
+    cleansed_id = "50000000-0000-0000-0000-000000000011"
+    enriched_id = "60000000-0000-0000-0000-000000000011"
+    row = {
+        **raw_row(),
+        "url": raw_url,
+        "effective_url": canonical_url,
+        "canonical_url": canonical_url,
+        "raw_name": "Programa vigente de diseño",
+    }
+    persisted_url = raw_url if persisted_key_kind == "raw" else f"{canonical_url}/"
+    entry = {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": RAW_ID,
+        "course_id": course_id,
+        "url_sha256": url_sha256(raw_url),
+        "cleansed_url_sha256": cleansed_url_sha256(canonical_url),
+        "content_sha256": CONTENT_SHA,
+        "kind": "refresh_existing",
+    }
+    responses = {
+        "cleansed_programs": [{
+            "id": cleansed_id,
+            "staging_id": RAW_ID,
+            "institution_id": INSTITUTION_ID,
+            "url": persisted_url,
+            "status": "enriched",
+        }],
+        "enriched_programs": [{
+            "id": enriched_id,
+            "cleansed_id": cleansed_id,
+            "institution_id": INSTITUTION_ID,
+            "url": persisted_url,
+            "status": enriched_status,
+        }],
+    }
+
+    class RefreshAdapter(SelectAdapter):
+        def select_service_raise(self, table: str, **_kwargs):
+            if table == "courses":
+                return [{
+                    "id": course_id,
+                    "institution_id": INSTITUTION_ID,
+                    "url": persisted_url,
+                }]
+            return super().select_service_raise(table, **_kwargs)
+
+    worker_db = RefreshAdapter(responses)
+    worker = CleansingWorker(db_client=worker_db)
+    worker._cohort_manifest_entries = {RAW_ID.lower(): entry}
+    worker._get_institution_website = lambda _institution_id: ""
+    worker._get_noise_patterns_for_inst = lambda _institution_id: []
+
+    assert worker.process_batch([row]) == 1
+    assert len(worker_db.rpc_calls) == 1
+    payload = worker_db.rpc_calls[0][1]["p_cleansed_data"][0]
+    assert payload["url"] == persisted_url
+    assert payload["effective_url"] == canonical_url
+    assert payload["canonical_url"] == canonical_url
+    assert payload["staging_id"] == RAW_ID
+    assert payload["metadata"]["modality_evidence"]["cleansed_url_sha256"] == url_sha256(persisted_url)
+
+
+@pytest.mark.parametrize(
+    "drift",
+    ["duplicate_clean", "foreign_owner", "enriched_url", "course_url", "manifest_cleaned_digest", "enriched_discarded"],
+)
+def test_scheduled_refresh_rejects_drift_before_cleansing_rpc(drift: str) -> None:
+    raw_url = "https://synthetic.example/program/legacy/"
+    canonical_url = "https://synthetic.example/program/current"
+    course_id = "70000000-0000-0000-0000-000000000001"
+    cleansed_id = "50000000-0000-0000-0000-000000000011"
+    enriched_id = "60000000-0000-0000-0000-000000000011"
+    row = {
+        **raw_row(),
+        "url": raw_url,
+        "effective_url": canonical_url,
+        "canonical_url": canonical_url,
+        "raw_name": "Programa vigente de diseño",
+    }
+    entry = {
+        "institution_id": INSTITUTION_ID,
+        "staging_id": RAW_ID,
+        "course_id": course_id,
+        "url_sha256": url_sha256(raw_url),
+        "cleansed_url_sha256": cleansed_url_sha256(canonical_url),
+        "content_sha256": CONTENT_SHA,
+        "kind": "refresh_existing",
+    }
+    if drift == "manifest_cleaned_digest":
+        entry["cleansed_url_sha256"] = cleansed_url_sha256("https://synthetic.example/program/unbound")
+    clean = {
+        "id": cleansed_id,
+        "staging_id": RAW_ID,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "enriched",
+    }
+    enriched = {
+        "id": enriched_id,
+        "cleansed_id": cleansed_id,
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+        "status": "synced",
+    }
+    course = {"id": course_id, "institution_id": INSTITUTION_ID, "url": raw_url}
+    if drift == "duplicate_clean":
+        cleansed_rows = [clean, {**clean, "id": "50000000-0000-0000-0000-000000000012"}]
+    else:
+        cleansed_rows = [clean]
+    if drift == "foreign_owner":
+        cleansed_rows[0] = {**clean, "institution_id": "00000000-0000-0000-0000-000000000099"}
+    if drift == "enriched_url":
+        enriched = {**enriched, "url": "https://synthetic.example/program/foreign/"}
+    if drift == "course_url":
+        course = {**course, "url": "https://synthetic.example/program/foreign/"}
+    if drift == "enriched_discarded":
+        enriched = {**enriched, "status": "discarded"}
+    responses = {"cleansed_programs": cleansed_rows, "enriched_programs": [enriched]}
+
+    class RefreshAdapter(SelectAdapter):
+        def select_service_raise(self, table: str, **_kwargs):
+            if table == "courses":
+                return [course]
+            return super().select_service_raise(table, **_kwargs)
+
+    worker_db = RefreshAdapter(responses)
+    worker = CleansingWorker(db_client=worker_db)
+    worker._cohort_manifest_entries = {RAW_ID.lower(): entry}
+    worker._get_institution_website = lambda _institution_id: ""
+    worker._get_noise_patterns_for_inst = lambda _institution_id: []
+
+    with pytest.raises(RuntimeError):
+        worker.process_batch([row])
+    assert worker_db.rpc_calls == []
+
+
 def test_malformed_pucp_profile_fails_closed_without_blocking_another_owner() -> None:
     pucp_id = "f6b22a7f-62e8-4ef4-a91b-56096a6a7b6b"
     other_id = "00000000-0000-0000-0000-000000000009"
@@ -579,9 +726,11 @@ def test_enrichment_reads_only_cleansed_children_of_manifest_raw_ids(result: str
     expected_cleansed = dict(
         cleansed,
         _fg2_expected_url_sha256=url_sha256(URL),
+        _fg2_expected_semantic_url_sha256=cleansed_url_sha256(URL),
         _fg2_expected_raw_url_sha256=url_sha256(URL),
         _fg2_manifest_staging_id=RAW_ID,
         _fg2_manifest_content_sha256=CONTENT_SHA,
+        _fg2_manifest_course_id="70000000-0000-0000-0000-000000000001",
     )
     assert worker.get_pending_cleansed(cohort_manifest=manifest) == [expected_cleansed]
     assert database.calls == [
@@ -619,6 +768,11 @@ def test_enrichment_rejects_url_substitution_after_selection_before_provider_or_
             ],
         }
     )
+    database.responses["courses"] = [{
+        "id": "70000000-0000-0000-0000-000000000001",
+        "institution_id": INSTITUTION_ID,
+        "url": URL,
+    }]
     worker = EnrichmentWorker.__new__(EnrichmentWorker)
     worker.db = database
     worker.ready_inst_ids = {INSTITUTION_ID}
@@ -630,7 +784,7 @@ def test_enrichment_rejects_url_substitution_after_selection_before_provider_or_
         "URL drift must stop before source lookup/provider work"
     )
 
-    with pytest.raises(InvalidControlledRun, match="URL identity changed"):
+    with pytest.raises(InvalidControlledRun, match="enrichment cohort URL identity changed before write"):
         worker.enrich_record(selected[0])
     assert database.writes == []
 
@@ -662,6 +816,7 @@ def test_sync_reads_only_enriched_children_of_manifest_cleansed_ids(result: str)
             enriched,
             _fg2_approved_course_id="70000000-0000-0000-0000-000000000001",
             _fg2_expected_url_sha256=url_sha256(URL),
+            _fg2_expected_semantic_url_sha256=cleansed_url_sha256(URL),
             _fg2_expected_raw_url_sha256=url_sha256(URL),
             _fg2_manifest_staging_id=RAW_ID,
             _fg2_manifest_cleansed_id=CLEANSED_ID,
@@ -748,6 +903,11 @@ def test_manifest_identity_accepts_cleansing_url_normalization_and_still_checks_
         "status": "pending",
     }
     database = SelectAdapter({"cleansed_programs": [cleansed], "staging_raw": [raw]})
+    database.responses["courses"] = [{
+        "id": "70000000-0000-0000-0000-000000000001",
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+    }]
     enrichment = EnrichmentWorker.__new__(EnrichmentWorker)
     enrichment.db = database
     enrichment.ready_inst_ids = {INSTITUTION_ID}
@@ -1543,6 +1703,12 @@ def test_scheduled_legacy_modality_without_evidence_stays_unverified(monkeypatch
             return []
 
         def select_service_raise(self, _table, **_kwargs):
+            if _table == "courses":
+                return [{
+                    "id": "70000000-0000-0000-0000-000000000001",
+                    "institution_id": INSTITUTION_ID,
+                    "url": URL,
+                }]
             return []
 
         def rpc_raise(self, function, params):
@@ -2154,3 +2320,347 @@ def test_invalid_provider_schema_aborts_controlled_enrichment_before_writes(
         })
 
     assert worker.db.writes == []
+
+
+@pytest.mark.parametrize('defect', [
+    None, 'missing_reason', 'unknown_reason', 'reason_mismatch', 'content_drift',
+    'owner_drift', 'url_drift', 'historical_discarded',
+])
+def test_sync_accepts_only_current_exact_terminal_cleansing_rejection_without_course(defect):
+    raw={**raw_row(),'status':'discarded','discard_reason':'name_too_short',
+         'metadata':{'discard_reason':'name_too_short'}}
+    if defect=='missing_reason':
+        raw['metadata']={}
+        raw['discard_reason']=None
+    elif defect=='unknown_reason':
+        raw['discard_reason']='discarded_by_operator'
+        raw['metadata']={'discard_reason':'discarded_by_operator'}
+    elif defect=='reason_mismatch':
+        raw['metadata']={'discard_reason':'soft_404_detected'}
+    elif defect=='content_drift':
+        raw['content_hash']='f'*64
+    elif defect=='owner_drift':
+        raw['institution_id']='00000000-0000-0000-0000-000000000002'
+    elif defect=='url_drift':
+        raw['url']=URL+'/changed'
+    database=SelectAdapter({'staging_raw':[raw], 'cleansed_programs':[], 'enriched_programs':[]})
+    worker=SyncVectorWorker.__new__(SyncVectorWorker);worker.db=database;worker.ready_inst_ids={INSTITUTION_ID}
+    payload=cohort_manifest().payload
+    entry=payload['entries'][0]
+    entry.update(kind='new_discovery',course_id=None)
+    payload['discovery_rows']=[{
+        'institution_id':INSTITUTION_ID,'staging_id':RAW_ID,'url_sha256':url_sha256(URL),
+        'initial_status':'discovered','kind':'new_discovery','course_id':None,
+    }]
+    if defect=='historical_discarded':
+        payload['discovery_rows']=[]
+    manifest=FG2CohortManifest.from_payload(payload)
+    if defect:
+        with pytest.raises(InvalidControlledRun,match='terminal cleansing rejection'):
+            worker.get_pending_enriched(cohort_manifest=manifest)
+    else:
+        assert worker.get_pending_enriched(cohort_manifest=manifest)==[]
+        assert not any(table=='courses' for table,_ in database.calls)
+    assert database.writes==[]
+    assert not any(table=='enriched_programs' for table,_ in database.calls)
+
+
+@pytest.mark.parametrize('non_temporal',[
+    'Capacitación recomendada: Excel 2019 Básico – Intermedio.',
+    'Interpretación estándar ISO/IEC 27001:2022',
+    'Requisitos técnicos: Ms Office 2016 o superior',
+])
+def test_course_validity_does_not_join_classes_to_distant_product_year(non_temporal):
+    from datetime import date
+    from scripts.core.cleansing_worker import aggressive_html_clean,detect_obsolete_dates
+    markup='<main><h2>Clases virtuales en vivo</h2><p>Fecha de inicio:</p><p>11 de Diciembre, 2026</p><h2>Requisitos</h2><p>'+non_temporal+'</p></main>'
+    assert detect_obsolete_dates(aggressive_html_clean(markup),today=date(2026,12,4)) is None
+
+
+@pytest.mark.parametrize('text,url,name',[
+    ('Inicio de clases: 15 de mayo de 2024','',''),
+    ('Fecha de inicio:\n2024-05-15','',''),
+    ('Admisión: 2024','',''),
+    ('','','Curso — Edición 2024'),
+    ('','https://course.example/edicion-2024/programa',''),
+    ('','https://course.example/inicio-2024-05-15/programa',''),
+])
+def test_course_validity_keeps_explicit_expired_offerings_rejected(text,url,name):
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    assert detect_obsolete_dates(text,url,name,today=date(2026,12,4)) is not None
+
+
+@pytest.mark.parametrize('text,url,name',[
+    ('Fecha de inicio:\n11 de Diciembre, 2026','',''),
+    ('Inicio de clases\n30 DE MARZO DE 2027','',''),
+    ('Inicio: 15 de noviembre de 2026','',''),
+    ('Inicio de clases: 2027\nProfesor premiado en 2004 y 2019','',''),
+    ('Clases virtuales\nRequisitos: Office 2016','',''),
+    ('Contenido: ISO/IEC 27001:2022','https://course.example/iso-27001-2022','ISO 27001:2022'),
+    ('Requisitos: Excel 2019','https://course.example/excel-2019','Excel 2019'),
+    ('Inicio:\nInformación pendiente\nRequisitos técnicos\n2016','',''),
+    ('Edición 2024\nInicio de clases: agosto de 2027','',''),
+    ('Biografía: inició su carrera en 2004. Copyright 2019','',''),
+])
+def test_course_validity_requires_temporal_evidence_and_accepts_current_offer(text,url,name):
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    assert detect_obsolete_dates(text,url,name,today=date(2026,12,4)) is None
+
+
+def test_explicit_start_year_is_not_rolled_to_future_and_clock_is_injected():
+    from datetime import date
+    from scripts.shared.utils import parse_start_date
+    from scripts.core.cleansing_worker import detect_expired_start_date
+    assert parse_start_date('15 de mayo de 2024',today=date(2026,12,4)) == (date(2024,5,15),True)
+    assert parse_start_date('15 de mayo',today=date(2026,12,4)) == (date(2027,5,15),False)
+    assert detect_expired_start_date('Fecha de inicio: 15 de mayo de 2024',today=date(2026,12,4))[1] is not None
+    assert detect_expired_start_date('Fecha de inicio: 11 de Diciembre, 2026',today=date(2026,12,4)) == ('11 de Diciembre, 2026',None)
+
+
+@pytest.mark.parametrize('date_text,expected',[
+    ('2026-08-01',True),('2026-09-05',False),('2026-12-04',False),
+    ('15/05/2024',True),('30 de marzo de 2027',False),('Abril 2024',True),
+])
+def test_course_temporal_dates_preserve_ninety_day_grace(date_text,expected):
+    from datetime import date
+    from scripts.shared.utils import parse_start_date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    parsed,expired=parse_start_date(date_text,today=date(2026,12,4))
+    assert parsed is not None and expired==expected
+    assert bool(detect_obsolete_dates('Inicio: '+date_text,today=date(2026,12,4)))==expected
+
+
+@pytest.mark.parametrize('markup',[
+    '<footer>Inicio: enero 2004</footer><main><p>Inicio de clases</p><p>Agosto de 2027</p></main>',
+    '<main><h2>Requisitos</h2><p>Office 2016 o superior</p><dl><dt>Inicio de clases:</dt><dd>30 de marzo de 2027</dd></dl></main>',
+    '<main><h2>Docentes</h2><p>Premio Nacional 2004; trayectoria desde 2005.</p><h2>Inicio de clases</h2><p>Agosto de 2027</p></main>',
+    '<main><p>Clases en vivo</p><section><h2>Requisitos</h2><p>2016</p></section></main>',
+])
+def test_course_temporal_labels_respect_html_boundaries_and_non_temporal_sections(markup):
+    from datetime import date
+    from scripts.core.cleansing_worker import aggressive_html_clean,detect_obsolete_dates
+    assert detect_obsolete_dates(aggressive_html_clean(markup),today=date(2026,12,4)) is None
+
+
+def test_course_url_explicit_past_date_in_current_year_remains_expired():
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_obsolete_dates
+    assert detect_obsolete_dates('',url='https://course.example/inicio-2026-01-01/program',today=date(2026,12,4))
+
+
+@pytest.mark.parametrize("label", ["Edición", "Vencimiento", "Semestre", "Cohorte", "Admisión", "Convocatoria", "Ciclo"])
+def test_offer_temporal_context_is_not_persisted_as_course_start_date(label):
+    from datetime import date
+    from scripts.core.cleansing_worker import detect_expired_start_date, detect_obsolete_dates
+    text = label + ": agosto de 2027"
+    assert detect_obsolete_dates(text, today=date(2026, 12, 4)) is None
+    assert detect_expired_start_date(text, today=date(2026, 12, 4)) == (None, None)
+    assert detect_expired_start_date(text + "\nInicio de clases: 11 de diciembre de 2026", today=date(2026, 12, 4)) == ("11 de diciembre de 2026", None)
+
+
+@pytest.mark.parametrize('own_date,related_date,expected,discarded', [
+    ('15 de mayo de 2024', 'agosto de 2027', None, True),
+    ('agosto de 2027', '15 de mayo de 2024', 'agosto de 2027', False),
+    (None, 'agosto de 2027', None, False),
+])
+def test_current_course_temporal_metadata_never_uses_related_card(monkeypatch, own_date, related_date, expected, discarded):
+    from datetime import datetime
+    from scripts.core import cleansing_worker
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 12)
+
+    monkeypatch.setattr(cleansing_worker, 'datetime', Clock)
+    own = '<p>Inicio: ' + own_date + '</p>' if own_date else '<p>Consultar disponibilidad</p>'
+    markup = ('<main><article><h1>Curso principal de datos</h1>' + own + '</article>'
+              '<section class="related-courses"><h2>Otros cursos</h2><article>'
+              '<h3>Curso distinto de redes</h3><p>Inicio: ' + related_date + '</p></article></section></main>')
+    database = SelectAdapter({})
+    worker = CleansingWorker(db_client=database)
+    worker.is_invalid_course = lambda *_args, **_kwargs: None
+    worker.is_hub_page = lambda *_args: False
+    result = worker.process_batch([{**raw_row(), 'raw_html': markup, 'raw_name': 'Curso principal de datos'}])
+    if discarded:
+        assert result == 0 and database.rpc_calls == []
+        assert database.writes[0][2]['status'] == 'discarded'
+        assert '2024' in database.writes[0][2]['metadata']['discard_reason']
+    else:
+        assert result == 1
+        item = database.rpc_calls[0][1]['p_cleansed_data'][0]
+        assert item['metadata']['regex_start_date'] == expected
+        assert 'Curso distinto de redes' in item['clean_description']  # educational channel unchanged
+
+
+@pytest.mark.parametrize('markup,name,url,expected,discarded,scope', [
+    ('<main><section><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2027</p></article></section><article><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p></article></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><section><h2>Cohorte anterior</h2><p>Inicio: mayo de 2024</p></section><section><h2>Cohorte nueva</h2><dl><dt>Inicio de clases</dt><dd>agosto de 2027</dd></dl></section><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><article><h1>Curso principal de datos</h1></article><section><h2>Inicio de clases</h2><p>Inicio:</p><p>11 de diciembre de 2026</p></section><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, '11 de diciembre de 2026', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><a href="/program/other">Curso ajeno</a><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><div><a href="/program/other">Curso ajeno</a><p>Inicio: agosto de 2029</p></div><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/brochure.pdf">Curso ajeno: folleto comparativo</a><p>Inicio: agosto de 2027</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a download href="/brochure">Curso ajeno: folleto comparativo</a><p>Inicio: agosto de 2027</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/download-form">Download Form</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/course/alias">Curso principal de datos</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/course/alias">Curso principal de datos</a><p>Inicio: agosto de 2027</p></div><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/admissions">Postula aquí</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/contact">Solicita información</a><p>Inicio: mayo de 2024</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/download?id=brochure">Descargar folleto</a><p>Curso ajeno: solo comparación</p><p>Inicio: agosto de 2027</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><div><a href="/course/data-science">Data Science</a><p>Inicio: agosto de 2029</p></div><p>Curso ajeno excluido</p><p>Inicio: agosto de 2027</p></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><h3>Curso ajeno</h3><h4>Inicio de clases</h4><p>agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><div><h3>Curso ajeno</h3><h4>Inicio de clases</h4><p>agosto de 2029</p></div><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p><div><h3>Curso ajeno</h3><h4>Inicio de clases</h4><p>agosto de 2029</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><article><h3>MODALIDAD: VIRTUAL</h3><p>Inicio: agosto de 2027</p><div><h4>Curso ajeno</h4><h5>Inicio de clases</h5><p>agosto de 2029</p></div></article></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p><div><h3>Curso ajeno</h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: agosto de 2027</p><div><h3><a href="/program/other">Curso ajeno</a></h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, 'agosto de 2027', False, 'current_course_outline'),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: mayo de 2024</p><div><h3><a href="/program/other">Curso ajeno</a></h3><p>Inicio: agosto de 2029</p></div></main>', 'Curso principal de datos', URL, None, True, None),
+    ('<main><h1>Curso principal de datos</h1><p>Inicio: 15 de noviembre de 2026</p><article><h3>Curso ajeno</h3><p>Inicio: mayo de 2024</p></article></main>', 'Curso principal de datos', URL, '15 de noviembre de 2026', False, 'current_course_outline'),
+    ('<main><section><h2>Otros cursos</h2><article><h3>Curso ajeno</h3><p>Inicio: agosto de 2027</p></article></section></main>', 'Curso de datos Edición 2024', 'https://synthetic.example/edicion-2024', None, True, None),
+    ('<main><article><h1>Curso ajeno uno</h1><p>Inicio: agosto de 2027</p></article><article><h1>Curso ajeno dos</h1><p>Inicio: agosto de 2029</p></article></main>', 'Curso principal de datos', URL, None, False, 'ambiguous_course_identity'),
+    ('<main><article><h1>Curso principal de datos</h1><p>Sin fecha acreditada</p></article><article><h1>Curso ajeno</h1><p>Inicio: agosto de 2027</p></article></main>', 'Curso principal de datos', URL, None, False, 'current_course_outline'),
+])
+def test_course_outline_binds_dates_before_metadata_persistence(monkeypatch, markup, name, url, expected, discarded, scope):
+    from datetime import datetime
+    from scripts.core import cleansing_worker
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 4, 12)
+
+    monkeypatch.setattr(cleansing_worker, 'datetime', Clock)
+    database = SelectAdapter({})
+    worker = CleansingWorker(db_client=database)
+    worker.is_invalid_course = lambda *_args, **_kwargs: None
+    worker.is_hub_page = lambda *_args: False
+    result = worker.process_batch([{**raw_row(), 'url': url, 'raw_html': markup, 'raw_name': name}])
+    if discarded:
+        assert result == 0 and database.rpc_calls == []
+        assert database.writes[0][2]['status'] == 'discarded'
+        assert '2024' in database.writes[0][2]['metadata']['discard_reason']
+    else:
+        assert result == 1
+        item = database.rpc_calls[0][1]['p_cleansed_data'][0]
+        assert item['metadata']['regex_start_date'] == expected
+        assert item['metadata']['temporal_scope'] == [scope]
+        assert 'Curso ajeno' in item['clean_description']
+
+
+@pytest.mark.parametrize('own_date,foreign_first', [('mayo de 2024',False),('mayo de 2024',True),('agosto de 2027',False)])
+def test_unlinked_div_h1_is_a_separate_course_not_a_date_fallback(own_date,foreign_first):
+    from datetime import date
+    from scripts.core.cleansing_worker import course_temporal_context,detect_expired_start_date,detect_obsolete_dates
+    own='<article><h1>Curso principal de datos</h1><p>Inicio: '+own_date+'</p></article>'
+    foreign='<div><h1>Curso distinto de redes</h1><p>Inicio: agosto de 2029</p></div>'
+    markup='<main>'+((foreign+own) if foreign_first else (own+foreign))+'</main>'
+    text,scope=course_temporal_context(markup,url=URL,name='Curso principal de datos')
+    assert scope=='current_course_outline' and '2029' not in text
+    expired=own_date=='mayo de 2024'
+    assert bool(detect_obsolete_dates(text,today=date(2026,12,4)))==expired
+    start,error=detect_expired_start_date(text,today=date(2026,12,4))
+    assert (start is None and error) if expired else (start=='agosto de 2027' and error is None)
+
+
+def test_course_article_inherits_only_unambiguous_current_main_outline():
+    from scripts.core.cleansing_worker import course_temporal_context
+    own='<article><h3>MODALIDAD: SEMIPRESENCIAL</h3><p>Inicio de clases: agosto de 2027</p></article>'
+    h1='<h1>Curso principal de datos</h1>'
+    text,scope=course_temporal_context('<main>'+h1+own+'</main>',url=URL,name='Curso principal de datos')
+    assert 'agosto de 2027' in text and scope=='current_course_outline'
+    other='<article><h3>PRECIO: consultar</h3><p>Inicio: agosto de 2029</p></article>'
+    text,scope=course_temporal_context('<main>'+h1+own+other+'</main>',url=URL,name='Curso principal de datos')
+    assert '2027' not in text and '2029' not in text
+    assert scope=='ambiguous_course_blocks_excluded'
+    text,_=course_temporal_context('<main>'+h1+'<section><h2>Otros cursos</h2>'+own+'</section></main>',url=URL,name='Curso principal de datos')
+    assert '2027' not in text
+
+
+def test_unique_h1_conflicting_with_staging_name_does_not_supply_start_date():
+    from scripts.core.cleansing_worker import course_temporal_context
+    text,scope=course_temporal_context('<main><h1>Curso distinto de redes</h1><p>Inicio: agosto de 2027</p></main>',url=URL,name='Curso principal de datos')
+    assert text=='' and scope=='ambiguous_course_identity'
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["valid", "preserved", "missing", "duplicate", "duplicate_old", "extra_old", "old_last", "foreign", "unknown", "pending_old"],
+)
+def test_sync_selects_only_manifest_canonical_descendant(case):
+    canonical = "https://synthetic.example/program/canonical/"
+    payload = dict(cohort_manifest().payload)
+    payload["entries"] = [dict(payload["entries"][0], cleansed_url_sha256=url_sha256(canonical))]
+    manifest = FG2CohortManifest.from_payload(payload)
+    history = {
+        "id": "90000000-0000-0000-0000-000000000001",
+        "staging_id": RAW_ID, "institution_id": INSTITUTION_ID,
+        "url": URL, "status": "enriched",
+    }
+    current = {**history, "id": CLEANSED_ID, "url": canonical}
+    rows = [current] if case in {"valid", "duplicate"} else [history, current]
+    if case == "preserved":
+        rows = [{**history, "id": CLEANSED_ID, "canonical_url": canonical}]
+    elif case == "old_last":
+        rows.reverse()
+    if case == "missing":
+        rows.pop()
+    elif case == "duplicate":
+        rows.append({**current, "id": "90000000-0000-0000-0000-000000000002"})
+    elif case == "duplicate_old":
+        rows.append({**history, "id": "90000000-0000-0000-0000-000000000002"})
+    elif case == "foreign":
+        history["institution_id"] = "90000000-0000-0000-0000-000000000003"
+    elif case == "unknown":
+        history["url"] = "https://synthetic.example/unbound/"
+    elif case == "pending_old":
+        history["status"] = "pending"
+    database = SelectAdapter({
+        "cleansed_programs": rows,
+        "enriched_programs": [{
+            "id": ENRICHED_ID, "cleansed_id": CLEANSED_ID,
+            "institution_id": INSTITUTION_ID, "url": URL if case == "preserved" else canonical, "status": "pending",
+        }],
+    })
+    worker = SyncVectorWorker.__new__(SyncVectorWorker)
+    worker.db = database
+    worker.ready_inst_ids = {INSTITUTION_ID}
+    if case in {"valid", "preserved"}:
+        selected = worker.get_pending_enriched(cohort_manifest=manifest)
+        assert [row["cleansed_id"] for row in selected] == [CLEANSED_ID]
+        assert all(history["id"] not in filters for table, filters in database.calls
+                   if table == "enriched_programs")
+    else:
+        with pytest.raises(InvalidControlledRun):
+            worker.get_pending_enriched(cohort_manifest=manifest)
+    assert database.writes == []
+
+
+@pytest.mark.parametrize("stage", ["enrichment", "sync"])
+@pytest.mark.parametrize("changed", ["url", "canonical_url"])
+def test_recovery_literal_url_keeps_exact_and_semantic_guards(stage, changed):
+    payload = dict(cohort_manifest().payload)
+    entry = dict(payload["entries"][0], cleansed_url_sha256=url_sha256(URL))
+    manifest = FG2CohortManifest.from_payload(dict(payload, entries=[entry]))
+    base = {"institution_id": INSTITUTION_ID, "url": URL}
+    clean = dict(base, id=CLEANSED_ID, staging_id=RAW_ID, canonical_url=URL,
+                 status="pending" if stage == "enrichment" else "enriched")
+    db = SelectAdapter({
+        "staging_raw": [dict(base, id=RAW_ID, status="processed", content_hash=CONTENT_SHA)],
+        "cleansed_programs": [clean],
+        "enriched_programs": [dict(base, id=ENRICHED_ID, cleansed_id=CLEANSED_ID, status="pending")],
+        "courses": [dict(base, id=entry["course_id"])],
+    })
+    cls = EnrichmentWorker if stage == "enrichment" else SyncVectorWorker
+    worker = cls.__new__(cls)
+    worker.db = db
+    worker.ready_inst_ids = {INSTITUTION_ID}
+    select = worker.get_pending_cleansed if stage == "enrichment" else worker.get_pending_enriched
+    record, = select(cohort_manifest=manifest)
+    worker._verify_fg2_manifest_url_identity(record)
+    clean[changed] = URL + ("/" if changed == "url" else "-foreign")
+    with pytest.raises(InvalidControlledRun, match="URL identity changed"):
+        worker._verify_fg2_manifest_url_identity(record)
+    assert not db.writes and not db.rpc_calls

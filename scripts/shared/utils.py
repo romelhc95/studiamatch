@@ -416,7 +416,7 @@ def normalize_url(url):
         return url
 
 
-def parse_start_date(text):
+def parse_start_date(text, *, today=None):
     """
     Parses a Spanish/English start date string into a datetime.date.
     Returns (date, is_expired) tuple or (None, False) if unparseable.
@@ -428,14 +428,16 @@ def parse_start_date(text):
         return None, False
     
     from datetime import date, timedelta
+    today = today or date.today()
     text = str(text).strip()
+    text = re.sub(r',\s*(?=\d{4}\b)', ' ', text)
     
     # Try ISO format first: 2026-04-15 or 2026/04/15
     iso_match = re.match(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})', text)
     if iso_match:
         try:
             d = date(int(iso_match.group(1)), int(iso_match.group(2)), int(iso_match.group(3)))
-            expired = d < date.today() - timedelta(days=90)
+            expired = d < today - timedelta(days=90)
             return d, expired
         except ValueError:
             pass
@@ -445,7 +447,7 @@ def parse_start_date(text):
     if dmy_match:
         try:
             d = date(int(dmy_match.group(3)), int(dmy_match.group(2)), int(dmy_match.group(1)))
-            expired = d < date.today() - timedelta(days=90)
+            expired = d < today - timedelta(days=90)
             return d, expired
         except ValueError:
             pass
@@ -470,34 +472,34 @@ def parse_start_date(text):
         year_val = int(month_year.group(2))
         if month_name in months:
             d = date(year_val, months[month_name], 1)
-            expired = d < date.today() - timedelta(days=90)
+            expired = d < today - timedelta(days=90)
             return d, expired
-    
-    # Pattern: "DD de Mes" or "DD Mes" e.g. "15 de mayo", "15 mayo"
-    # Use current year as default
-    day_month = re.match(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)', text_lower)
-    if day_month:
-        month_name = day_month.group(2)
-        if month_name in months:
-            current_year = date.today().year
-            try:
-                d = date(current_year, months[month_name], int(day_month.group(1)))
-                # If this date is already past for current year, try next year
-                if d < date.today() - timedelta(days=90):
-                    d = date(current_year + 1, months[month_name], int(day_month.group(1)))
-                expired = d < date.today() - timedelta(days=90)
-                return d, expired
-            except ValueError:
-                pass
-    
-    # Pattern: "DD de Mes de AAAA" e.g. "15 de mayo de 2026"
-    full_date = re.match(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)\s+(?:de\s+)?(\d{4})', text_lower)
+
+    # A stated year is authoritative. Parse it before the yearless form so an
+    # expired full date cannot silently roll forward into the next year.
+    full_date = re.fullmatch(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)\s+(?:de\s+)?(\d{4})', text_lower)
     if full_date:
         month_name = full_date.group(2)
         if month_name in months:
             try:
                 d = date(int(full_date.group(3)), months[month_name], int(full_date.group(1)))
-                expired = d < date.today() - timedelta(days=90)
+                return d, d < today - timedelta(days=90)
+            except ValueError:
+                return None, False
+    
+    # Pattern: "DD de Mes" or "DD Mes" e.g. "15 de mayo", "15 mayo"
+    # Use current year as default
+    day_month = re.fullmatch(r'(\d{1,2})\s+(?:de\s+)?([a-záéíóúñ]+)', text_lower)
+    if day_month:
+        month_name = day_month.group(2)
+        if month_name in months:
+            current_year = today.year
+            try:
+                d = date(current_year, months[month_name], int(day_month.group(1)))
+                # If this date is already past for current year, try next year
+                if d < today - timedelta(days=90):
+                    d = date(current_year + 1, months[month_name], int(day_month.group(1)))
+                expired = d < today - timedelta(days=90)
                 return d, expired
             except ValueError:
                 pass
@@ -677,6 +679,9 @@ class ProviderOrchestrator:
                     provider.record_fail()
                     self.logger.warning(f"Provider {provider.name} returned None ({elapsed_ms}ms)")
             except Exception as e:
+                from scripts.shared.openai_capacity import CapacityRejected
+                if isinstance(e, CapacityRejected):
+                    raise
                 provider.record_fail()
                 self.logger.warning(f"Fallo con {provider.name}: {e}")
         # All providers failed — check for early-exit

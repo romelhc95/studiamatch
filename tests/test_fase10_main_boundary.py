@@ -12,6 +12,7 @@ def source(relative: str) -> str:
 
 def test_f10_main_boundary_gate_is_present_in_security_audit() -> None:
     workflow = source(".github/workflows/security-audit.yml")
+    db_sync_workflow = source(".github/workflows/db-sync-to-pro.yml")
 
     assert "h2-main-production-expand-gate:" in workflow
     assert "H2 Main Production Expand Gate" in workflow
@@ -22,7 +23,7 @@ def test_f10_main_boundary_gate_is_present_in_security_audit() -> None:
     assert "'verify_result': 'success'" in workflow
     assert "evidence.get('h2_advisors_reviewed') is not True" in workflow
     assert "git merge-base --is-ancestor \"$evidence_candidate\" \"$PR_HEAD_SHA\"" in workflow
-    assert "h2-production-expand-verify-" in workflow
+    assert "h2-production-expand-verify-" in db_sync_workflow
     assert "github.event.pull_request.base.ref == 'main'" in workflow
     assert "f10-main-boundary:" not in workflow
 

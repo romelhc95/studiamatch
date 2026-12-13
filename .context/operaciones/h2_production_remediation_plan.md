@@ -143,6 +143,21 @@ El workflow exige esas lineas en el archivo JIT cuando `migration_manifest` es
 RPC service-only `h2_verify_expand_compat` para validar count, identidad de cohorte,
 vista publica, RLS y preservacion legacy.
 
+Para el carril aditivo `additive_verifier_only` que instala únicamente
+`20261206_h2_pro_verify_current_observation`, el registro JIT debe autorizar además
+la observación actual usada por Report y Apply, separada de la cohorte histórica:
+
+- `H2 current eligible count: <n>`.
+- `H2 current eligible digest: sha256:<digest>`.
+- `Authorized H2 current observation migration: 20261206_h2_pro_verify_current_observation:sha256:<digest_sql>`.
+
+El gate compara esos valores con los inputs del dispatch y con el pin cerrado del
+SQL antes de permitir Apply. El migrador vuelve a validar dentro de la transacción
+que el ledger contiene exactamente las cinco migraciones históricas, que la sexta
+es la única pendiente, y que snapshot histórico, digest/cohorte elegible actual y
+pin SQL no cambiaron desde Report. Cualquier otro carril H2 conserva el contrato
+JIT histórico; no recibe estos requisitos aditivos ni puede usar esta excepción.
+
 ## Gates Medibles Antes De PR A Main
 
 | Gate | GO |

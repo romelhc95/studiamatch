@@ -100,6 +100,10 @@ El cierre R178 declara 337 passed, 4 skipped y 1 warning en su suite de proyecto
 
 ## Pipeline cases
 
+### Helpers de replay FG2 con capturas retenidas — 2026-12-12
+
+`tests/fg2_full_pipeline_pg17/apply_capture_overlay.py` y `apply_marketing_capture_overlay.py` validan digests y bindings antes de extender mapas locales de respuestas; `capture_sitemap_window_state.py` toma una observación ligada al manifest, selector, checkpoint y run de la ventana. `tests/test_fg2_marketing_capture_overlay.py` cubre el overlay con fixtures y rechaza manipulación del cuerpo o de una ruta base. Estos helpers operan sobre archivos/fixtures locales; no hacen GET, no llaman proveedores y no acceden a Pro. El registro canónico limita cualquier resultado al mapa, ejecución y árbol cuyos hashes coincidan.
+
 | Suite | Contrato | Consumidor/datos | Resultado delimitado |
 |---|---|---|---|
 | `tests/test_harvester.py` | Cuatro checks de API live: precio, duplicados, instituciones piloto y salud PostgREST. El fixture requiere `RUN_SUPABASE_INTEGRATION_TESTS=1` y URL/key. | Consulta `/rest/v1/courses` e `/institutions`; no importa ni prueba `UniversalHarvester`. | R160: los cuatro casos quedaron skipped por no habilitar integración/credenciales. No es parser unitario ni resultado runtime; no se consultó Supabase live. |

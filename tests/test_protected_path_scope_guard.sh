@@ -95,6 +95,12 @@ patterns = [
     workflow_regex("allowed_h3_extra"),
     workflow_regex("allowed_h3_migration_manifest"),
 ]
+legacy_allowlist = re.compile(workflow_regex("legacy_allowlist"))
+expected_h2_remediation_plan = ".context/operaciones/h2_production_remediation_plan.md"
+if not legacy_allowlist.fullmatch(expected_h2_remediation_plan):
+    raise SystemExit("protected path integration test: exact H2 remediation plan is not admitted")
+if legacy_allowlist.fullmatch(".context/operaciones/h2_production_remediation_plan_draft.md"):
+    raise SystemExit("protected path integration test: H2 remediation allowlist admits a sibling")
 local_path_records = [line.strip() for line in local_match.group("body").splitlines() if line.strip()]
 local_paths = set(local_path_records)
 fg2_ddl_auth_path = ".context/operaciones/ddl_authorizations/DDL-FG2-PROFILE-ONBOARDING-PRO-20261121.md"
@@ -106,6 +112,12 @@ if local_path_records.count(fg2_modality_ddl_auth_path) != 1:
 fg2_fill_only_ddl_auth_path = ".context/operaciones/ddl_authorizations/DDL-FG2-FILL-ONLY-RECOVERY-PRO-20261128.md"
 if local_path_records.count(fg2_fill_only_ddl_auth_path) != 1:
     raise SystemExit("protected path integration test: exact FG2 fill-only DDL authorization path is not admitted")
+proposed_jit_authorization_paths = (
+    ".context/operaciones/ddl_authorizations/DDL-H2-CURRENT-OBSERVATION-PRO-20261211.md",
+    ".context/operaciones/ddl_authorizations/DDL-FG2-SITEMAP-CONTINUATION-PRO-20261211.md",
+)
+if any(local_path_records.count(path) != 1 for path in proposed_jit_authorization_paths):
+    raise SystemExit("protected path integration test: proposed exact H2/sitemap JIT paths are not admitted once")
 if ".context/operaciones/ddl_authorizations/DDL-H3-EDITORIAL-EXPAND-PRO-20261101.md" not in local_paths:
     raise SystemExit("protected path integration test: existing H3 DDL authorization path was removed")
 h1_match = re.search(
@@ -138,6 +150,10 @@ expected_h1_paths = {
     "tests/test_fg2_bounded_run.py",
     "tests/test_fg2_bounded_workers.py",
     "tests/test_fg2_bounded_workflow.py",
+    "tests/fg2_full_pipeline_pg17/apply_capture_overlay.py",
+    "tests/fg2_full_pipeline_pg17/apply_marketing_capture_overlay.py",
+    "tests/fg2_full_pipeline_pg17/capture_sitemap_window_state.py",
+    "tests/test_fg2_marketing_capture_overlay.py",
 }
 h1_path_records = [line.strip() for line in h1_match.group("body").splitlines() if line.strip()]
 h1_paths = set(h1_path_records)
@@ -179,6 +195,8 @@ expected_fg2_full_paths = {
     ".context/evidencias_cliente/sprint_1/paquete_hito_001.md",
     ".context/trazabilidad/registro_fuentes_componentes.json",
     ".context/trazabilidad/registro_fuentes_componentes.md",
+    "evidence-preflight/schedule-variable-matrix.json",
+    "config/fg2_scheduled_alias_decisions.json",
     ".github/workflows/db-sync-to-pro.yml",
     ".github/workflows/fg2-fill-only-recovery.yml",
     ".github/workflows/production_pipeline.yml",
@@ -186,11 +204,14 @@ expected_fg2_full_paths = {
     "db/migrations/20261120120000_fg2_profile_onboarding_state.sql",
     "db/migrations/20261125152449_fg2_enrichment_modality_provenance.sql",
     "db/migrations/20261128000100_fg2_fill_only_recovery.sql",
+    "db/migrations/20261208_fg2_sitemap_pending_receipt.sql",
+    "db/migrations/20261208_fg2_sitemap_window.sql",
     "scripts/core/fg2_bounded_run.py",
     "scripts/core/master_orchestrator.py",
     "scripts/core/fg2_fill_only_recovery.py",
     "scripts/core/fg2_payload_contract.py",
     "scripts/core/profile_onboarding.py",
+    "scripts/core/sync_vector_worker.py",
     "scripts/core/universal_harvester.py",
     "scripts/maintenance/check_db_parity.py",
     "scripts/maintenance/db_migrate.py",
@@ -207,6 +228,7 @@ expected_fg2_full_paths = {
     "tests/fg2_full_pipeline_pg17/assert_fill_only_recovery.sql",
     "tests/fg2_full_pipeline_pg17/fixture_schema.sql",
     "tests/fg2_full_pipeline_pg17/inject_one_cleansing_failure.sql",
+    "tests/sql/h3req1_pipeline_postgrest_pg17_setup_r1.sql",
     "tests/fg2_full_pipeline_pg17/prepare_approved_lot.py",
     "tests/fg2_full_pipeline_pg17/prepare_post272_recovery.py",
     "tests/fg2_full_pipeline_pg17/prepare_refresh.sql",
@@ -222,6 +244,74 @@ expected_fg2_full_paths = {
     "tests/fg2_full_pipeline_pg17/sitecustomize.py",
     "tests/fg2_full_pipeline_pg17/utec_real_identity_recovery.inc.sh",
     "tests/fg2_full_pipeline_pg17/verify_admin_queue.py",
+    "tests/fg2_full_pipeline_pg17/build_fg2_291_responses.py",
+    "tests/fg2_full_pipeline_pg17/fg2_291_lineage.py",
+    "tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh",
+    "tests/fg2_full_pipeline_pg17/real_schedule_readiness.py",
+    "tests/fg2_full_pipeline_pg17/run_current_snapshot_readiness.sh",
+    "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh",
+    "tests/fg2_full_pipeline_pg17/seed_current_snapshot.py",
+    "tests/fg2_full_pipeline_pg17/seed_fg2_291_snapshot.py",
+    "tests/fg2_full_pipeline_pg17/verify_current_snapshot_schema.py",
+    "tests/fg2_full_pipeline_pg17/verify_current_snapshot_selector.py",
+    "tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_identity.py",
+    "tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_postflight.py",
+    "tests/fg2_full_pipeline_pg17/capture_current_rotation_state.py",
+    "tests/fg2_full_pipeline_pg17/freeze_real_service_effects.py",
+    "tests/fg2_full_pipeline_pg17/build_current_snapshot_responses.py",
+    "tests/fg2_full_pipeline_pg17/offline_current_snapshot_rehearsal.inc.sh",
+    "tests/fg2_full_pipeline_pg17/prepare_local_processing_repair.py",
+    "tests/fg2_full_pipeline_pg17/real_service_rehearsal.inc.sh",
+    "tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe.py",
+    "tests/fg2_full_pipeline_pg17/schedule_variable_rehearsal.inc.sh",
+    "tests/fg2_full_pipeline_pg17/summarize_offline_cohort_completion.py",
+    "tests/fg2_full_pipeline_pg17/summarize_real_manifest.py",
+    "tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py",
+    "tests/fg2_full_pipeline_pg17/verify_fg2_291_manifest.py",
+    "tests/fg2_full_pipeline_pg17/verify_real_effect_ledger.py",
+    "tests/fg2_full_pipeline_pg17/verify_real_schedule_readiness.py",
+    "tests/fg2_full_pipeline_pg17/verify_schedule_effect_gate_offline.py",
+    "tests/fg2_full_pipeline_pg17/verify_schedule_process_evidence.py",
+    "tests/fg2_local_auth_adapter/fg2_real_external_policy.py",
+    "scripts/shared/openai_capacity.py",
+    "tests/fg2_full_pipeline_pg17/fg2_stored_response_replay.py",
+    "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
+    "tests/fg2_full_pipeline_pg17/sitemap_windows_fixture.py",
+    "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_continuation_postflight.sql",
+    "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_counts.sql",
+    "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
+    "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
+    "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
+    "tests/fg2_full_pipeline_pg17/responses_scheduled_alias_no_decision.json",
+    "tests/fg2_full_pipeline_pg17/audit_offline_budget_continuation.py",
+    "tests/test_fg2_offline_budget_continuation_audit.py",
+    "tests/fg2_full_pipeline_pg17/config_only_natural_schedule.inc.sh",
+    "tests/fg2_full_pipeline_pg17/responses_config_only_natural_schedule.json",
+    "tests/fg2_full_pipeline_pg17/validate_offline_captured_response_map.py",
+    "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_admin.py",
+    "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_manifest.py",
+    "tests/fg2_full_pipeline_pg17/write_offline_incomplete_checkpoint.py",
+    "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
+    "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
+    "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py",
+    "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_admin.py",
+    "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_manifest.py",
+    "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_transition_state.py",
+    "tests/fg2_local_auth_adapter/fg2_openai_capacity.py",
+    "tests/test_fg2_offline_replay_runner_contract.py",
+    "tests/test_fg2_openai_capacity.py",
+    "tests/test_fg2_stored_response_replay.py",
+
+    "tests/fg2_local_auth_adapter/sitecustomize.py",
+    "tests/fg2_local_auth_adapter/verify_private_bindings.py",
+    "tests/test_fg2_291_admin_verifier.py",
+    "tests/test_fg2_current_snapshot_schema.py",
+    "tests/test_fg2_current_snapshot_seed.py",
+    "tests/test_fg2_real_external_policy.py",
+    "tests/test_fg2_real_schedule_readiness.py",
+    "tests/test_fg2_current_snapshot_responses.py",
+    "tests/test_fg2_real_manifest_summary.py",
+    "tests/test_fg2_second_pass_effect_cap.py",
     "tests/test_protected_path_scope_guard.sh",
     "tests/test_fg2_bounded_orchestration.py",
     "tests/test_fg2_fill_only_recovery.py",
@@ -238,12 +328,13 @@ expected_fg2_full_paths = {
 }
 fg2_full_records = [line.strip() for line in fg2_full_match.group("body").splitlines() if line.strip()]
 fg2_full_paths = set(fg2_full_records)
-if len(fg2_full_records) != 81 or fg2_full_paths != expected_fg2_full_paths:
+if len(fg2_full_records) != 154 or fg2_full_paths != expected_fg2_full_paths:
     raise SystemExit("protected path integration test: full-FG2 allowlist differs from exact candidate inventory")
 if any(any(char in path for char in "*?[]") or path.startswith("/") or ".." in path.split("/") for path in fg2_full_paths):
     raise SystemExit("protected path integration test: full-FG2 allowlist contains a wildcard or unsafe path")
 for neighbor in (
     "scripts/core/profile_onboarding_extra.py",
+    "scripts/core/sync_vector_worker_extra.py",
     "scripts/core/fg2_fill_only_recovery_extra.py",
     "scripts/core/fg2_payload_contract_extra.py",
     "scripts/shared/utils_extra.py",
@@ -270,10 +361,26 @@ for neighbor in (
     "tests/fg2_full_pipeline_pg17/prepare_utec_identity_lot_extra.py",
     "tests/fg2_full_pipeline_pg17/seed_utec_snapshot_extra.py",
     "tests/fg2_full_pipeline_pg17/utec_real_identity_recovery_extra.inc.sh",
+    "tests/fg2_full_pipeline_pg17/freeze_real_service_effects_extra.py",
+    "tests/fg2_full_pipeline_pg17/prepare_local_processing_repair_extra.py",
+    "tests/fg2_full_pipeline_pg17/real_service_rehearsal_extra.inc.sh",
+    "tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe_extra.py",
+    "tests/fg2_full_pipeline_pg17/schedule_variable_rehearsal_extra.inc.sh",
+    "tests/fg2_full_pipeline_pg17/summarize_offline_cohort_completion_extra.py",
+    "tests/fg2_full_pipeline_pg17/summarize_real_manifest_extra.py",
+    "tests/fg2_full_pipeline_pg17/verify_real_effect_ledger_extra.py",
+    "tests/fg2_full_pipeline_pg17/verify_schedule_effect_gate_offline_extra.py",
+    "tests/fg2_full_pipeline_pg17/verify_schedule_process_evidence_extra.py",
+    "tests/fg2_local_auth_adapter/verify_private_bindings_extra.py",
+    "tests/sql/h3req1_pipeline_postgrest_pg17_setup_r1_extra.sql",
+    "tests/test_fg2_real_manifest_summary_extra.py",
+    "tests/test_fg2_second_pass_effect_cap_extra.py",
     ".context/backend_extra.md",
     ".context/evidencia/fg2_field_use_review_2026-12-01-extra.md",
     ".context/componentes/pipeline_extra.md",
     ".context/componentes/seguridad_tooling_extra.md",
+    "evidence-preflight/schedule-variable-matrix-extra.json",
+    "evidence-preflight/other.json",
 ):
     if neighbor in fg2_full_paths or any(re.search(pattern, neighbor) for pattern in patterns):
         raise SystemExit(f"protected path integration test: neighboring full-FG2 path is admitted: {neighbor}")
@@ -319,6 +426,13 @@ h3_manifest_paths = {
 }
 if any(not any(re.search(pattern, path) for pattern in patterns) for path in h3_manifest_paths):
     raise SystemExit("protected path integration test: exact H3 Pro manifest paths are not admitted")
+
+current_h2_evidence = ".context/operaciones/h2_main_production_evidence_v2.json"
+if current_h2_evidence not in local_paths:
+    raise SystemExit("exact H2 Verify v2 evidence path missing")
+for neighbor in (current_h2_evidence.replace(".json", "_extra.json"), current_h2_evidence.replace("_v2", "_v3")):
+    if neighbor in local_paths or any(re.search(pattern, neighbor) for pattern in patterns):
+        raise SystemExit("neighboring H2 evidence admitted")
 
 main_expand_evidence = ".context/operaciones/h2_main_production_expand_evidence.json"
 if main_expand_evidence not in local_paths:
@@ -846,6 +960,10 @@ h1_paths = (
     "tests/test_fg2_bounded_run.py",
     "tests/test_fg2_bounded_workers.py",
     "tests/test_fg2_bounded_workflow.py",
+    "tests/fg2_full_pipeline_pg17/apply_capture_overlay.py",
+    "tests/fg2_full_pipeline_pg17/apply_marketing_capture_overlay.py",
+    "tests/fg2_full_pipeline_pg17/capture_sitemap_window_state.py",
+    "tests/test_fg2_marketing_capture_overlay.py",
 )
 
 def git(repo, *args):
@@ -939,6 +1057,10 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
         if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
             raise SystemExit(f"protected path candidate regression: exact H1 path was not admitted: {path}")
 
+    result = create_candidate(root, "unreviewed-capture-overlay", "tests/fg2_full_pipeline_pg17/apply_unreviewed_capture_overlay.py")
+    if result.returncode == 0:
+        raise SystemExit("protected path candidate regression: an unreviewed capture-overlay sibling was admitted")
+
     result = create_candidate(root, "fg2-shared-utils", "scripts/shared/utils.py")
     if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
         raise SystemExit("protected path candidate regression: exact FG2 shared utility path was not admitted")
@@ -951,6 +1073,15 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
     result = create_candidate(root, "fg2-modality-ddl-auth", modality_ddl_auth_path)
     if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
         raise SystemExit("protected path candidate regression: exact FG2 modality DDL path was not admitted")
+
+    proposed_jit_auth_paths = (
+        ".context/operaciones/ddl_authorizations/DDL-H2-CURRENT-OBSERVATION-PRO-20261211.md",
+        ".context/operaciones/ddl_authorizations/DDL-FG2-SITEMAP-CONTINUATION-PRO-20261211.md",
+    )
+    for index, path in enumerate(proposed_jit_auth_paths):
+        result = create_candidate(root, f"proposed-jit-auth-{index}", path)
+        if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
+            raise SystemExit(f"protected path candidate regression: exact proposed JIT path was not admitted: {path}")
 
     result = create_candidate(root, "fg2-h2-pipeline-contract-neighbor", "tests/test_h2_pipeline_contract_extra.py")
     if result.returncode == 0 or "candidate path omitted" not in result.stderr + result.stdout:
@@ -965,6 +1096,9 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
         raise SystemExit("protected path candidate regression: exact five-path candidate was not admitted")
 
     fg2_added_paths = {
+        ".context/operaciones/ddl_authorizations/DDL-H2-CURRENT-OBSERVATION-PRO-20261211.md",
+        ".context/operaciones/ddl_authorizations/DDL-FG2-SITEMAP-CONTINUATION-PRO-20261211.md",
+        ".context/componentes/pipeline.md",
         ".context/backend.md",
         ".context/changelog.md",
         ".context/componentes/admin_portal.md",
@@ -977,6 +1111,76 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
         "tests/fg2_full_pipeline_pg17/prepare_utec_identity_lot.py",
         "tests/fg2_full_pipeline_pg17/seed_utec_snapshot.py",
         "tests/fg2_full_pipeline_pg17/utec_real_identity_recovery.inc.sh",
+        "tests/fg2_full_pipeline_pg17/build_fg2_291_responses.py",
+        "tests/fg2_full_pipeline_pg17/fg2_291_lineage.py",
+        "tests/fg2_full_pipeline_pg17/fg2_291_scheduled_replay.inc.sh",
+        "tests/fg2_full_pipeline_pg17/real_schedule_readiness.py",
+        "tests/fg2_full_pipeline_pg17/run_current_snapshot_readiness.sh",
+        "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh",
+        "tests/fg2_full_pipeline_pg17/seed_current_snapshot.py",
+        "tests/fg2_full_pipeline_pg17/seed_fg2_291_snapshot.py",
+        "tests/fg2_full_pipeline_pg17/verify_current_snapshot_schema.py",
+        "tests/fg2_full_pipeline_pg17/verify_current_snapshot_selector.py",
+        "tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_identity.py",
+        "tests/fg2_full_pipeline_pg17/verify_current_snapshot_staging_postflight.py",
+        "tests/fg2_full_pipeline_pg17/capture_current_rotation_state.py",
+        "tests/fg2_full_pipeline_pg17/build_current_snapshot_responses.py",
+        "tests/fg2_full_pipeline_pg17/offline_current_snapshot_rehearsal.inc.sh",
+        "tests/fg2_full_pipeline_pg17/verify_fg2_291_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_fg2_291_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_real_schedule_readiness.py",
+        "tests/fg2_full_pipeline_pg17/freeze_real_service_effects.py",
+        "tests/fg2_full_pipeline_pg17/prepare_local_processing_repair.py",
+        "tests/fg2_full_pipeline_pg17/real_service_rehearsal.inc.sh",
+        "tests/fg2_full_pipeline_pg17/run_cloudflare_fallback_probe.py",
+        "tests/fg2_full_pipeline_pg17/schedule_variable_rehearsal.inc.sh",
+        "tests/fg2_full_pipeline_pg17/summarize_offline_cohort_completion.py",
+        "tests/fg2_full_pipeline_pg17/summarize_real_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_real_effect_ledger.py",
+        "tests/fg2_full_pipeline_pg17/verify_schedule_effect_gate_offline.py",
+        "tests/fg2_full_pipeline_pg17/verify_schedule_process_evidence.py",
+        "tests/fg2_local_auth_adapter/verify_private_bindings.py",
+        "tests/sql/h3req1_pipeline_postgrest_pg17_setup_r1.sql",
+        "tests/test_fg2_real_manifest_summary.py",
+        "tests/test_fg2_second_pass_effect_cap.py",
+        "scripts/core/sync_vector_worker.py",
+        "tests/fg2_local_auth_adapter/fg2_real_external_policy.py",
+    "scripts/shared/openai_capacity.py",
+    "tests/fg2_full_pipeline_pg17/fg2_stored_response_replay.py",
+    "tests/fg2_full_pipeline_pg17/verify_rehearsal_phase_budget.py",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_postflight.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_continuation_postflight.sql",
+        "tests/fg2_full_pipeline_pg17/assert_scheduled_alias_counts.sql",
+        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision.py",
+        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias.json",
+        "tests/fg2_full_pipeline_pg17/responses_scheduled_alias_no_decision.json",
+        "tests/fg2_full_pipeline_pg17/seed_scheduled_alias_decision.sql",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_second_window_manifest.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_transition_state.py",
+    "tests/fg2_local_auth_adapter/fg2_openai_capacity.py",
+    "tests/test_fg2_offline_replay_runner_contract.py",
+    "tests/test_fg2_openai_capacity.py",
+    "tests/test_fg2_stored_response_replay.py",
+
+        "tests/fg2_local_auth_adapter/sitecustomize.py",
+        "tests/test_fg2_291_admin_verifier.py",
+        "tests/test_fg2_current_snapshot_schema.py",
+        "tests/test_fg2_current_snapshot_seed.py",
+        "tests/test_fg2_real_external_policy.py",
+        "tests/test_fg2_real_schedule_readiness.py",
+        "tests/test_fg2_current_snapshot_responses.py",
+        "tests/fg2_full_pipeline_pg17/audit_offline_budget_continuation.py",
+        "tests/fg2_full_pipeline_pg17/config_only_natural_schedule.inc.sh",
+        "tests/fg2_full_pipeline_pg17/responses_config_only_natural_schedule.json",
+        "tests/fg2_full_pipeline_pg17/validate_offline_captured_response_map.py",
+        "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_admin.py",
+        "tests/fg2_full_pipeline_pg17/verify_config_only_natural_schedule_manifest.py",
+        "tests/fg2_full_pipeline_pg17/write_offline_incomplete_checkpoint.py",
+        "evidence-preflight/schedule-variable-matrix.json",
+        "config/fg2_scheduled_alias_decisions.json",
     }
     result = create_combined_candidate(root, "fg2-expanded-local-candidate", fg2_added_paths)
     if result.returncode != 0 or "protected H3 candidate paths are allowlisted" not in result.stdout:
@@ -998,6 +1202,19 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
     result = create_candidate(root, "fg2-neighbor", fg2_neighbor)
     if result.returncode == 0 or "candidate path omitted" not in result.stderr + result.stdout:
         raise SystemExit("protected path candidate regression: neighboring FG2 path was not rejected")
+    for index, neighbor in enumerate((
+        "tests/fg2_local_auth_adapter/fg2_real_external_policy_extra.py",
+        "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector_extra.sh",
+        "tests/fg2_full_pipeline_pg17/offline_current_snapshot_rehearsal_extra.inc.sh",
+        "tests/fg2_full_pipeline_pg17/build_current_snapshot_responses_extra.py",
+        "tests/fg2_full_pipeline_pg17/build_scheduled_alias_decision_extra.py",
+        "tests/fg2_full_pipeline_pg17/verify_scheduled_alias_manifest_extra.py",
+        "config/fg2_scheduled_alias_decisions_extra.json",
+        "tests/test_fg2_real_external_policy_extra.py",
+    )):
+        result = create_candidate(root, f"fg2-schedule-neighbor-{index}", neighbor)
+        if result.returncode == 0 or "candidate path omitted" not in result.stderr + result.stdout:
+            raise SystemExit(f"protected path candidate regression: neighboring FG2 schedule path was admitted: {neighbor}")
     fg2_ddl_neighbors = (
         ".context/operaciones/ddl_authorizations/DDL-FG2-PROFILE-ONBOARDING-PRO-20261122.md",
         ".context/operaciones/ddl_authorizations/DDL-FG2-PROFILE-ONBOARDING-PRO-20261121.md.bak",
@@ -1021,6 +1238,16 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
             raise SystemExit(
                 f"protected path candidate regression: neighboring FG2 modality DDL path was not rejected: {neighbor}"
             )
+    proposed_jit_neighbors = (
+        ".context/operaciones/ddl_authorizations/DDL-H2-CURRENT-OBSERVATION-PRO-20261211-extra.md",
+        ".context/operaciones/ddl_authorizations/DDL-H2-CURRENT-OBSERVATION-PRO-20261212.md",
+        ".context/operaciones/ddl_authorizations/DDL-FG2-SITEMAP-CONTINUATION-PRO-20261211-extra.md",
+        ".context/operaciones/ddl_authorizations/DDL-FG2-SITEMAP-CONTINUATION-PRO-20261212.md",
+    )
+    for index, neighbor in enumerate(proposed_jit_neighbors):
+        result = create_candidate(root, f"proposed-jit-neighbor-{index}", neighbor)
+        if result.returncode == 0 or "candidate path omitted" not in result.stderr + result.stdout:
+            raise SystemExit(f"protected path candidate regression: neighboring proposed JIT path was admitted: {neighbor}")
     fg1_exact_paths = ('.context/evidencia/fg1_integral_matrix_executed_2026-12-02.csv', '.context/evidencia/fg1_inventory_minimum_pro_snapshot_2026-12-02.json', 'scripts/core/discovery_institutions.py', 'tests/fg1_discovery_pg17/ambiguous_commit_source.json', 'tests/fg1_discovery_pg17/concurrent_source.json', 'tests/fg1_discovery_pg17/extra_sources.json', 'tests/fg1_discovery_pg17/fixture_schema.sql', 'tests/fg1_discovery_pg17/one_source.json', 'tests/fg1_discovery_pg17/partial_sources.json', 'tests/fg1_discovery_pg17/run.sh', 'tests/fg1_discovery_pg17/seed_pro_snapshot.sql', 'tests/fg1_discovery_pg17/seed_selector_cases.sql', 'tests/fg1_discovery_pg17/sitecustomize.py', 'tests/test_fg1_discovery_integrity.py')
     for index, path in enumerate(fg1_exact_paths):
         result = create_candidate(root, f"fg1-exact-{index}", path)
@@ -1047,7 +1274,7 @@ with tempfile.TemporaryDirectory(prefix="protected-path-candidate-") as temp:
     if result.returncode == 0:
         raise SystemExit("protected path candidate regression: invalid baseline scope did not fail closed")
 
-print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H1_exact_paths=22|FG2_full_exact_paths=81|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|expanded_FG2_package=admitted|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
+print("protected-writer-path-candidate-regressions=PASS|preflight=detected_and_admitted|writer_test=detected_and_admitted|ledger_snapshot=detected_and_admitted|FG2_DDL_exact_path=admitted|FG2_DDL_neighbors=4_rejected|FG2_MODALITY_DDL_exact=admitted|FG2_MODALITY_DDL_neighbors=3_rejected|H2_current_observation_JIT_exact=admitted|FG2_sitemap_continuation_JIT_exact=admitted|proposed_JIT_neighbors=4_rejected|H1_exact_paths=26|FG2_full_exact_paths=154|FG2_H2_contract_exact=admitted|FG2_H2_contract_neighbor=rejected|FG2_neighbors=rejected|combined_five_path_candidate=admitted|expanded_FG2_package=admitted|schedule_path_neighbors=6_rejected|test_neighbor=rejected|ledger_neighbor=rejected|CA1_plan_neighbor=rejected|FG2_neighbor=rejected|invalid_scope=fail_closed|preflight_neighbor=exact_matcher_rejected|temporary_commits_only=1")
 PY
 
 printf '%s\n' 'protected-path-scope-regressions=PASS|ordinary=3|newline=1|controls=1|malformed=3|unmanifested_h3=2'
@@ -1318,7 +1545,11 @@ with tempfile.TemporaryDirectory(prefix="h3req1-manifest-selector-") as temp_dir
     commit(repo, "add successor manifest")
     result, selected = run_selector(repo, base, r21_path, d04_path)
     if result.returncode != 0 or selected != ".context/evidencia/candidate-scope-manifest-r22.json":
-        raise SystemExit("R21 selector regression: successor manifest was not preferred over persistent R21")
+        raise SystemExit(
+            "R21 selector regression: successor manifest was not preferred over persistent R21; "
+            f"returncode={result.returncode} selected={selected!r} "
+            f"stdout={result.stdout!r} stderr={result.stderr!r}"
+        )
 
     repo, base = create_repo(temp_root, "d04")
     write_manifest(repo, d04_path, "D04-successor")
