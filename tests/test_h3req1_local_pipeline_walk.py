@@ -1379,7 +1379,7 @@ def test_controlled_scheduled_sitemap_keeps_partial_candidates_for_next_run(
         current.approved_lot_scope = None
         current.controlled_seed_urls = [f"{BASE_URL}/sitemap.xml"]
         current.cohort_manifest_path = str(manifest_path)
-        current._course_for_refresh = lambda _url: {
+        current._course_for_refresh = lambda _url, **_kwargs: {
             "kind": "new_discovery",
             "course_id": None,
         }

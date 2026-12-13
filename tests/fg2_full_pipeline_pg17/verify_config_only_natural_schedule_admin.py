@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 
 from verify_admin_queue import ADMIN_ID, BASE_URL, SERVICE_JWT, _jwt, call, fail
+from verify_fg2_291_admin import SUPABASE_URL, is_local_postgrest_target
 import requests
 
 
@@ -15,6 +16,8 @@ EXPECTED_URL = "https://synthetic-alias.example/programas/analitica-operativa/"
 def main() -> None:
     if len(sys.argv) != 2 or sys.argv[1] not in {"initial", "repeat"}:
         fail("config_only_admin_arguments")
+    if not is_local_postgrest_target(SUPABASE_URL):
+        fail("config_only_admin_nonlocal_target")
     state = sys.argv[1]
     user_token = _jwt(role="authenticated", sub=ADMIN_ID)
     role = call("admin_current_user_role", {}, user_token)

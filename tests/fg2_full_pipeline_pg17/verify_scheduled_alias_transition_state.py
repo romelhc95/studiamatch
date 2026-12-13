@@ -14,6 +14,7 @@ from scripts.core.fg2_bounded_run import (
 )
 from scripts.core.sync_vector_worker import SyncVectorWorker
 from scripts.shared.db_client import get_db_client
+from verify_fg2_291_admin import SUPABASE_URL, is_local_postgrest_target
 
 INSTITUTION_ID = "25000000-0000-0000-0000-000000000001"
 SELECTED_STAGING_ID = "45000000-0000-0000-0000-000000000001"
@@ -30,6 +31,8 @@ NEXT_RUN_ID = "9000102"
 def main() -> None:
     if len(sys.argv) != 3:
         raise SystemExit("phase=scheduled_alias_transition|result=FAIL|code=arguments")
+    if not is_local_postgrest_target(SUPABASE_URL):
+        raise SystemExit("phase=scheduled_alias_transition|result=FAIL|code=nonlocal_target")
     first_manifest = json.loads(Path(sys.argv[1]).read_bytes())
     state_record = json.loads(Path(sys.argv[2]).read_bytes())
     state = state_record.get("state")

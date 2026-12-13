@@ -573,6 +573,7 @@ class SyncVectorWorker:
                     "cleansed_url_sha256", entry["url_sha256"]
                 )
                 actual_url_sha = url_sha256(row.get("url", ""))
+                cleansed_identity_matches = actual_url_sha == expected_cleaned_url_sha
                 if actual_url_sha != expected_cleaned_url_sha:
                     preserved_refresh_key = (
                         entry.get("kind") == "refresh_existing"
@@ -584,8 +585,24 @@ class SyncVectorWorker:
                             canonical_url=row.get("canonical_url"),
                         ) == expected_cleaned_url_sha
                     )
-                    if not preserved_refresh_key:
+                    cleansed_identity_matches = preserved_refresh_key
+                if not cleansed_identity_matches:
+                    # A refresh manifest can select a newly cleansed canonical
+                    # descendant while the same staging row still has a prior
+                    # enriched/synced row under its original requested URL.
+                    # Ignore only that exact manifest-bound predecessor; an
+                    # unbound URL, active pending row, owner drift or missing
+                    # canonical child remains a closed failure.
+                    known_refresh_predecessor = (
+                        entry.get("kind") == "refresh_existing"
+                        and entry.get("course_id")
+                        and expected_cleaned_url_sha != entry["url_sha256"]
+                        and actual_url_sha == entry["url_sha256"]
+                        and row.get("status") in {"enriched", "synced"}
+                    )
+                    if not known_refresh_predecessor:
                         raise InvalidControlledRun("sync cleansed cohort URL identity changed")
+                    continue
                 if raw_id in current_cleansed_by_staging:
                     raise InvalidControlledRun("sync cleansed cohort identity is ambiguous")
                 current_cleansed_by_staging[raw_id] = row

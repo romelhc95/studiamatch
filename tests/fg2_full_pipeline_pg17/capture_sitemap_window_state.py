@@ -9,6 +9,7 @@ import re
 import sys
 
 from scripts.shared.db_client import get_db_client
+from verify_fg2_291_admin import SUPABASE_URL, is_local_postgrest_target
 
 
 def fail(code: str) -> None:
@@ -50,6 +51,8 @@ def write_private(path: str, payload: dict) -> str:
 def main() -> None:
     if len(sys.argv) != 5:
         fail("expected_manifest_selector_checkpoint_output")
+    if not is_local_postgrest_target(SUPABASE_URL):
+        fail("nonlocal_target")
     manifest_path, selector_path, checkpoint_path, output_path = sys.argv[1:]
     manifest = read_json(manifest_path)
     selector = read_json(selector_path)

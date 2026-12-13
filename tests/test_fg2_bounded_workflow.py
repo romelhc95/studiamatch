@@ -1762,7 +1762,9 @@ def test_openai_real_http_headers_after_legacy_five_second_timeout_succeed(monke
         server_thread.join(timeout=1)
 
     assert legacy_result is None
-    assert 4.5 <= legacy_elapsed < 5.2
+    # The timeout result is the behavioral boundary. Allow scheduling jitter
+    # around the configured five-second read timeout on loaded CI workers.
+    assert 4.5 <= legacy_elapsed < 6
     assert current_result == expected_text
     assert current_elapsed > 5
     assert current_elapsed < enrichment_worker.PROVIDER_RESPONSE_BODY_DEADLINE_SECONDS

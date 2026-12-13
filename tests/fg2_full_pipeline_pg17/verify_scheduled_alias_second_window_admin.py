@@ -7,7 +7,7 @@ import requests
 
 from scripts.shared.db_client import get_db_client
 from verify_admin_queue import ADMIN_ID, call
-from verify_fg2_291_admin import BASE_URL
+from verify_fg2_291_admin import BASE_URL, SUPABASE_URL, is_local_postgrest_target
 from verify_scheduled_alias_admin import (
     ALIAS_COURSE_ID,
     EXPECTED_MANUAL_NAMES,
@@ -23,6 +23,8 @@ RESUMED_URLS = {
 
 
 def main() -> None:
+    if not is_local_postgrest_target(SUPABASE_URL):
+        raise SystemExit("phase=scheduled_alias_window_2_admin|result=FAIL|code=nonlocal_target")
     user_token = _jwt(role="authenticated", sub=ADMIN_ID)
     role = call("admin_current_user_role", {}, user_token)
     aal2 = call("admin_has_aal2", {}, user_token)

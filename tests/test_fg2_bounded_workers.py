@@ -59,6 +59,7 @@ def cohort_manifest(result: str = "complete") -> FG2CohortManifest:
                 "staging_id": RAW_ID,
                 "course_id": "70000000-0000-0000-0000-000000000001",
                 "url_sha256": url_sha256(URL),
+                "cleansed_url_sha256": cleansed_url_sha256(URL),
                 "content_sha256": CONTENT_SHA,
                 "kind": "refresh_existing",
             }
@@ -84,8 +85,9 @@ class SelectAdapter:
         return [dict(row) for row in self.responses.get(table, [])]
 
     def select_service_raise(self, table: str, **_kwargs):
-        assert table == "institutions"
-        return [{"website_url": "https://synthetic.example/"}]
+        if table == "institutions":
+            return [{"website_url": "https://synthetic.example/"}]
+        return [dict(row) for row in self.responses.get(table, [])]
 
     def select_all_pipeline(self, table: str, filters: str = "", **_kwargs):
         self.calls.append((table, filters))
@@ -724,9 +726,11 @@ def test_enrichment_reads_only_cleansed_children_of_manifest_raw_ids(result: str
     expected_cleansed = dict(
         cleansed,
         _fg2_expected_url_sha256=url_sha256(URL),
+        _fg2_expected_semantic_url_sha256=cleansed_url_sha256(URL),
         _fg2_expected_raw_url_sha256=url_sha256(URL),
         _fg2_manifest_staging_id=RAW_ID,
         _fg2_manifest_content_sha256=CONTENT_SHA,
+        _fg2_manifest_course_id="70000000-0000-0000-0000-000000000001",
     )
     assert worker.get_pending_cleansed(cohort_manifest=manifest) == [expected_cleansed]
     assert database.calls == [
@@ -764,6 +768,11 @@ def test_enrichment_rejects_url_substitution_after_selection_before_provider_or_
             ],
         }
     )
+    database.responses["courses"] = [{
+        "id": "70000000-0000-0000-0000-000000000001",
+        "institution_id": INSTITUTION_ID,
+        "url": URL,
+    }]
     worker = EnrichmentWorker.__new__(EnrichmentWorker)
     worker.db = database
     worker.ready_inst_ids = {INSTITUTION_ID}
@@ -775,7 +784,7 @@ def test_enrichment_rejects_url_substitution_after_selection_before_provider_or_
         "URL drift must stop before source lookup/provider work"
     )
 
-    with pytest.raises(InvalidControlledRun, match="URL identity changed"):
+    with pytest.raises(InvalidControlledRun, match="enrichment cohort URL identity changed before write"):
         worker.enrich_record(selected[0])
     assert database.writes == []
 
@@ -807,6 +816,7 @@ def test_sync_reads_only_enriched_children_of_manifest_cleansed_ids(result: str)
             enriched,
             _fg2_approved_course_id="70000000-0000-0000-0000-000000000001",
             _fg2_expected_url_sha256=url_sha256(URL),
+            _fg2_expected_semantic_url_sha256=cleansed_url_sha256(URL),
             _fg2_expected_raw_url_sha256=url_sha256(URL),
             _fg2_manifest_staging_id=RAW_ID,
             _fg2_manifest_cleansed_id=CLEANSED_ID,
@@ -893,6 +903,11 @@ def test_manifest_identity_accepts_cleansing_url_normalization_and_still_checks_
         "status": "pending",
     }
     database = SelectAdapter({"cleansed_programs": [cleansed], "staging_raw": [raw]})
+    database.responses["courses"] = [{
+        "id": "70000000-0000-0000-0000-000000000001",
+        "institution_id": INSTITUTION_ID,
+        "url": raw_url,
+    }]
     enrichment = EnrichmentWorker.__new__(EnrichmentWorker)
     enrichment.db = database
     enrichment.ready_inst_ids = {INSTITUTION_ID}
@@ -1688,6 +1703,12 @@ def test_scheduled_legacy_modality_without_evidence_stays_unverified(monkeypatch
             return []
 
         def select_service_raise(self, _table, **_kwargs):
+            if _table == "courses":
+                return [{
+                    "id": "70000000-0000-0000-0000-000000000001",
+                    "institution_id": INSTITUTION_ID,
+                    "url": URL,
+                }]
             return []
 
         def rpc_raise(self, function, params):
