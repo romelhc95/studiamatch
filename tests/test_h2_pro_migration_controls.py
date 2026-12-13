@@ -1365,6 +1365,15 @@ def test_sitemap_target_verify_checks_ledger_schema_acl_and_exact_rpc(monkeypatc
     )
     assert status == "OK", errors
 
+    for invalid in (None, [], [contract], True, 1, "OK"):
+        with monkeypatch.context() as patch:
+            patch.setattr(check_db_parity, "service_get", lambda *a, body=invalid, **kw: Response(200, body))
+            status, errors = check_db_parity.check_fg2_sitemap_continuation_manifest_contract(
+                object(), FG2_SITEMAP_CONTINUATION_MANIFEST_NAME
+            )
+            assert status == "ERROR"
+            assert any("objeto JSON" in error for error in errors)
+
     contract["windows_service_role_delete"] = True
     status, errors = check_db_parity.check_fg2_sitemap_continuation_manifest_contract(
         object(), FG2_SITEMAP_CONTINUATION_MANIFEST_NAME

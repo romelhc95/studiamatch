@@ -1088,6 +1088,9 @@ def check_fg2_sitemap_continuation_manifest_contract(db_target: DatabaseClient, 
         except (TypeError, ValueError):
             contract = None
             errors.append("El contrato FG2 sitemap no devolvió JSON válido")
+        else:
+            if not isinstance(contract, dict):
+                errors.append("El contrato FG2 sitemap debe devolver un objeto JSON")
 
     if isinstance(contract, dict):
         required_true = (

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent / "fg2_full_pipeline_pg17"))
+import real_schedule_readiness as schedule_readiness
 from real_schedule_readiness import (
     assess_real_schedule_readiness,
     build_schedule_variable_matrix,
@@ -629,7 +630,7 @@ def test_mismatched_selector_seed_snapshot_fails_closed():
     assert "selected_seed_snapshot_mismatch" in source["reasons"]
 
 
-def test_schedule_matrix_tracks_real_yaml_scopes_and_provider_bindings_without_values():
+def test_schedule_matrix_tracks_real_yaml_scopes_and_provider_bindings_without_values(tmp_path, monkeypatch):
     entries = extract_workflow_env_entries(WORKFLOW)
     scoped = {(row["job"], row["step"], row["variable"]): row["expression"] for row in entries}
     assert scoped[("phase_1_harvesting", "Run Master Orchestrator (Harvest or Recovery Manifest)", "FG2_SCHEDULED_COHORT")] == "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' }}"
@@ -638,9 +639,7 @@ def test_schedule_matrix_tracks_real_yaml_scopes_and_provider_bindings_without_v
     assert ("phase_2_enrichment", "OpenAI Enrichment", "CF_API_TOKEN") not in scoped
     assert scoped[("phase_3_sync", "Sync to Production Courses", "SUPABASE_URL")] == "${{ secrets.SUPABASE_URL }}"
 
-    matrix = build_schedule_variable_matrix(
-        REPO_ROOT,
-        WORKFLOW,
+    matrix_kwargs = dict(
         base_sha="c0bf60cb66cae83718c4e8463dae12e90d82cf56",
         candidate_tree="1" * 40,
         diff_sha256="2" * 64,
@@ -664,6 +663,7 @@ def test_schedule_matrix_tracks_real_yaml_scopes_and_provider_bindings_without_v
             "second_pass_sync": {"RUNNER_TEMP": "/runner/sync-second-pass/temp"},
         },
     )
+    matrix = build_schedule_variable_matrix(REPO_ROOT, WORKFLOW, **matrix_kwargs)
     assert matrix["evidence_kind"] == "local_rehearsal"
     assert matrix["local_simulated_schedule"] is True
     assert matrix["selector_sha256"] == "4" * 64
@@ -703,6 +703,62 @@ def test_schedule_matrix_tracks_real_yaml_scopes_and_provider_bindings_without_v
     assert effective("cleansing", "FG2_REQUIRE_REAL_PROVIDER")["effective_local_value"] == "unset outside Enrichment/Sync"
     assert effective("enrichment", "OPENAI_API_KEY")["secret_value_exposed"] is False
     assert effective("enrichment", "OPENAI_API_KEY")["effective_local_value"].endswith("value redacted")
+
+    expected_mode_names = {
+        "FG2_LOCAL_FIXTURE_PROFILE_ONLY",
+        "FG2_OFFLINE_FULL_REHEARSAL",
+        "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY",
+        "FG2_REAL_SERVICE_REHEARSAL",
+    }
+    assert set(matrix["harness_mode_environment"]) == {
+        "offline_retained_capture_replay", "real_service_rehearsal"
+    }
+    offline_mode = matrix["harness_mode_environment"]["offline_retained_capture_replay"]
+    real_mode = matrix["harness_mode_environment"]["real_service_rehearsal"]
+    assert set(offline_mode["values"]) == expected_mode_names
+    assert set(real_mode["values"]) == expected_mode_names
+    assert offline_mode["values"] == {
+        "FG2_LOCAL_FIXTURE_PROFILE_ONLY": "1 only in explicit-clock selector subprocesses",
+        "FG2_OFFLINE_FULL_REHEARSAL": "1 to select offline runner; also 1 in explicit-clock selector subprocesses",
+        "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY": "1 only in explicit-clock selector subprocesses",
+        "FG2_REAL_SERVICE_REHEARSAL": "unset (effective default 0)",
+    }
+    assert real_mode["values"] == {
+        "FG2_LOCAL_FIXTURE_PROFILE_ONLY": "unset (effective default 0)",
+        "FG2_OFFLINE_FULL_REHEARSAL": "unset (effective default 0)",
+        "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY": "unset (effective default 0)",
+        "FG2_REAL_SERVICE_REHEARSAL": "1 (explicit runner opt-in)",
+    }
+    assert "not production worker YAML" in offline_mode["scope"]
+    assert "not a production workflow variable" in real_mode["scope"]
+    assert set(offline_mode["source_paths"]) == {
+        "tests/fg2_full_pipeline_pg17/offline_current_snapshot_rehearsal.inc.sh",
+        "tests/fg2_full_pipeline_pg17/run_entrypoint.py",
+        "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh",
+    }
+    assert expected_mode_names.isdisjoint({scope[2] for scope in scoped})
+    for name in expected_mode_names:
+        assert effective("harvesting", name)["effective_local_value"] == "mode-scoped; see harness_mode_environment"
+
+    unknown_reader = tmp_path / "future_harness_reader.py"
+    unknown_reader.write_text(
+        "import os\nos.environ.get('FG2_FUTURE_HARNESS_SWITCH')\n",
+        encoding="utf-8",
+    )
+    original_harvesting_readers = schedule_readiness.SCHEDULE_ENV_READERS["harvesting"]
+    monkeypatch.setitem(
+        schedule_readiness.SCHEDULE_ENV_READERS,
+        "harvesting",
+        (*original_harvesting_readers, str(unknown_reader)),
+    )
+    unknown_matrix = build_schedule_variable_matrix(REPO_ROOT, WORKFLOW, **matrix_kwargs)
+    assert "FG2_FUTURE_HARNESS_SWITCH" in unknown_matrix["unresolved_variables"]
+    assert any(
+        row["stage"] == "harvesting"
+        and row["variable"] == "FG2_FUTURE_HARNESS_SWITCH"
+        and row["effective_local_value"] == "UNRESOLVED"
+        for row in unknown_matrix["rows"]
+    )
     assert effective("second_pass_enrichment", "OPENAI_API_KEY")["secret_value_exposed"] is False
     second_pass_effect = effective("second_pass_enrichment", "FG2_REAL_SECOND_ENRICHMENT_EFFECTS_SHA256")
     assert second_pass_effect["effective_local_value"] == "unset/N/A; no synthetic provider/response route"
@@ -711,6 +767,43 @@ def test_schedule_matrix_tracks_real_yaml_scopes_and_provider_bindings_without_v
     serialized = str(matrix)
     assert "fixture-only value redacted" in serialized
     assert "api.openai.com" not in serialized
+
+
+def test_explicit_fixture_selector_accepts_offline_mode_and_rejects_real_mode(tmp_path, monkeypatch):
+    import run_entrypoint
+
+    as_of = "2026-12-10T00:00:00+00:00"
+    selector = tmp_path / "selector.json"
+    selector.write_text(
+        json.dumps({
+            "fixture_clock": {
+                "mode": "fixture_three_day_window_after_previous_selected_harvest",
+                "as_of": as_of,
+            },
+            "selected": [],
+        }),
+        encoding="utf-8",
+    )
+    for name, value in {
+        "FG2_FIXTURE_SELECTOR_CLOCK_MODE": "explicit_as_of",
+        "FG2_OFFLINE_FULL_REHEARSAL": "1",
+        "FG2_LOCAL_FIXTURE_PROFILE_ONLY": "1",
+        "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY": "1",
+        "FG2_REAL_SERVICE_REHEARSAL": "0",
+        "GITHUB_EVENT_NAME": "schedule",
+        "GITHUB_REF": "refs/heads/main",
+        "FG2_FIXTURE_EXPECTED_SELECTOR": str(selector),
+        "FG2_FIXTURE_SELECTOR_AS_OF": as_of,
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    observed_as_of, plan = run_entrypoint.explicit_fixture_selector_context()
+    assert observed_as_of.isoformat() == as_of
+    assert plan["selected"] == []
+
+    monkeypatch.setenv("FG2_REAL_SERVICE_REHEARSAL", "1")
+    with pytest.raises(SystemExit, match="fixture_clock_not_offline_scoped"):
+        run_entrypoint.explicit_fixture_selector_context()
 
 
 def test_actual_workflow_guards_restore_and_entrypoints_are_extracted_without_rewriting():

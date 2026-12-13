@@ -227,6 +227,50 @@ _WORKFLOW_EXPR_VALUES = {
     "FG2_APPROVED_LOT_MANIFEST_B64": "",
 }
 
+# These are harness controls, not production-workflow inputs. Keep the exact
+# names explicit: the matrix must not treat every FG2_* variable as approved.
+_HARNESS_MODE_ENV_NAMES = (
+    "FG2_LOCAL_FIXTURE_PROFILE_ONLY",
+    "FG2_OFFLINE_FULL_REHEARSAL",
+    "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY",
+    "FG2_REAL_SERVICE_REHEARSAL",
+)
+_HARNESS_MODE_ENVIRONMENT = {
+    "offline_retained_capture_replay": {
+        "values": {
+            "FG2_LOCAL_FIXTURE_PROFILE_ONLY": "1 only in explicit-clock selector subprocesses",
+            "FG2_OFFLINE_FULL_REHEARSAL": "1 to select offline runner; also 1 in explicit-clock selector subprocesses",
+            "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY": "1 only in explicit-clock selector subprocesses",
+            "FG2_REAL_SERVICE_REHEARSAL": "unset (effective default 0)",
+        },
+        "scope": "local harness only; the three selector flags are passed for the bound second/third window, not production worker YAML",
+        "source_paths": [
+            "tests/fg2_full_pipeline_pg17/offline_current_snapshot_rehearsal.inc.sh",
+            "tests/fg2_full_pipeline_pg17/run_entrypoint.py",
+            "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh",
+        ],
+    },
+    "real_service_rehearsal": {
+        "values": {
+            "FG2_LOCAL_FIXTURE_PROFILE_ONLY": "unset (effective default 0)",
+            "FG2_OFFLINE_FULL_REHEARSAL": "unset (effective default 0)",
+            "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY": "unset (effective default 0)",
+            "FG2_REAL_SERVICE_REHEARSAL": "1 (explicit runner opt-in)",
+        },
+        "scope": "local real-service harness selector; not a production workflow variable or worker-process binding",
+        "source_paths": [
+            "tests/fg2_full_pipeline_pg17/run_current_snapshot_selector.sh",
+            "tests/fg2_full_pipeline_pg17/real_service_rehearsal.inc.sh",
+        ],
+    },
+}
+_HARNESS_MODE_LOCAL_BINDING_SOURCES = {
+    "FG2_LOCAL_FIXTURE_PROFILE_ONLY": "mode-scoped local harness control; see harness_mode_environment; absent from production workflow",
+    "FG2_OFFLINE_FULL_REHEARSAL": "mode-scoped local harness control; see harness_mode_environment; absent from production workflow",
+    "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY": "mode-scoped local harness control; see harness_mode_environment; absent from production workflow",
+    "FG2_REAL_SERVICE_REHEARSAL": "mode-scoped local harness control; see harness_mode_environment; absent from production workflow",
+}
+
 
 def _yaml_scalar(raw: str) -> str:
     value = raw.strip()
@@ -540,6 +584,10 @@ def build_schedule_variable_matrix(
         "FG2_LOCAL_PROCESS_STAGE": ("stage-specific", "local evidence marker"),
         "FG2_SCHEDULE_EVIDENCE_DIR": ("/runner/evidence", "isolated local evidence mount"),
         "FG2_LOCAL_REQUIRE_PROVIDER_BINDINGS": ("1 in Enrichment only", "private binding check; no provider call"),
+        "FG2_LOCAL_FIXTURE_PROFILE_ONLY": ("mode-scoped; see harness_mode_environment", _HARNESS_MODE_LOCAL_BINDING_SOURCES["FG2_LOCAL_FIXTURE_PROFILE_ONLY"]),
+        "FG2_OFFLINE_FULL_REHEARSAL": ("mode-scoped; see harness_mode_environment", _HARNESS_MODE_LOCAL_BINDING_SOURCES["FG2_OFFLINE_FULL_REHEARSAL"]),
+        "FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY": ("mode-scoped; see harness_mode_environment", _HARNESS_MODE_LOCAL_BINDING_SOURCES["FG2_OFFLINE_REQUIRE_RETAINED_CAPTURE_REPLAY"]),
+        "FG2_REAL_SERVICE_REHEARSAL": ("mode-scoped; see harness_mode_environment", _HARNESS_MODE_LOCAL_BINDING_SOURCES["FG2_REAL_SERVICE_REHEARSAL"]),
         "FORCE_JAVASCRIPT_ACTIONS_TO_NODE24": ("true", "Actions metadata only; local container does not execute hosted Node"),
         "F10_PRODUCTION_CANARY_RUN_ID": ("unset", "not a canary path"),
         "F99_CERTIFICATION_CANARY_RUN_ID": ("unset", "not a certification path"),
@@ -593,6 +641,7 @@ def build_schedule_variable_matrix(
         if worker_stage:
             names.update({"PYTHONPATH", "PYTHON_DOTENV_DISABLED", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"})
             names.update({"FG2_LOCAL_SCHEDULE_SIMULATION", "FG2_LOCAL_SCHEDULE_PREFLIGHT_ONLY", "FG2_LOCAL_DB_MAX_WRITES", "FG2_LOCAL_PROCESS_STAGE", "FG2_SCHEDULE_EVIDENCE_DIR"})
+            names.update(_HARNESS_MODE_ENV_NAMES)
         if stage in {"enrichment", "second_pass_enrichment"}:
             names.add("FG2_LOCAL_REQUIRE_PROVIDER_BINDINGS")
         if stage == "second_pass_enrichment":
@@ -745,6 +794,7 @@ def build_schedule_variable_matrix(
         "run_ids": run_ids,
         "job_start_epochs": job_start_epochs,
         "workflow_environment_entries": workflow_env,
+        "harness_mode_environment": _HARNESS_MODE_ENVIRONMENT,
         "workflow_conditions": conditions,
         "workflow_job_needs": job_needs,
         "rows": rows,
