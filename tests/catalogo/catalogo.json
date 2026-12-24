@@ -1,0 +1,73 @@
+{
+  "courses": [
+    {
+      "id": "11111111-1111-4111-8111-111111111111",
+      "institution_id": "33333333-3333-4333-8333-333333333333",
+      "category_id": "44444444-4444-4444-8444-444444444444",
+      "name": "Curso Legacy Visible",
+      "slug": "curso-legacy-visible",
+      "url": "https://inst-a.example/curso-legacy-visible",
+      "price_pen": 1200,
+      "price_status": "publicado",
+      "mode": "Remoto",
+      "duration": "6 meses",
+      "description_long": "Programa legacy visible preservado por H2",
+      "syllabus": "Modulo 1",
+      "target_audience": "Estudiantes",
+      "requirements": "DNI",
+      "certification": "Certificado",
+      "benefits": "Beneficio",
+      "objectives": "Objetivo",
+      "start_date": null,
+      "start_date_text": "Sin confirmar",
+      "course_type": "Curso",
+      "brochure_url": null,
+      "expected_monthly_salary": 2500,
+      "seniority_level": "Junior",
+      "roi_months": 6,
+      "view_count": 0,
+      "comparison_count": 0,
+      "created_at": "2026-08-26T00:00:00Z",
+      "updated_at": "2026-08-26T00:00:00Z"
+    },
+    {
+      "id": "22222222-2222-4222-8222-222222222222",
+      "institution_id": "33333333-3333-4333-8333-333333333333",
+      "category_id": "44444444-4444-4444-8444-444444444444",
+      "name": "Curso de Datos Aplicados",
+      "slug": "curso-datos-aplicados",
+      "url": "https://inst-a.example/curso-datos-aplicados",
+      "price_pen": 1900,
+      "price_status": "publicado",
+      "mode": "Remoto",
+      "duration": "4 meses",
+      "description_long": "Programa ficticio de datos aplicados",
+      "syllabus": "Modulo 1",
+      "target_audience": "Estudiantes",
+      "requirements": "DNI",
+      "certification": "Certificado",
+      "benefits": "Beneficio",
+      "objectives": "Objetivo",
+      "start_date": null,
+      "start_date_text": "Sin confirmar",
+      "course_type": "Curso",
+      "brochure_url": null,
+      "expected_monthly_salary": 2500,
+      "seniority_level": "Junior",
+      "roi_months": 4,
+      "view_count": 0,
+      "comparison_count": 0,
+      "created_at": "2026-08-25T00:00:00Z",
+      "updated_at": "2026-08-25T00:00:00Z"
+    }
+  ],
+  "institution": {
+    "id": "33333333-3333-4333-8333-333333333333",
+    "name": "Instituto A",
+    "slug": "inst-a"
+  },
+  "category": {
+    "id": "44444444-4444-4444-8444-444444444444",
+    "name": "Data"
+  }
+}

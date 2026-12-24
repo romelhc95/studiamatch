@@ -37,3 +37,23 @@ jobs:
 
       - name: Probar el análisis de duración
         run: node --test tests/h3_duration_parser.test.mjs
+
+      - name: Instalar Playwright Core para el catálogo
+        working-directory: tests/catalogo
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Compilar y recorrer el catálogo sin red
+        shell: bash
+        run: |
+          uid="$(id -u)"
+          gid="$(id -g)"
+          test "$uid" -gt 0
+          node_bin="$(command -v node)"
+          test "$node_bin" = "$RUNNER_TOOL_CACHE/node/20.20.2/x64/bin/node"
+          perfil="$(mktemp -d "$RUNNER_TEMP/catalogo.XXXXXXXX")"
+          sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
+            --reuid="$uid" --regid="$gid" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- \
+            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$perfil" TMPDIR="$perfil" \
+              CI=true RUNNER_UID="$uid" RUNNER_GID="$gid" \
+              "$node_bin" tests/catalogo/ensayo.cjs
