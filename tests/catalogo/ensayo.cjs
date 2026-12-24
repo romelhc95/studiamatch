@@ -67,7 +67,8 @@ function build() {
   const next = spawnSync(process.execPath, ['./node_modules/next/dist/bin/next', 'build', '--webpack'], {
     cwd: web, env, encoding: 'utf8', timeout: 140000
   });
-  const log = next.stdout + '\n' + next.stderr;
+  const log = next.stdout + '\n' + next.stderr + '\n' +
+    `Next salida ${next.status} señal ${next.signal}\n`;
   console.log(log);
   if (next.error) throw next.error;
   assert.equal(next.status, 0);
