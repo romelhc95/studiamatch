@@ -6,7 +6,7 @@ CREATE SCHEMA private;
 CREATE SCHEMA auth;
 CREATE TABLE public.courses (
   id uuid PRIMARY KEY, institution_id uuid NOT NULL, category_id uuid,
-  slug text NOT NULL UNIQUE, url text UNIQUE, name text NOT NULL, mode text, duration text,
+  slug text NOT NULL UNIQUE, url text UNIQUE, name text NOT NULL, mode varchar, duration varchar,
   start_date date, is_verified boolean NOT NULL, is_active boolean NOT NULL DEFAULT true,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -17,7 +17,8 @@ CREATE TABLE public.course_editorial_state (
   missing_fields text[] NOT NULL, field_sources jsonb NOT NULL, field_timestamps jsonb NOT NULL,
   manual_overrides jsonb NOT NULL DEFAULT '{}', manual_start_date date, manual_updated_at timestamptz,
   manual_updated_by uuid, published_editorial_values jsonb,
-  editorial_metadata jsonb NOT NULL DEFAULT '{}', is_sponsored boolean NOT NULL DEFAULT false,
+  editorial_metadata jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(editorial_metadata) = 'object'),
+  is_sponsored boolean NOT NULL DEFAULT false,
   sponsored_priority integer NOT NULL DEFAULT 0 CHECK (sponsored_priority >= 0),
   lead_cta_enabled boolean NOT NULL DEFAULT false, updated_at timestamptz NOT NULL DEFAULT now(),
   version integer NOT NULL DEFAULT 1 CHECK (version > 0)
@@ -28,11 +29,15 @@ CREATE TABLE public.course_editorial_audit (
   request_id text UNIQUE, request_payload_hash text
 );
 CREATE TABLE public.leads(id uuid PRIMARY KEY);
-CREATE TABLE private.members(id uuid PRIMARY KEY, role text NOT NULL, active boolean NOT NULL);
-INSERT INTO private.members VALUES
- ('10000000-0000-4000-8000-000000000001','admin',true),
- ('10000000-0000-4000-8000-000000000002','user',true),
- ('10000000-0000-4000-8000-000000000003','admin',false);
+CREATE TABLE public.admin_members (
+  user_id uuid PRIMARY KEY, role text NOT NULL, is_active boolean NOT NULL, account_status text NOT NULL
+);
+INSERT INTO public.admin_members VALUES
+ ('10000000-0000-4000-8000-000000000001','admin',true,'ready'),
+ ('10000000-0000-4000-8000-000000000002','user',true,'ready'),
+ ('10000000-0000-4000-8000-000000000003','admin',false,'ready'),
+ ('10000000-0000-4000-8000-000000000004','admin',true,'invited');
+ALTER TABLE public.admin_members ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.courses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.course_editorial_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.course_editorial_audit ENABLE ROW LEVEL SECURITY;
@@ -46,16 +51,44 @@ CREATE POLICY service_audit_read ON public.course_editorial_audit FOR SELECT TO 
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
   SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid
 $$;
-CREATE FUNCTION public.admin_require_aal2() RETURNS void LANGUAGE plpgsql AS $$
+CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+  SELECT nullif(current_setting('request.jwt.claims',true),'')::jsonb
+$$;
+-- Free's helper can return SQL NULL when both sources lack an AAL claim.
+CREATE FUNCTION public.admin_has_aal2() RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  claim_aal TEXT;
 BEGIN
-  IF current_setting('request.jwt.claim.aal',true) IS DISTINCT FROM 'aal2' THEN
-    RAISE EXCEPTION 'aal2 required' USING ERRCODE='42501';
+  claim_aal := COALESCE((SELECT auth.jwt() ->> 'aal'), current_setting('request.jwt.claim.aal', true));
+  RETURN claim_aal = 'aal2';
+EXCEPTION WHEN OTHERS THEN
+  RETURN false;
+END;
+$$;
+CREATE FUNCTION public.admin_require_aal2() RETURNS void
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+  IF NOT public.admin_has_aal2() THEN
+    RAISE EXCEPTION 'MFA aal2 required';
   END IF;
 END;
 $$;
-CREATE FUNCTION public.admin_is_active_admin() RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT EXISTS (SELECT FROM private.members WHERE id=auth.uid() AND role='admin' AND active)
+CREATE FUNCTION public.admin_is_active_admin() RETURNS boolean
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE current_user_id UUID := (SELECT auth.uid());
+BEGIN
+  RETURN current_user_id IS NOT NULL AND EXISTS (
+    SELECT 1 FROM public.admin_members AS member
+    WHERE member.user_id = current_user_id AND member.role = 'admin'
+      AND member.is_active = true AND member.account_status = 'ready'
+  );
+END;
 $$;
+REVOKE ALL ON FUNCTION public.admin_has_aal2(), public.admin_require_aal2(), public.admin_is_active_admin()
+  FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.admin_has_aal2(), public.admin_require_aal2(), public.admin_is_active_admin()
+  TO authenticated, service_role;
 CREATE FUNCTION private.prevent_audit_changes() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   RAISE EXCEPTION 'append-only';
