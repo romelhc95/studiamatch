@@ -1,48 +1,166 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-type Credentials = Parameters<SupabaseClient['auth']['signInWithPassword']>[0];
-type Handle = { client: SupabaseClient; factorId: string; subject: string };
+if (typeof window !== 'undefined' || typeof document !== 'undefined' || !('process' in globalThis)) {
+  throw new Error('El adaptador de acceso solo se admite en el servidor.');
+}
 
-// Server-only port for the pinned SDK. The lab never constructs or configures a real client.
-// Each invocation of newClient must provide an isolated server client without persistent storage.
-export function supabaseAdapter(newClient: () => SupabaseClient) {
-  async function close({ client }: Handle) {
-    await client.auth.signOut({ scope: 'local' });
+type Credentials = Parameters<SupabaseClient['auth']['signInWithPassword']>[0];
+type RoleRequest = Readonly<{
+  operation: 'admin_current_user_role';
+  auth: SupabaseClient['auth'];
+  subject: string;
+  requestId: symbol;
+}>;
+
+// The server port owns signing, transport and the per-user quota. Only a verified
+// result for this request may be returned. No credentials or tokens cross this interface.
+export type SignedRolePort = (request: RoleRequest) => Promise<Readonly<{
+  operation: 'admin_current_user_role';
+  subject: string;
+  requestId: symbol;
+  signature: 'verified';
+  quota: { subject: string; status: 'consumed' };
+  role: 'admin' | 'user';
+}> | null>;
+
+const sessionKey = Symbol('admin');
+type Handle = Readonly<{ [sessionKey]: true }>;
+type Session = {
+  client: SupabaseClient;
+  subject: string;
+  factorId: string;
+  phase: 'pending' | 'confirming' | 'active';
+  revision: number;
+};
+type Current = () => boolean;
+
+// A client and its Auth instance belong to one session, even across adapter factories.
+const used = new WeakSet<object>();
+
+async function signOut(client: SupabaseClient) {
+  try {
+    const result = await client.auth.signOut({ scope: 'local' });
+    return result?.error === null;
+  } catch {
+    return false;
+  }
+}
+
+async function sameUser(client: SupabaseClient, subject: string) {
+  const result = await client.auth.getUser();
+  return result?.error === null && result.data?.user?.id === subject;
+}
+
+async function verifiedFactor(client: SupabaseClient) {
+  const factors = await client.auth.mfa.listFactors();
+  const totp = factors?.data?.totp;
+  if (factors?.error !== null || !Array.isArray(totp) || totp.length !== 1) return null;
+  const factor = totp[0];
+  if (factor?.factor_type !== 'totp' || factor.status !== 'verified') return null;
+  return typeof factor.id === 'string' && factor.id.trim() ? factor.id : null;
+}
+
+async function readIdentity(session: Session, current: Current, signedRole: SignedRolePort) {
+  const { client, subject, factorId } = session;
+  if (!await sameUser(client, subject) || !current()) return null;
+  if (await verifiedFactor(client) !== factorId || !current()) return null;
+  const level = await client.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (!current() || level?.error !== null || level.data?.currentLevel !== 'aal2') return null;
+  const request: RoleRequest = Object.freeze({
+    operation: 'admin_current_user_role', auth: client.auth, subject, requestId: Symbol(),
+  });
+  const membership = await signedRole(request);
+  if (!current() || !membership || membership.operation !== request.operation
+      || membership.requestId !== request.requestId || membership.subject !== subject
+      || membership.signature !== 'verified' || membership.quota?.subject !== subject
+      || membership.quota.status !== 'consumed') return null;
+  // Free returns these roles only for active members with account_status = 'ready'.
+  const role = membership.role;
+  if (role !== 'admin' && role !== 'user') return null;
+  if (!await sameUser(client, subject) || !current()) return null;
+  return { id: subject, name: 'Cuenta verificada', aal: 'aal2', active: true, role } as const;
+}
+
+// Inactive until the signed gateway and quota are verified. The caller must supply
+// a fresh, server-only client with no persistent session, auto-refresh or URL detection.
+export function supabaseAdapter(newClient: () => SupabaseClient, signedRole: SignedRolePort) {
+  const sessions = new WeakMap<Handle, Session>();
+
+  async function close(handle: Handle) {
+    const session = sessions.get(handle);
+    if (!session) return false;
+    sessions.delete(handle);
+    return signOut(session.client);
   }
 
-  return {
-    async open(credentials: Credentials) {
-      const client = newClient();
+  async function open(credentials: Credentials) {
+    if (typeof signedRole !== 'function') return null;
+    let client: SupabaseClient;
+    try {
+      client = newClient();
+      if (!client?.auth || used.has(client) || used.has(client.auth)) return null;
+      used.add(client);
+      used.add(client.auth);
+    } catch {
+      return null;
+    }
+    try {
       const login = await client.auth.signInWithPassword(credentials);
-      if (login.error || !login.data.user || !login.data.session) return null;
-      const user = await client.auth.getUser();
-      const factors = await client.auth.mfa.listFactors();
-      const totp = factors.data?.totp.filter(f => f.status === 'verified');
-      if (user.error || user.data.user?.id !== login.data.user.id || factors.error || totp?.length !== 1) {
-        await client.auth.signOut({ scope: 'local' });
-        return null;
+      const subject = login?.data?.user?.id;
+      if (login?.error === null && typeof subject === 'string' && subject.trim()
+          && login.data.session?.user?.id === subject && await sameUser(client, subject)) {
+        const factorId = await verifiedFactor(client);
+        if (factorId) {
+          const handle: Handle = Object.freeze({ [sessionKey]: true });
+          sessions.set(handle, { client, subject, factorId, phase: 'pending', revision: 0 });
+          return { id: subject, totp: true, handle } as const;
+        }
       }
-      const subject = login.data.user.id;
-      return { id: subject, totp: true, handle: { client, subject, factorId: totp[0].id } };
-    },
-    async confirmTotp(handle: Handle, code: string) {
-      const { client, factorId } = handle;
-      const challenge = await client.auth.mfa.challenge({ factorId });
-      if (challenge.error || !challenge.data) return false;
-      const response = await client.auth.mfa.verify({ factorId, challengeId: challenge.data.id, code });
-      return !response.error && response.data?.user.id === handle.subject;
-    },
-    async verifyIdentity({ client, subject }: Handle) {
-      const current = await client.auth.getUser();
-      if (current.error || current.data.user?.id !== subject) return null;
-      const level = await client.auth.mfa.getAuthenticatorAssuranceLevel();
-      if (level.error || level.data?.currentLevel !== 'aal2') return null;
-      const assurance = await client.rpc('admin_has_aal2');
-      if (assurance.error || assurance.data !== true) return null;
-      const membership = await client.rpc('admin_current_user_role');
-      if (membership.error || !['admin', 'user'].includes(membership.data)) return null;
-      return { id: subject, name: 'Cuenta verificada', aal: 'aal2', active: true, role: membership.data };
-    },
-    close,
-  };
+    } catch {
+      // A rejected SDK call may already have created a session.
+    }
+    await signOut(client);
+    return null;
+  }
+
+  async function confirmTotp(handle: Handle, code: string) {
+    const session = sessions.get(handle);
+    if (!session || session.phase !== 'pending') return false;
+    session.phase = 'confirming';
+    const { client, subject, factorId } = session;
+    const current = () => sessions.get(handle) === session;
+    try {
+      if (typeof code === 'string' && code.trim() && await sameUser(client, subject) && current()
+          && await verifiedFactor(client) === factorId && current()) {
+        const challenge = await client.auth.mfa.challenge({ factorId });
+        const id = challenge?.data?.id;
+        if (current() && challenge?.error === null && challenge.data?.type === 'totp'
+            && typeof id === 'string' && id.trim()) {
+          const verified = await client.auth.mfa.verify({ factorId, challengeId: id, code });
+          if (current() && verified?.error === null && verified.data?.user?.id === subject
+              && await readIdentity(session, current, signedRole) && current()) {
+            session.phase = 'active';
+            return true;
+          }
+        }
+      }
+    } catch {
+      // A failed or incomplete confirmation invalidates the whole attempt.
+    }
+    await close(handle);
+    return false;
+  }
+
+  async function verifyIdentity(handle: Handle) {
+    const session = sessions.get(handle);
+    if (!session || session.phase !== 'active') return null;
+    const revision = ++session.revision;
+    const current = () => sessions.get(handle) === session && session.revision === revision;
+    const identity = await readIdentity(session, current, signedRole).catch(() => null);
+    if (!current()) return null;
+    if (!identity) await close(handle);
+    return identity;
+  }
+
+  return { open, confirmTotp, verifyIdentity, close };
 }

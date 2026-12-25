@@ -93,4 +93,13 @@ jobs:
                   --target es2022 --module esnext --moduleResolution bundler \
                   --baseUrl web/node_modules admin/supabase-adapter.ts
                 "$1" admin/lab.mjs
+                "$1" admin/cloudflare/worker.test.mjs
+                compiled="$(mktemp -d "$TMPDIR/adapter.XXXXXXXX")"
+                "$1" web/node_modules/typescript/bin/tsc --allowJs --strict --skipLibCheck \
+                  --target es2022 --module commonjs --moduleResolution node \
+                  --baseUrl web/node_modules --outDir "$compiled" \
+                  admin/supabase-adapter.ts admin/supabase-adapter.test.mjs \
+                  admin/cloudflare/session.mjs admin/cloudflare/session.test.mjs
+                "$1" "$compiled/supabase-adapter.test.mjs"
+                "$1" "$compiled/cloudflare/session.test.mjs"
               ' _ "$node_bin"
