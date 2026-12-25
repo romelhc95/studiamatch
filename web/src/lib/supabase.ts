@@ -33,7 +33,8 @@ if (h3MockUrl) {
 export const SUPABASE_URL = h3MockUrl || supabaseUrl;
 export const SUPABASE_PUBLISHABLE_KEY = supabasePublishableKey || "local-publishable-key";
 
-export const supabaseBrowserClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+// The server catalog only uses fetch. Node 20 has no native WebSocket for Realtime.
+export const supabaseBrowserClient = typeof window === "undefined" ? null : createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   global: { fetch: createApiKeyOnlyFetch(SUPABASE_PUBLISHABLE_KEY, fetch) },
   auth: {
     flowType: 'pkce',

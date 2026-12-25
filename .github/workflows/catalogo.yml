@@ -38,6 +38,16 @@ jobs:
       - name: Probar el análisis de duración
         run: node --test tests/h3_duration_parser.test.mjs
 
+      - name: Probar el contrato editorial en PostgreSQL 17 sin red
+        shell: bash
+        run: |
+          docker run --rm --network=none --user=postgres --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/db/h2,dst=/lab/db/h2,readonly" \
+            --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh
+
       - name: Instalar Playwright Core para el catálogo
         working-directory: tests/catalogo
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -50,6 +60,11 @@ jobs:
           test "$uid" -gt 0
           node_bin="$(command -v node)"
           test "$node_bin" = "$RUNNER_TOOL_CACHE/node/20.20.2/x64/bin/node"
+          sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
+            --reuid="$uid" --regid="$gid" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- \
+            /usr/bin/env -i PATH=/usr/bin:/bin CI=true \
+              "$node_bin" --test tests/catalogo/consumo.test.cjs
           perfil="$(mktemp -d "$RUNNER_TEMP/catalogo.XXXXXXXX")"
           sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
             --reuid="$uid" --regid="$gid" --clear-groups \

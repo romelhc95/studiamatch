@@ -70,6 +70,7 @@ for name in ('index.html', 'courses/index.html', 'compare/index.html',
              'privacidad/index.html', 'terminos/index.html'):
     assert (out/name).is_file(), name
 html = [path for path in paths if path.is_file() and path.suffix == '.html']
+assert all(b'CA2_INTERNAL_SENTINEL' not in p.read_bytes() for p in html)
 manifest = json.loads((web/'.next/prerender-manifest.json').read_text())
 routes = {p for p in manifest['routes'] if p.startswith('/courses/')}
 expected = {f"/courses/{institution['slug']}/{c['slug']}" for c in courses}
