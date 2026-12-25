@@ -98,6 +98,8 @@ jobs:
                 "$1" web/node_modules/typescript/bin/tsc --allowJs --strict --skipLibCheck \
                   --target es2022 --module commonjs --moduleResolution node \
                   --baseUrl web/node_modules --outDir "$compiled" \
-                  admin/supabase-adapter.ts admin/supabase-adapter.test.mjs
+                  admin/supabase-adapter.ts admin/supabase-adapter.test.mjs \
+                  admin/cloudflare/session.mjs admin/cloudflare/session.test.mjs
                 "$1" "$compiled/supabase-adapter.test.mjs"
+                "$1" "$compiled/cloudflare/session.test.mjs"
               ' _ "$node_bin"

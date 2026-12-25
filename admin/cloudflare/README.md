@@ -16,6 +16,14 @@ El futuro servidor debe rechazar la configuración incompleta o de otro proyecto
 
 Antes de conectar, verificar en certificación la firma, la cuota, los roles, la revocación y el cierre. Las pruebas actuales simulan las respuestas del puerto. El catálogo conserva su propio origen y el laboratorio de cuentas ficticias queda fuera del Worker.
 
+## Estado privado local
+
+`session.mjs` recibe una transacción inyectada. `sqliteSessions(storage)` usa `storage.sql.exec` y `storage.transactionSync` de un Durable Object con SQLite. Las instancias deben resolver la misma sesión al mismo almacenamiento. La fila contiene dos huellas, vencimiento fijo de 30 minutos y revisión. El identificador de usuario, el rol, la cookie original y los datos de Auth quedan fuera de SQLite.
+
+Cada lectura requiere una nueva identidad verificada por el adaptador. Un reinicio sin proveedor de identidad válido deniega y revoca la sesión. Un resultado tardío se descarta si cambió la revisión o desapareció la fila. La salida elimina la fila antes de iniciar el cierre remoto. El servidor debe enviar de inmediato la respuesta local y tratar `settled` por separado. El cierre tardío solo informa del resultado remoto.
+
+El componente permanece aislado. Una integración futura debe verificar origen y CSRF en las mutaciones, asociar la identidad a la sesión y comprobar la recuperación del proveedor. El almacenamiento por sí solo no recupera una sesión Auth.
+
 ## Comprobación
 
 Desde la raíz, `node admin/cloudflare/worker.test.mjs` comprueba la página, el estado, las cabeceras y la independencia de la solicitud. `catalogo-ci` ejecuta también las pruebas del adaptador y la continuidad entre pestañas. Si cambia el estilo, actualizar su huella en la CSP.
