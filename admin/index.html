@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Acceso Admin · Prueba local | StudiaMatch</title>
+  <link rel="stylesheet" href="/admin.css">
+  <script type="module" src="/ui.mjs"></script>
+</head>
+<body>
+  <main>
+    <header><strong>StudiaMatch</strong><span>Prueba local</span></header>
+    <h1>Acceso Admin</h1>
+    <p id="status" aria-live="polite">Comprobando sesión…</p>
+    <section id="account" hidden aria-label="Identidad activa">
+      <h2 id="name"></h2>
+      <p id="role"></p>
+      <button id="logout">Cerrar sesión</button>
+    </section>
+    <section id="choices" hidden>
+      <h2>Elegir cuenta ficticia</h2>
+      <div class="buttons">
+        <button data-account="a">Cuenta A</button>
+        <button data-account="b">Cuenta B</button>
+        <button data-account="c">Cuenta C</button>
+      </div>
+    </section>
+    <section id="factor" hidden>
+      <h2>Segundo factor simulado</h2>
+      <div class="buttons">
+        <button id="confirm">Simular TOTP válido</button>
+        <button id="reject">Simular rechazo</button>
+      </div>
+      <button id="cancel">Cancelar acceso</button>
+    </section>
+  </main>
+</body>
+</html>
