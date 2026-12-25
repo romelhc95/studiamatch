@@ -151,16 +151,25 @@ export function supabaseAdapter(newClient: () => SupabaseClient, signedRole: Sig
     return false;
   }
 
-  async function verifyIdentity(handle: Handle) {
+  async function verifyIdentityResult(handle: Handle) {
     const session = sessions.get(handle);
-    if (!session || session.phase !== 'active') return null;
+    if (!session || session.phase !== 'active') return { status: 'denied' } as const;
     const revision = ++session.revision;
     const current = () => sessions.get(handle) === session && session.revision === revision;
     const identity = await readIdentity(session, current, signedRole).catch(() => null);
-    if (!current()) return null;
-    if (!identity) await close(handle);
-    return identity;
+    if (sessions.get(handle) !== session) return { status: 'denied' } as const;
+    if (session.revision !== revision) return { status: 'superseded' } as const;
+    if (!identity) {
+      await close(handle);
+      return { status: 'denied' } as const;
+    }
+    return { status: 'verified', identity } as const;
   }
 
-  return { open, confirmTotp, verifyIdentity, close };
+  async function verifyIdentity(handle: Handle) {
+    const result = await verifyIdentityResult(handle);
+    return result.status === 'verified' ? result.identity : null;
+  }
+
+  return { open, confirmTotp, verifyIdentity, verifyIdentityResult, close };
 }

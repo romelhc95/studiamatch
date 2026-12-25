@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { supabaseAdapter } from '../supabase-adapter.js';
 import { createAccess, origin } from './access.mjs';
+import { adminSessionPort } from './session.mjs';
+import { context } from './admin-session.fixture.mjs';
 
 const login = { email: 'a@example.invalid', password: 'dato-ficticio' };
 const totp = { code: '000000' };
@@ -106,7 +108,7 @@ function fixture() {
     // A clock tick runs the provider's expiry even when the server receives no request.
     provider.expire(time);
   }
-  return { server, state, rows, handles, deadlines, calls, jobs, advance, provider };
+  return { server, state, rows, handles, deadlines, calls, jobs, advance, provider, now: () => time };
 }
 
 function hold() {
@@ -389,4 +391,262 @@ test('revocar el rol tras el acceso elimina la sesión sin mostrar datos', async
   check(await get(f.server(), session), 401);
   assert.equal(f.rows.size, 0);
   assert.equal(f.handles.size, 0);
+});
+
+function durableFixture(t) {
+  const f = fixture();
+  t.mock.method(Date, 'now', f.now);
+  const objects = new Map();
+  const rpc = [];
+  const namespace = {
+    idFromName(key) {
+      assert.match(key, /^[a-f0-9]{64}$/);
+      return key;
+    },
+    get(key) {
+      if (!objects.has(key)) objects.set(key, context());
+      const instance = objects.get(key).restart();
+      const invoke = async (method, ...args) => {
+        if (method !== 'revoke') assert.match(args[0], /^[a-f0-9]{64}$/);
+        assert.equal(args.length, { issue: 2, begin: 1, confirm: 2, revoke: 0 }[method]);
+        if (method === 'issue' || method === 'confirm') assert.ok(Number.isSafeInteger(args[1]));
+        rpc.push([key, method, ...args]);
+        if (f.state.beforeRpc) await f.state.beforeRpc(method);
+        const result = await instance[method](...args);
+        if (f.state.afterRpc) await f.state.afterRpc(method);
+        return result;
+      };
+      return {
+        issue: (...args) => invoke('issue', ...args),
+        begin: (...args) => invoke('begin', ...args),
+        confirm: (...args) => invoke('confirm', ...args),
+        revoke: () => invoke('revoke'),
+      };
+    },
+  };
+  const sessionPort = adminSessionPort(namespace);
+  const server = overrides => f.server({ sessionPort, ...overrides });
+  const key = cookie => createHash('sha256').update(cookie.split('=')[1]).digest('hex');
+  return { ...f, server, objects, rpc, key };
+}
+
+test('el puerto solo recibe huellas y la sesión activa queda fuera de la transacción previa', async t => {
+  const f = durableFixture(t);
+  const pending = await start(f.server());
+  assert.equal(f.rpc.length, 0);
+  const result = await Promise.all([0, 1].map(() => post(f.server(), 'totp', pending, totp)));
+  assert.deepEqual(result.map(r => r.status).sort(), [303, 403]);
+  const session = result.find(r => r.status === 303).headers.getSetCookie()[0].split(';')[0];
+  const key = f.key(session);
+  const binding = createHash('sha256').update(session.split('=')[1] + ':A').digest('hex');
+  assert.deepEqual(f.rpc, [[key, 'issue', binding, f.now() + 1800000]]);
+  assert.equal(f.deadlines.get(key), f.objects.get(key).row().expires);
+  assert.equal(f.handles.get(key).binding, binding);
+  assert.equal(f.rows.size, 0);
+  assert.equal(f.calls.filter(call => call === 'verify').length, 1);
+  const view = await readPage(await get(f.server(), session), 'logout', session);
+  assert.match(view.html, /Administrador/);
+  assert.deepEqual(f.rpc.slice(1), [[key, 'begin', binding], [key, 'confirm', binding, 1]]);
+  assert.equal(f.objects.get(key).row().revision, 2);
+  assert.equal(f.calls.filter(call => call === 'signed-role').length, 3);
+});
+
+test('alta espera el objeto y la custodia antes de emitir y compensa un fallo parcial', async t => {
+  for (const fail of ['issue', 'put']) {
+    const f = durableFixture(t);
+    const pending = await start(f.server());
+    const gate = hold();
+    const provider = { ...f.provider, async put(...args) {
+      const accepted = await f.provider.put(...args);
+      if (fail === 'put') {
+        await gate.pause();
+        throw new Error('custodia interrumpida');
+      }
+      return accepted;
+    } };
+    f.state.afterRpc = async method => {
+      if (method === 'issue' && fail === 'issue') {
+        await gate.pause();
+        throw new Error('respuesta interrumpida');
+      }
+    };
+    let delivered = false;
+    const response = post(f.server({ provider }), 'totp', pending, totp)
+      .then(result => { delivered = true; return result; });
+    await gate.started;
+    assert.equal(delivered, false);
+    assert.equal(f.objects.size, 1);
+    gate.release();
+    check(await response, 503);
+    assert.equal(f.handles.size, 0);
+    assert.equal(f.deadlines.size, 0);
+    assert.equal([...f.objects.values()][0].row().phase, 'closed');
+    assert.equal(f.calls.at(-1), 'close');
+    assert.equal(f.rpc.at(-1)[1], 'revoke');
+    check(await post(f.server(), 'totp', pending, totp), 403);
+  }
+});
+
+test('confirmación tardía cancelada durante la custodia no entrega una cookie', async t => {
+  const f = durableFixture(t);
+  const pending = await start(f.server());
+  const gate = hold();
+  const provider = { ...f.provider, async put(...args) {
+    const stored = await f.provider.put(...args);
+    await gate.pause();
+    return stored;
+  } };
+  const late = post(f.server({ provider }), 'totp', pending, totp);
+  await gate.started;
+  const replacement = await readPage(await get(f.server(), pending.cookie), 'login');
+  const next = await readPage(await post(f.server(), 'login', replacement,
+    { ...login, email: 'b@example.invalid' }), 'totp');
+  const fresh = await finish(f.server(), next);
+  gate.release();
+  check(await late, 503);
+  assert.equal(f.handles.size, 1);
+  assert.equal(f.objects.get(f.key(fresh)).row().phase, 'active');
+  assert.match((await get(f.server(), fresh)).headers.get('content-type'), /html/);
+});
+
+test('lectura tardía y salida esperan la revocación sin afectar a la otra sesión', async t => {
+  const f = durableFixture(t);
+  const a = await finish(f.server(), await start(f.server()));
+  const b = await finish(f.server(), await start(f.server(), { ...login, email: 'b@example.invalid' }));
+  const view = await readPage(await get(f.server(), a), 'logout', a);
+  const gate = hold();
+  f.state.roleDelay = gate.pause;
+  const stale = get(f.server(), a);
+  await gate.started;
+  delete f.state.roleDelay;
+  const closing = hold();
+  f.state.afterRpc = method => method === 'revoke' ? closing.pause() : null;
+  f.state.exitError = { message: 'simulado' };
+  let delivered = false;
+  const logout = post(f.server(), 'logout', view, {}).then(result => { delivered = true; return result; });
+  await closing.started;
+  assert.equal(delivered, false);
+  assert.equal(f.objects.get(f.key(a)).row().phase, 'closed');
+  closing.release();
+  check(await logout, 204, true);
+  assert.equal(await f.jobs[0], false);
+  gate.release();
+  check(await stale, 401);
+  check(await get(f.server(), a), 401);
+  check(await post(f.server(), 'logout', view, {}), 204);
+  const current = await readPage(await get(f.server(), b), 'logout', b);
+  assert.match(current.html, /Editor/);
+  assert.equal(f.handles.size, 1);
+});
+
+test('dos lecturas de la misma sesión descartan la anterior y preservan la vigente', async t => {
+  const f = durableFixture(t);
+  const session = await finish(f.server(), await start(f.server()));
+  const key = f.key(session);
+  const gate = hold();
+  f.state.roleDelay = gate.pause;
+  const prior = get(f.server(), session);
+  await gate.started;
+  delete f.state.roleDelay;
+  const current = await readPage(await get(f.server(), session), 'logout', session);
+  assert.match(current.html, /Administrador/);
+  gate.release();
+  check(await prior, 409);
+  assert.equal(f.handles.has(key), true);
+  assert.equal(f.objects.get(key).row().phase, 'active');
+  assert.ok(!f.rpc.some(call => call[1] === 'revoke'));
+  assert.ok(!f.calls.includes('close'));
+  check(await get(f.server(), session), 200);
+  f.state.active = false;
+  check(await get(f.server(), session), 401);
+  assert.equal(f.objects.get(key).row().phase, 'closed');
+  assert.equal(f.handles.has(key), false);
+  f.state.active = true;
+  check(await get(f.server(), session), 401);
+});
+
+test('una identidad ya verificada se descarta si la revocación precede a confirm', async t => {
+  const f = durableFixture(t);
+  const session = await finish(f.server(), await start(f.server()));
+  const view = await readPage(await get(f.server(), session), 'logout', session);
+  const gate = hold();
+  f.state.beforeRpc = method => method === 'confirm' ? gate.pause() : null;
+  const late = get(f.server(), session);
+  await gate.started;
+  check(await post(f.server(), 'logout', view, {}), 204, true);
+  gate.release();
+  check(await late, 409);
+  assert.equal(f.objects.get(f.key(session)).row().phase, 'closed');
+  check(await get(f.server(), session), 401);
+});
+
+test('reinicio sin referencia privada obliga a revocar incluso al cerrar', async t => {
+  for (const action of ['read', 'logout']) {
+    const f = durableFixture(t);
+    const session = await finish(f.server(), await start(f.server()));
+    const view = await readPage(await get(f.server(), session), 'logout', session);
+    f.handles.clear();
+    f.deadlines.clear();
+    if (action === 'read') {
+      check(await get(f.server(), session), 401);
+    } else {
+      check(await post(f.server(), 'logout', view, {}), 204);
+      assert.equal(await f.jobs[0], false);
+    }
+    assert.equal(f.rpc.at(-1)[1], 'revoke');
+    assert.equal(f.objects.get(f.key(session)).row().phase, 'closed');
+    assert.ok(!f.calls.includes('close'));
+    check(await get(f.server(), session), 401);
+  }
+});
+
+test('rol retirado o referencia de otro usuario revocan sin exponer datos', async t => {
+  for (const reason of ['membership', 'identity']) {
+    const f = durableFixture(t);
+    const a = await finish(f.server(), await start(f.server()));
+    const b = await finish(f.server(), await start(f.server(), { ...login, email: 'b@example.invalid' }));
+    if (reason === 'membership') f.state.active = false;
+    else {
+      const entry = f.handles.get(f.key(a));
+      f.handles.set(f.key(a), { ...entry, handle: f.handles.get(f.key(b)).handle });
+    }
+    check(await get(f.server(), a), 401);
+    assert.deepEqual(f.rpc.slice(-2).map(call => call[1]), ['begin', 'revoke']);
+    assert.equal(f.objects.get(f.key(a)).row().phase, 'closed');
+    f.state.active = true;
+    check(await get(f.server(), a), 401);
+    assert.equal(f.objects.get(f.key(b)).row().phase, 'active');
+    check(await get(f.server(), b), 200);
+  }
+});
+
+test('una referencia sin huella válida se retira sin enviar su contenido por RPC', async t => {
+  const f = durableFixture(t);
+  const session = await finish(f.server(), await start(f.server()));
+  const key = f.key(session);
+  f.handles.set(key, { ...f.handles.get(key), binding: 'texto-ficticio' });
+  check(await get(f.server(), session), 401);
+  assert.deepEqual(f.rpc.map(call => call[1]), ['issue', 'revoke']);
+  assert.equal(f.handles.size, 0);
+  assert.equal(f.objects.get(key).row().phase, 'closed');
+});
+
+test('sin confirmación de revoke la salida falla sin emitir cookies y retira la custodia', async t => {
+  const f = durableFixture(t);
+  const session = await finish(f.server(), await start(f.server()));
+  const view = await readPage(await get(f.server(), session), 'logout', session);
+  f.state.afterRpc = method => {
+    if (method === 'revoke') throw new Error('respuesta de revocación perdida');
+  };
+  check(await post(f.server(), 'logout', view, {}), 503);
+  assert.equal(f.handles.size, 0);
+  assert.equal(f.objects.get(f.key(session)).row().phase, 'closed');
+  assert.equal(f.jobs.length, 0);
+});
+
+test('un puerto mal configurado no habilita el almacenamiento local de respaldo', async () => {
+  const f = fixture();
+  check(await get(f.server({ sessionPort: null })), 503);
+  check(await get(f.server({ sessionPort: {} })), 503);
+  assert.equal(f.rows.size, 0);
 });

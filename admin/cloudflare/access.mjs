@@ -1,5 +1,5 @@
 import { formPage } from './access-forms.mjs';
-import { privateSessions } from './session.mjs';
+import { durableSessions, privateSessions } from './session.mjs';
 
 export const origin = 'https://studiamatch-admin-certificacion.romelhc95.workers.dev';
 const flowName = '__Host-sm-flow';
@@ -65,8 +65,10 @@ async function parseForm(request, expected) {
 // the absolute deadline in epoch milliseconds, even without another request.
 // expire(time) must remove every expired reference and return true on success.
 // get/take must never return expired handles. Expiration is local to the provider.
-export function createAccess({ transaction, adapter, provider, now = Date.now, waitUntil } = {}) {
+export function createAccess({ transaction, adapter, provider, sessionPort, now = Date.now, waitUntil } = {}) {
   const ready = typeof transaction === 'function'
+    && (sessionPort === undefined || (typeof sessionPort === 'function'
+      && typeof adapter?.verifyIdentityResult === 'function'))
     && ['open', 'confirmTotp', 'verifyIdentity', 'close'].every(key => typeof adapter?.[key] === 'function')
     && ['put', 'get', 'take', 'expire'].every(key => typeof provider?.[key] === 'function');
 
@@ -86,7 +88,7 @@ export function createAccess({ transaction, adapter, provider, now = Date.now, w
     await adapter.close(handle);
   }
 
-  const sessions = privateSessions({
+  const sessions = sessionPort ? durableSessions({ sessionPort, provider, adapter, now }) : privateSessions({
     transaction, now, signOut: close,
     async verifyIdentity(key) {
       const handle = await provider.get(key);
@@ -155,6 +157,14 @@ export function createAccess({ transaction, adapter, provider, now = Date.now, w
     }
   }
 
+  function authenticated(response) {
+    if (response.status !== 204) return response;
+    const redirect = empty(303);
+    redirect.headers.set('Location', '/');
+    redirect.headers.set('Set-Cookie', response.headers.get('Set-Cookie'));
+    return setFlow(redirect, '');
+  }
+
   async function confirm(key, token, form) {
     const code = form.get('code');
     form.delete('code');
@@ -165,13 +175,24 @@ export function createAccess({ transaction, adapter, provider, now = Date.now, w
     let bound;
     let created = false;
     let issued = false;
+    let transferred = false;
     try {
       if (await adapter.confirmTotp(handle, code) !== true) return empty(401);
+      async function verify() {
+        const identity = await adapter.verifyIdentity(handle);
+        if (!identity || binding !== 'totp:' + await hash(token + ':' + identity.id)) return null;
+        return identity;
+      }
+      if (sessionPort) {
+        transferred = true;
+        const response = await sessions.issue(handle, verify, () => transaction(tx => finish(tx, key)));
+        return authenticated(response);
+      }
       const pending = privateSessions({
         now,
         async verifyIdentity(sessionKey) {
-          const identity = await adapter.verifyIdentity(handle);
-          if (!identity || binding !== 'totp:' + await hash(token + ':' + identity.id)) return null;
+          const identity = await verify();
+          if (!identity) return null;
           bound = sessionKey;
           return identity;
         },
@@ -190,12 +211,9 @@ export function createAccess({ transaction, adapter, provider, now = Date.now, w
       if (!Number.isSafeInteger(expires) || expires <= now()
           || await provider.put(bound, handle, expires) !== true || expires <= now()) return empty(503);
       issued = true;
-      const redirect = empty(303);
-      redirect.headers.set('Location', '/');
-      redirect.headers.set('Set-Cookie', response.headers.get('Set-Cookie'));
-      return setFlow(redirect, '');
+      return authenticated(response);
     } finally {
-      if (!issued) {
+      if (!issued && !transferred) {
         try {
           if (created) transaction(tx => tx.remove(bound));
         } finally {
@@ -221,7 +239,7 @@ export function createAccess({ transaction, adapter, provider, now = Date.now, w
       if (request.method === 'GET' && url.pathname === '/') {
         if (!session) return await start(flow);
         const result = await sessions.read(header);
-        if (result.status === 401) await close(await hash(session)).catch(() => false);
+        if (!sessionPort && result.status === 401) await close(await hash(session)).catch(() => false);
         if (result.status !== 200) return result;
         const { role } = await result.json();
         return formPage('logout', await hash('logout:' + session), role);
