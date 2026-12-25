@@ -72,3 +72,25 @@ jobs:
             /usr/bin/env -i PATH=/usr/bin:/bin HOME="$perfil" TMPDIR="$perfil" \
               CI=true RUNNER_UID="$uid" RUNNER_GID="$gid" \
               "$node_bin" tests/catalogo/ensayo.cjs
+
+      - name: Probar acceso Admin y continuidad CA01 sin red
+        shell: bash
+        run: |
+          uid="$(id -u)"
+          gid="$(id -g)"
+          test "$uid" -gt 0
+          node_bin="$(command -v node)"
+          test "$node_bin" = "$RUNNER_TOOL_CACHE/node/20.20.2/x64/bin/node"
+          perfil="$(mktemp -d "$RUNNER_TEMP/admin.XXXXXXXX")"
+          sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
+            --reuid="$uid" --regid="$gid" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- \
+            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$perfil" TMPDIR="$perfil" \
+              CI=true RUNNER_UID="$uid" RUNNER_GID="$gid" \
+              /bin/bash -euc '
+                "$1" admin/access.test.mjs
+                "$1" web/node_modules/typescript/bin/tsc --noEmit --strict --skipLibCheck \
+                  --target es2022 --module esnext --moduleResolution bundler \
+                  --baseUrl web/node_modules admin/supabase-adapter.ts
+                "$1" admin/lab.mjs
+              ' _ "$node_bin"

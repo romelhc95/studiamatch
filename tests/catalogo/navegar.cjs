@@ -37,7 +37,7 @@ function preflight(manifest,profile) {
   emit('preflight',{uid:process.getuid(),profile:'empty',assets:assets.size,node:process.version});
 }
 
-async function verifySandbox(context,profile) {
+async function verifySandbox(context,profile,executable = chrome) {
   const page = context.pages()[0] || await context.newPage();
   await page.goto('chrome://sandbox/',{timeout:5000});
   const text = await page.locator('body').innerText({timeout:5000});
@@ -54,7 +54,7 @@ async function verifySandbox(context,profile) {
       const proc = '/proc/'+pid;
       if (fs.statSync(proc).uid !== process.getuid()) continue;
       const args = fs.readFileSync(proc+'/cmdline','utf8').split('\0');
-      if (args[0]===chrome && args.includes('--user-data-dir='+profile)) chromiumArgs.push(args);
+      if (args[0]===executable && args.includes('--user-data-dir='+profile)) chromiumArgs.push(args);
     } catch (error) {
       if (error.code!=='ENOENT' && error.code!=='EACCES') throw error;
     }
@@ -257,4 +257,4 @@ async function run(manifest,profile) {
     emit('observations',observations);
   }
 }
-module.exports = {run};
+module.exports = {run,verifySandbox};
