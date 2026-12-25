@@ -7,7 +7,7 @@ import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
-  ChevronLeft, MapPin, Clock, TrendingUp, GraduationCap, Plus, Star, DollarSign, X, ArrowRight
+  ChevronLeft, MapPin, Clock, GraduationCap, Plus, DollarSign, X, ArrowRight
 } from "lucide-react";
 import Link from "next/link";
 import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
@@ -54,6 +54,8 @@ export default function CompareContent() {
   const [courses, setCourses] = useState<Course[]>([]);
   const [loading, setLoading] = useState(true);
   const [mounted, setMounted] = useState(false);
+  const backQuery = new URLSearchParams(searchParams.get('return') || '').toString();
+  const returnUrl = backQuery ? '/?' + backQuery : '/';
   const idsString = searchParams.get("ids") || "";
 
   useEffect(() => {
@@ -66,7 +68,7 @@ export default function CompareContent() {
     if (!idsString) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setLoading(false);
-      router.push("/");
+      router.push(returnUrl);
       return;
     }
 
@@ -94,13 +96,8 @@ export default function CompareContent() {
 
         const enriched = dataArray.map(c => {
           const normalized = normalizeCourseNumbers(c);
-          const investment = normalized.price_pen && normalized.price_pen > 0 ? normalized.price_pen : null;
-          const salary = normalized.expected_monthly_salary && normalized.expected_monthly_salary > 0 ? normalized.expected_monthly_salary : null;
-          const calculatedRoi = investment && salary ? investment / salary : null;
-
           return {
             ...normalized,
-            roi_months: normalized.roi_months || calculatedRoi,
             institution_name: institutionArray.find((i: { id: string; name: string }) => i.id === c.institution_id)?.name || "StudIAMatch",
             institution_slug: institutionArray.find((i: { id: string; slug: string }) => i.id === c.institution_id)?.slug || "general",
             category: categoryArray.find((category: { id: string; name: string }) => category.id === c.category_id)?.name || c.category
@@ -117,7 +114,7 @@ export default function CompareContent() {
     };
 
     fetchCourses();
-  }, [mounted, idsString, router]);
+  }, [mounted, idsString, returnUrl, router]);
 
   const handleRemove = (id: string) => {
     const updatedCourses = courses.filter(c => c.id !== id);
@@ -125,20 +122,12 @@ export default function CompareContent() {
 
     const newIds = updatedCourses.map(c => c.id).join(",");
     if (newIds) {
-      router.push(`/compare?ids=${newIds}`);
+      router.push('/compare?ids=' + newIds + (backQuery ? '&return=' + encodeURIComponent(backQuery) : ''));
     } else {
-      router.push("/");
+      router.push(returnUrl);
     }
     localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(updatedCourses));
   };
-
-  // Best-value analysis
-  const bestRoiCourse = useMemo(() => {
-    if (courses.length < 2) return null;
-    const withRoi = courses.filter(c => c.roi_months && c.roi_months > 0);
-    if (withRoi.length === 0) return null;
-    return withRoi.reduce((best, c) => (c.roi_months! < best.roi_months! ? c : best));
-  }, [courses]);
 
   const cheapestCourse = useMemo(() => {
     if (courses.length < 2) return null;
@@ -154,11 +143,11 @@ export default function CompareContent() {
       <main className="mx-auto max-w-7xl px-6 py-12">
         <div className="flex flex-col md:flex-row items-start md:items-end justify-between mb-12 gap-6">
           <div className="animate-in fade-in slide-in-from-left duration-500">
-            <Link href="/" className="inline-flex items-center text-sm font-bold text-brand-blue hover:translate-x-[-4px] transition-all mb-4 group">
+            <Link href={returnUrl} className="inline-flex items-center text-sm font-bold text-brand-blue hover:translate-x-[-4px] transition-all mb-4 group">
               <ChevronLeft className="h-5 w-5 mr-1 group-hover:stroke-[3px]" /> Volver a la búsqueda
             </Link>
             <h1 className="text-4xl font-bold text-brand-slate dark:text-white leading-tight">Comparativa de Programas</h1>
-            <p className="text-slate-500 dark:text-slate-400 mt-2 text-lg">Analiza detalladamente tus mejores opciones con datos reales.</p>
+            <p className="text-slate-500 dark:text-slate-400 mt-2 text-lg">Compara la inversión, la duración y la modalidad de los programas seleccionados.</p>
           </div>
           {!loading && (
             <Badge className="px-5 py-2 text-sm font-bold bg-brand-blue/10 text-brand-blue dark:bg-brand-blue/20 border-0 rounded-xl animate-in zoom-in duration-300">
@@ -172,16 +161,11 @@ export default function CompareContent() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
             {courses.map((course) => {
-              const isBestRoi = bestRoiCourse?.id === course.id;
-              const isCheapest = cheapestCourse?.id === course.id && course.id !== bestRoiCourse?.id;
+              const isCheapest = cheapestCourse?.id === course.id;
               return (
               <Card key={course.id} className={cn(
                 "relative overflow-hidden border-brand-gray/50 dark:border-white/10 shadow-premium flex flex-col rounded-3xl bg-white dark:bg-zinc-900/40 hover:shadow-2xl transition-all hover:-translate-y-1",
-                isBestRoi && "ring-2 ring-amber-400/40 border-amber-300/50"
               )}>
-                {isBestRoi && (
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-400 to-yellow-500 z-10" />
-                )}
                 {isCheapest && (
                   <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-400 to-teal-500 z-10" />
                 )}
@@ -206,11 +190,6 @@ export default function CompareContent() {
                       )}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {isBestRoi && (
-                        <Badge className="bg-amber-50 text-amber-700 border-amber-200 font-bold text-[9px] px-2 py-0.5 rounded-md flex items-center gap-1">
-                          <Star className="h-3 w-3 fill-amber-400 text-amber-400" /> Mejor ROI
-                        </Badge>
-                      )}
                       {isCheapest && (
                         <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 font-bold text-[9px] px-2 py-0.5 rounded-md flex items-center gap-1">
                           <DollarSign className="h-3 w-3 text-emerald-500" /> Más accesible
@@ -226,13 +205,13 @@ export default function CompareContent() {
                     <div className="bg-slate-50 dark:bg-zinc-800/50 p-4 rounded-2xl border border-brand-gray/30 dark:border-white/5">
                       <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-1">Inversión</div>
                       <div className="text-lg font-bold text-brand-slate dark:text-white">
-                        {course.price_status === 'consultar' || !course.price_pen || course.price_pen <= 0 ? "Consultar" : `S/ ${course.price_pen.toLocaleString()}`}
+                        {course.price_status === 'consultar' || !course.price_pen || course.price_pen <= 0 ? "A consultar" : `S/ ${course.price_pen.toLocaleString()}`}
                       </div>
                     </div>
                     <div className="bg-emerald-50 dark:bg-emerald-500/10 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-500/20">
-                      <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-widest mb-1">ROI Est.</div>
+                      <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-widest mb-1">Próximo inicio</div>
                       <div className="text-lg font-bold text-emerald-700 dark:text-emerald-400">
-                        {course.roi_months ? `${course.roi_months.toFixed(1)} meses` : "No disponible"}
+                        {course.start_date_text || course.start_date || "Sin confirmar"}
                       </div>
                     </div>
                   </div>
@@ -268,22 +247,13 @@ export default function CompareContent() {
                       </div>
                     </div>
 
-                    <div className="flex items-start gap-4">
-                      <div className="w-10 h-10 rounded-xl bg-brand-mint/10 dark:bg-brand-mint/20 flex items-center justify-center shrink-0 shadow-sm">
-                        <TrendingUp className="h-5 w-5 text-brand-slate dark:text-brand-mint" />
-                      </div>
-                      <div>
-                        <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest">Salario Inicial</div>
-                        <div className="text-sm font-bold">{course.expected_monthly_salary ? `S/ ${course.expected_monthly_salary.toLocaleString()}` : "No disponible"}</div>
-                      </div>
-                    </div>
                   </div>
                 </div>
 
                 <div className="p-8 bg-slate-50/50 dark:bg-zinc-800/30 border-t border-brand-gray/30 dark:border-white/10 flex flex-col gap-3 mt-auto">
-                   <Link href={`/courses/${cleanSlug(course.institution_slug || 'general')}/${course.slug}`} className="w-full">
+                   <Link prefetch={false} href={`/courses/${cleanSlug(course.institution_slug || 'general')}/${course.slug}`} className="w-full">
                     <Button className="w-full bg-brand-mint hover:bg-brand-mint/90 text-brand-slate font-black h-14 rounded-2xl shadow-lg shadow-brand-mint/10 border-0 uppercase tracking-widest text-xs">
-                      Solicitar Info
+                      Ver detalle
                     </Button>
                   </Link>
                 </div>

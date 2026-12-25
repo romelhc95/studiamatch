@@ -42,6 +42,14 @@ function preflight() {
   ]) {
     assert.equal(crypto.createHash('sha256').update(fs.readFileSync(path.join(fonts, file))).digest('hex'), sha);
   }
+  for (const [file, sha] of [
+    ['Inter-Medium.otf', '6c222ed2c3660524dd0c14fb745e00fee65c5361ab28f60fba6730bf4e648763'],
+    ['Inter-Regular.otf', 'd4f2b9e148059a15f014cb0f0b8fea8cd11bfa447dd483bedf1b0adc0e2ba799'],
+    ['Inter-SemiBold.otf', '0a4d30778fa2dc239368d90fd854b88b27e7ede737450da72686a90eca66f02c']
+  ]) {
+    const bytes = fs.readFileSync(path.join(web, 'public/fonts', file));
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), sha, file);
+  }
   const pipe = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(6*7))'], {encoding: 'utf8'});
   assert.equal(pipe.status, 0);
   assert.equal(pipe.stdout, '42');

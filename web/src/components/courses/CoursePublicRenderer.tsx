@@ -12,7 +12,6 @@ import {
   MapPin,
   ShieldCheck,
   Sprout,
-  TrendingUp,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
@@ -34,7 +33,6 @@ export interface PublicCourse {
   address?: string;
   duration?: string;
   url?: string;
-  roi_months?: number | null;
   expected_monthly_salary?: number | null;
   category?: string;
   category_id?: string;
@@ -107,10 +105,10 @@ function isValidUrl(value: string | undefined) {
   }
 }
 
-function formatPrice(course: PublicCourse, roi = false) {
+function formatPrice(course: PublicCourse) {
   const amount = Number(course.price_pen);
   const hasPrice = course.price_status !== "consultar" && Number.isFinite(amount) && amount > 0;
-  if (!hasPrice) return roi ? "S/ --" : "Consultar";
+  if (!hasPrice) return "A consultar";
   return `S/ ${amount.toLocaleString("es-PE")}`;
 }
 
@@ -241,7 +239,7 @@ function ComparePanel({
         <div className="mt-3 rounded-xl border border-slate-100 bg-slate-50 p-3 text-center">
           <p className="text-[10px] font-medium text-slate-400">{compareList.length}/3 programas seleccionados</p>
           <Link
-            href={`/compare?ids=${compareList.map((item) => encodeURIComponent(item.id)).join(",")}`}
+            prefetch={false} href={`/compare?ids=${compareList.map((item) => encodeURIComponent(item.id)).join(",")}`}
             className="mt-2 inline-block text-[11px] font-bold text-brand-blue underline underline-offset-2 hover:text-brand-blue/80"
           >
             Ver comparativa
@@ -328,24 +326,12 @@ export default function CoursePublicRenderer({
               )}
 
               <div className="grid grid-cols-2 gap-8 border-y border-brand-gray/50 py-8 md:grid-cols-4">
-                <ImpactBlock field="start_date_text" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inicio</p><p className="mt-1 text-xs font-black uppercase text-brand-blue">{course.start_date_text || "Consultar"}</p></ImpactBlock>
+                <ImpactBlock field="start_date_text" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inicio</p><p className="mt-1 text-xs font-black uppercase text-brand-blue">{course.start_date_text || "Sin confirmar"}</p></ImpactBlock>
                 <ImpactBlock field="price_pen" activeField={activeField} activeFields={["price_status"]} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inversión</p><p className="mt-1 truncate text-xs font-black uppercase text-brand-slate">{formatPrice(course)}</p></ImpactBlock>
                 <ImpactBlock field="duration" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Duración</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{course.duration || "N/A"}</p></ImpactBlock>
                 <ImpactBlock field="mode" activeField={activeField} anchor={false} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Modalidad</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{course.mode || "Consultar"}</p></ImpactBlock>
               </div>
             </header>
-
-            <ImpactBlock field="price_pen" activeField={activeField} activeFields={["price_status"]} anchor={false} className="relative overflow-hidden rounded-[2rem] border border-white/5 bg-brand-slate p-10 text-white shadow-2xl">
-              <div className="relative z-10">
-                <div className="mb-8 flex items-center gap-2"><TrendingUp className="size-4 text-brand-mint" /><h2 className="text-[10px] font-black uppercase tracking-[0.3em] text-brand-mint">Análisis de Retorno Educativo</h2></div>
-                <div className="grid grid-cols-1 gap-10 md:grid-cols-3">
-                  <div className="space-y-1"><p className="text-[9px] font-bold uppercase tracking-widest text-white/40">Inversión Total</p><p className="text-3xl font-black">{formatPrice(course, true)}</p></div>
-                  <div className="space-y-1"><p className="text-[9px] font-bold uppercase tracking-widest text-white/40">Salario Sugerido</p><p className="text-3xl font-black text-brand-mint">{course.expected_monthly_salary ? `S/ ${Number(course.expected_monthly_salary).toLocaleString("es-PE")}` : "S/ --"}</p></div>
-                  <div className="space-y-1"><p className="text-[9px] font-bold uppercase tracking-widest text-white/40">ROI (Estimado)</p><p className="text-3xl font-black">{course.roi_months ? `x${Number(course.roi_months).toFixed(1)}` : "—"}</p></div>
-                </div>
-                <p className="mt-8 border-t border-white/5 pt-4 text-[9px] font-bold uppercase leading-relaxed tracking-wider text-white/30">* Cálculos basados en Big Data laboral 2026 para {course.category || "tu área"}.</p>
-              </div>
-            </ImpactBlock>
 
             <section className="space-y-8">
               <div className="flex w-full items-center gap-4 overflow-x-auto rounded-2xl bg-slate-100 p-2 whitespace-nowrap [scrollbar-width:none] md:w-fit [&::-webkit-scrollbar]:hidden">
@@ -389,7 +375,7 @@ export default function CoursePublicRenderer({
             <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
               {relatedCourses.map((related) => {
                 const relatedInstitution = cleanSlug(related.institution_slug || "general");
-                return <article key={related.id} className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-brand-gray/50 bg-white p-6 shadow-premium transition-all hover:-translate-y-1 hover:border-brand-blue/30 hover:shadow-2xl"><div className="space-y-5"><div className="flex items-center justify-between"><span className="rounded bg-brand-blue/5 px-2 py-1 text-[9px] font-black uppercase tracking-widest text-brand-blue">{related.institution_name}</span><GraduationCap className="size-4 text-slate-200" /></div><Link href={`/courses/${relatedInstitution}/${related.slug}`}><h3 className="h-10 line-clamp-2 text-base font-black uppercase leading-tight text-brand-slate transition-colors group-hover:text-brand-blue">{related.name}</h3></Link><div className="flex items-center justify-between border-t border-brand-gray/30 pt-4"><span className="text-[9px] font-bold uppercase tracking-widest text-slate-400">Inversión</span><span className="text-sm font-black uppercase text-brand-slate">{formatPrice(related, true)}</span></div></div><Link href={`/courses/${relatedInstitution}/${related.slug}`} className="mt-8 flex items-center justify-center rounded-xl border border-brand-gray/20 bg-slate-50 py-3.5 text-[10px] font-black uppercase tracking-widest text-slate-600 transition-all hover:bg-brand-blue hover:text-white">Ver Programa</Link></article>;
+                return <article key={related.id} className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-brand-gray/50 bg-white p-6 shadow-premium transition-all hover:-translate-y-1 hover:border-brand-blue/30 hover:shadow-2xl"><div className="space-y-5"><div className="flex items-center justify-between"><span className="rounded bg-brand-blue/5 px-2 py-1 text-[9px] font-black uppercase tracking-widest text-brand-blue">{related.institution_name}</span><GraduationCap className="size-4 text-slate-200" /></div><Link prefetch={false} href={`/courses/${relatedInstitution}/${related.slug}`}><h3 className="h-10 line-clamp-2 text-base font-black uppercase leading-tight text-brand-slate transition-colors group-hover:text-brand-blue">{related.name}</h3></Link><div className="flex items-center justify-between border-t border-brand-gray/30 pt-4"><span className="text-[9px] font-bold uppercase tracking-widest text-slate-400">Inversión</span><span className="text-sm font-black uppercase text-brand-slate">{formatPrice(related)}</span></div></div><Link prefetch={false} href={`/courses/${relatedInstitution}/${related.slug}`} className="mt-8 flex items-center justify-center rounded-xl border border-brand-gray/20 bg-slate-50 py-3.5 text-[10px] font-black uppercase tracking-widest text-slate-600 transition-all hover:bg-brand-blue hover:text-white">Ver Programa</Link></article>;
               })}
             </div>
           </section>

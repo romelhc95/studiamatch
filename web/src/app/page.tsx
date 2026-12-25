@@ -5,10 +5,10 @@ import HomeContent from "./HomeContent";
 
 export const metadata: Metadata = {
   title: "StudIAMatch - Encuentra tu educación ideal",
-  description: "Compara inversión, contenido y retorno financiero de programas tech en Perú. Datos reales de mercado para elegir tu próximo programa educativo con certeza.",
+  description: "Encuentra y compara programas de tecnología por institución, modalidad y precio.",
   openGraph: {
-    title: "StudIAMatch - Data-driven education decisions",
-    description: "Compara inversión, contenido y retorno financiero de programas tech en Perú.",
+    title: "StudIAMatch - Programas de tecnología",
+    description: "Compara programas de tecnología por institución, modalidad y duración.",
     type: "website",
     locale: "es_PE",
   },
