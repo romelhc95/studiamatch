@@ -1,6 +1,14 @@
 # Admin · Certificación aislada
 
-El único módulo previsto para `studiamatch-admin-certificacion` es `worker.mjs`. Responde 503 en cada ruta y método. La página informa del cierre y usa una política CSP que permite exclusivamente su estilo local. HEAD devuelve las mismas cabeceras sin cuerpo. El módulo requiere cero bindings y cero dependencias.
+El módulo `worker.mjs` responde 503 en cada ruta y método. La página informa del cierre y usa una política CSP que permite exclusivamente su estilo local. HEAD devuelve las mismas cabeceras sin cuerpo. El módulo requiere cero bindings y cero dependencias.
+
+## Almacenamiento exclusivo de certificación
+
+Para `studiamatch-admin-certificacion`, `certification.mjs` reexporta el Worker cerrado y la clase privada `AdminSession`. El paquete contiene solo `certification.mjs`, `worker.mjs` y `admin-session.mjs`. La propuesta `certification.metadata.json` define el único binding `ADMIN_SESSIONS` y la migración inicial SQLite. Mantener las vistas previas desactivadas en la configuración del subdominio. El Worker carece de rutas hacia la clase.
+
+Cada objeto corresponde a una huella aleatoria de sesión. `issue(binding, expires)` acepta únicamente una huella SHA-256 y un vencimiento absoluto en milisegundos de hasta 30 minutos. `begin(binding)` entrega una revisión para la verificación privada y `confirm(binding, revision)` la consume una sola vez. El futuro servidor debe autenticar la identidad y revisar MFA, firma y cuota por separado.
+
+La alarma elimina la huella, el plazo y la revisión al vencer. Cada operación comprueba también la hora. `revoke()` persiste el cierre antes de cancelar la alarma. La marca terminal impide reutilizar el objeto tras reinicio, revocación o caducidad. La base guarda únicamente metadatos de sesión. El transporte y la custodia de Auth requieren una integración posterior.
 
 ## Contrato de servidor para una posible activación
 
@@ -26,4 +34,4 @@ El componente permanece aislado. Una integración futura debe verificar origen y
 
 ## Comprobación
 
-Desde la raíz, `node admin/cloudflare/worker.test.mjs` comprueba la página, el estado, las cabeceras y la independencia de la solicitud. `catalogo-ci` ejecuta también las pruebas del adaptador y la continuidad entre pestañas. Si cambia el estilo, actualizar su huella en la CSP.
+Desde la raíz, `node admin/cloudflare/worker.test.mjs` comprueba la página, las cabeceras, el aislamiento y el ciclo de sesión. Node 20 usa un almacén simulado y Node 22.24 permite repetir los casos con SQLite en memoria. `catalogo-ci` ejecuta también las pruebas del adaptador y la continuidad entre pestañas. Si cambia el estilo, actualizar su huella en la CSP.

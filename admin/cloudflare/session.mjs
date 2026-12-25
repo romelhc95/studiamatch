@@ -28,19 +28,114 @@ function readCookie(header) {
 }
 
 const hex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+const isDigest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 async function digest(value) {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return hex(new Uint8Array(bytes));
 }
 
-async function checkIdentity(verifyIdentity, key, token) {
-  const identity = await verifyIdentity(key);
+async function checkIdentity(identity, token) {
   if (!identity || typeof identity.id !== 'string' || !identity.id.trim()
       || identity.aal !== 'aal2' || identity.active !== true
       || !['admin', 'user'].includes(identity.role)) return null;
   // Bind the subject to this cookie without persisting the ID, role or Auth material.
   return { binding: await digest(token + ':' + identity.id), role: identity.role };
+}
+
+// Only the server may resolve this namespace. The name is the cookie digest,
+// never a cookie, user identifier or Auth handle.
+export function adminSessionPort(namespace) {
+  return key => {
+    if (!isDigest(key)) throw new TypeError('session key');
+    return namespace.get(namespace.idFromName(key));
+  };
+}
+
+export function durableSessions({ sessionPort, provider, adapter, now = Date.now }) {
+  async function issue(handle, verifyIdentity, commit) {
+    let key;
+    let issued = false;
+    try {
+      const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+      const identity = await checkIdentity(await verifyIdentity(), token);
+      if (!identity) return reply(401);
+      key = await digest(token);
+      const expires = now() + lifetime;
+      if (await sessionPort(key).issue(identity.binding, expires) !== true) return reply(503);
+      const reference = Object.freeze({ handle, binding: identity.binding });
+      if (await provider.put(key, reference, expires) !== true || expires <= now() || !commit()) {
+        return reply(503);
+      }
+      const response = reply(204, null, token);
+      issued = true;
+      return response;
+    } finally {
+      if (!issued) {
+        try {
+          if (key) await sessionPort(key).revoke();
+        } finally {
+          try {
+            if (key) await provider.take(key);
+          } finally {
+            await adapter.close(handle);
+          }
+        }
+      }
+    }
+  }
+
+  async function retire(key, closeHandle = true) {
+    let settled;
+    let hasHandle;
+    try {
+      await sessionPort(key).revoke();
+    } finally {
+      const reference = await provider.take(key);
+      hasHandle = Boolean(reference?.handle);
+      // Remote sign-out is independent of the confirmed local revocation.
+      settled = Promise.resolve().then(() => closeHandle && reference?.handle && adapter.close(reference.handle))
+        .then(result => result === true, () => false);
+    }
+    return { settled, hasHandle };
+  }
+
+  async function read(cookieHeader) {
+    const token = readCookie(cookieHeader);
+    if (!token) return reply(401);
+    const key = await digest(token);
+    const reference = await provider.get(key);
+    if (!reference?.handle || !isDigest(reference.binding)) {
+      await retire(key, false);
+      return reply(401);
+    }
+    const stub = sessionPort(key);
+    const revision = await stub.begin(reference.binding);
+    if (!Number.isSafeInteger(revision) || revision < 1) {
+      await retire(key, false);
+      return reply(401);
+    }
+    const result = await adapter.verifyIdentityResult(reference.handle);
+    if (result?.status === 'superseded') return reply(409);
+    const identity = result?.status === 'verified' ? await checkIdentity(result.identity, token) : null;
+    if (!identity || identity.binding !== reference.binding) {
+      // A swapped handle may belong to a different live session.
+      await retire(key, !identity);
+      return reply(401);
+    }
+    if (await stub.confirm(identity.binding, revision) !== true) return reply(409);
+    return reply(200, { role: identity.role });
+  }
+
+  async function revoke(cookieHeader) {
+    const token = readCookie(cookieHeader);
+    if (!token) return { response: reply(401) };
+    const { settled, hasHandle } = await retire(await digest(token));
+    // An old logout with no private reference must not clear a replacement cookie.
+    return { response: hasHandle ? reply(204, null, '') : reply(204), settled };
+  }
+
+  return { issue, read, revoke };
 }
 
 // Compatible with SQLite-backed DurableObjectStorage. Only synchronous work runs
@@ -85,7 +180,7 @@ export function privateSessions({ transaction, verifyIdentity, signOut, now = Da
     try {
       const token = hex(crypto.getRandomValues(new Uint8Array(32)));
       const key = await digest(token);
-      const identity = await checkIdentity(verifyIdentity, key, token);
+      const identity = await checkIdentity(await verifyIdentity(key), token);
       if (!identity) return reply(401);
       transaction(tx => {
         const time = now();
@@ -110,7 +205,8 @@ export function privateSessions({ transaction, verifyIdentity, signOut, now = Da
         return row.revision + 1;
       });
       if (revision === null) return reply(401);
-      const identity = await checkIdentity(verifyIdentity, key, token).catch(() => null);
+      const identity = await Promise.resolve().then(() => verifyIdentity(key))
+        .then(user => checkIdentity(user, token)).catch(() => null);
       return transaction(tx => {
         const row = active(tx, key);
         if (!row || row.revision !== revision) return reply(409);

@@ -99,7 +99,11 @@ jobs:
                   --target es2022 --module commonjs --moduleResolution node \
                   --baseUrl web/node_modules --outDir "$compiled" \
                   admin/supabase-adapter.ts admin/supabase-adapter.test.mjs \
-                  admin/cloudflare/session.mjs admin/cloudflare/session.test.mjs
+                  admin/cloudflare/free.ts admin/cloudflare/free.test.mjs \
+                  admin/cloudflare/session.mjs admin/cloudflare/session.test.mjs \
+                  admin/cloudflare/access.mjs admin/cloudflare/access-forms.mjs admin/cloudflare/access.test.mjs
                 "$1" "$compiled/supabase-adapter.test.mjs"
                 "$1" "$compiled/cloudflare/session.test.mjs"
+                "$1" "$compiled/cloudflare/access.test.mjs"
+                NODE_PATH="$PWD/web/node_modules" "$1" "$compiled/cloudflare/free.test.mjs"
               ' _ "$node_bin"

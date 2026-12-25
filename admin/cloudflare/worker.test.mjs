@@ -1,9 +1,49 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import worker from './worker.mjs';
+import './admin-session.test.mjs';
 
 const origin = 'https://admin.invalid';
+
+function checkUpdateDescriptor(metadata) {
+  assert.deepEqual(metadata, {
+    main_module: 'certification-free.mjs',
+    compatibility_date: '2026-10-19',
+    compatibility_flags: ['fetch_redirect_error'],
+    bindings: [
+      { type: 'durable_object_namespace', name: 'ADMIN_SESSIONS', class_name: 'AdminSession' },
+    ],
+  });
+}
+
+test('la actualización cerrada reproduce la configuración de workerd y conserva el vínculo inicial', async () => {
+  const update = JSON.parse(await readFile(new URL('./certification-free.metadata.json', import.meta.url), 'utf8'));
+  const initial = JSON.parse(await readFile(new URL('./certification.metadata.json', import.meta.url), 'utf8'));
+  checkUpdateDescriptor(update);
+  assert.deepEqual(update.bindings, initial.bindings);
+});
+
+test('el contrato rechaza cambios del módulo, fecha, flags, vínculos, migraciones y secretos', async () => {
+  const update = JSON.parse(await readFile(new URL('./certification-free.metadata.json', import.meta.url), 'utf8'));
+  const [session] = update.bindings;
+  for (const change of [
+    { main_module: 'certification.mjs' },
+    { compatibility_date: '2026-10-20' },
+    { compatibility_flags: [] },
+    { compatibility_flags: ['fetch_redirect_error', 'nodejs_compat'] },
+    { bindings: [] },
+    { bindings: [{ ...session, name: 'OTRO' }] },
+    { bindings: [{ ...session, class_name: 'OtraClase' }] },
+    { bindings: [{ ...session, type: 'kv_namespace' }] },
+    { bindings: [session, { type: 'secret_text', name: 'OTRO' }] },
+    { migrations: {} },
+    { secrets: {} },
+  ]) {
+    assert.throws(() => checkUpdateDescriptor({ ...update, ...change }), { code: 'ERR_ASSERTION' });
+  }
+});
 
 function checkClosed(response) {
   assert.equal(response.status, 503);

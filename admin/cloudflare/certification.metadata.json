@@ -1,0 +1,14 @@
+{
+  "main_module": "certification.mjs",
+  "bindings": [
+    {
+      "type": "durable_object_namespace",
+      "name": "ADMIN_SESSIONS",
+      "class_name": "AdminSession"
+    }
+  ],
+  "migrations": {
+    "new_tag": "admin-sessions-v1",
+    "new_sqlite_classes": ["AdminSession"]
+  }
+}
