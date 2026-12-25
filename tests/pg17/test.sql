@@ -134,8 +134,55 @@ RESET SESSION AUTHORIZATION;
 UPDATE public.course_editorial_state SET manual_overrides='{"name":"Título manual","mode":"Presencial"}',
    quality_status='complete',missing_fields='{}',manual_updated_at=now()
  WHERE course_id='20000000-0000-4000-8000-000000000001';
+CREATE TEMP TABLE before_mfa_state AS SELECT * FROM public.course_editorial_state;
+CREATE TEMP TABLE before_mfa_audit AS SELECT * FROM public.course_editorial_audit;
 SET SESSION AUTHORIZATION authenticated;
+SET request.jwt.claim.sub='10000000-0000-4000-8000-000000000001';
+DO $$
+DECLARE
+  a uuid := '20000000-0000-4000-8000-000000000001';
+  scenario text;
+BEGIN
+  IF current_user <> 'authenticated' OR session_user <> current_user
+     OR public.admin_is_active_admin() IS NOT TRUE THEN
+    RAISE EXCEPTION 'Se requiere un Admin activo para la prueba MFA';
+  END IF;
+  FOREACH scenario IN ARRAY ARRAY['ausente','null','aal1'] LOOP
+    IF scenario = 'null' THEN
+      PERFORM set_config('request.jwt.claims','{"aal":null}',true);
+    ELSIF scenario = 'aal1' THEN
+      PERFORM set_config('request.jwt.claims','{"aal":"aal1"}',true);
+    END IF;
+    IF public.admin_has_aal2() IS DISTINCT FROM (CASE WHEN scenario='aal1' THEN false ELSE NULL END) THEN
+      RAISE EXCEPTION 'Contrato MFA inesperado: %', scenario;
+    END IF;
+    BEGIN
+      PERFORM public.h2_set_presentation(a,1,'2027-05-01',1,now()+interval '1 day',true);
+      RAISE EXCEPTION 'MFA % admitido', scenario;
+    EXCEPTION WHEN insufficient_privilege THEN
+      RAISE NOTICE 'Admin activo con MFA % denegado', scenario;
+    END;
+  END LOOP;
+END;
+$$;
 SET request.jwt.claim.aal='aal2';
+DO $$
+DECLARE
+  a uuid := '20000000-0000-4000-8000-000000000001';
+  actor text;
+BEGIN
+  IF public.admin_has_aal2() IS NOT TRUE THEN RAISE EXCEPTION 'AAL2 no acreditado'; END IF;
+  FOREACH actor IN ARRAY ARRAY['','10000000-0000-4000-8000-000000000003','10000000-0000-4000-8000-000000000004'] LOOP
+    PERFORM set_config('request.jwt.claim.sub',actor,true);
+    IF public.admin_is_active_admin() IS TRUE THEN RAISE EXCEPTION 'Identidad inválida admitida'; END IF;
+    BEGIN
+      PERFORM public.h2_set_presentation(a,1,'2027-05-01',1,now()+interval '1 day',true);
+      RAISE EXCEPTION 'AAL2 sin Admin activo y listo admitido';
+    EXCEPTION WHEN insufficient_privilege THEN NULL;
+    END;
+  END LOOP;
+END;
+$$;
 SET request.jwt.claim.sub='10000000-0000-4000-8000-000000000002';
 DO $$
 BEGIN
@@ -150,6 +197,17 @@ BEGIN
     OR has_table_privilege(current_user,'public.leads','INSERT') THEN RAISE EXCEPTION 'ACL'; END IF;
 END;
 $$;
+RESET SESSION AUTHORIZATION;
+DO $$
+BEGIN
+  IF EXISTS (SELECT * FROM public.course_editorial_state EXCEPT SELECT * FROM before_mfa_state)
+     OR EXISTS (SELECT * FROM before_mfa_state EXCEPT SELECT * FROM public.course_editorial_state)
+     OR EXISTS (SELECT * FROM public.course_editorial_audit EXCEPT SELECT * FROM before_mfa_audit)
+     OR EXISTS (SELECT * FROM before_mfa_audit EXCEPT SELECT * FROM public.course_editorial_audit)
+  THEN RAISE EXCEPTION 'Una denegación modificó versión, estado o auditoría'; END IF;
+END;
+$$;
+SET SESSION AUTHORIZATION authenticated;
 SET request.jwt.claim.sub='10000000-0000-4000-8000-000000000001';
 DO $$
 DECLARE a uuid := '20000000-0000-4000-8000-000000000001';

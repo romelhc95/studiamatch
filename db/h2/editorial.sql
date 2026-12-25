@@ -97,11 +97,12 @@ DECLARE
   actor uuid;
   changed public.course_editorial_state;
 BEGIN
-  PERFORM public.admin_require_aal2();
   actor := auth.uid();
-  IF actor IS NULL OR NOT public.admin_is_active_admin() THEN
-    RAISE EXCEPTION 'CA2: solo Admin' USING ERRCODE='42501';
+  IF NOT (actor IS NOT NULL AND public.admin_has_aal2() IS TRUE
+          AND public.admin_is_active_admin() IS TRUE) THEN
+    RAISE EXCEPTION 'CA2: se requiere Admin activo con AAL2' USING ERRCODE='42501';
   END IF;
+  PERFORM public.admin_require_aal2();
   IF p_priority IS NULL OR p_priority < 0 OR p_cta IS NULL
     OR (p_priority=0 AND p_until IS NOT NULL)
     OR (p_priority>0 AND (p_until IS NULL OR p_until <= now())) THEN
