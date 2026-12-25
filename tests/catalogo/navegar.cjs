@@ -74,9 +74,10 @@ function resource(url) {
   if (!assets.has(file)) return;
   const pageFile = pages.some(p=>file.startsWith(p) &&
     /^(?:index\.(?:html|txt)|__next\.[^/]+\.txt)$/.test(file.slice(p.length)));
-  if (!pageFile && !file.startsWith('/_next/static/') && file !== '/favicon.ico') return;
+  const inter = ['/fonts/Inter-Regular.otf','/fonts/Inter-Medium.otf','/fonts/Inter-SemiBold.otf'];
+  if (!pageFile && !file.startsWith('/_next/static/') && file !== '/favicon.ico' && !inter.includes(file)) return;
   const type = {'.html':'text/html; charset=utf-8','.js':'application/javascript','.css':'text/css',
-    '.woff2':'font/woff2','.txt':'text/x-component','.ico':'image/x-icon','.png':'image/png',
+    '.otf':'font/otf','.woff2':'font/woff2','.txt':'text/x-component','.ico':'image/x-icon','.png':'image/png',
     '.svg':'image/svg+xml'}[path.extname(file)];
   if (type) return {file,type};
 }
@@ -253,12 +254,22 @@ async function run(manifest,profile) {
     ]);
     assert.equal(catalog.status(),200);
     let links = await home(page);
+    phase='search';
+    await page.getByRole('searchbox',{name:'Buscar programas'}).fill(courses[0].name);
+    await page.getByRole('button',{name:'Buscar programas',exact:true}).click();
+    await page.waitForURL(url=>url.origin===origin && url.pathname==='/' &&
+      url.searchParams.get('vista')==='resultados' && url.searchParams.get('q')===courses[0].name);
+    await page.locator('article').getByRole('link',{name:courses[0].name,exact:true}).waitFor();
+    assert.equal(await page.locator('article').count(),1);
+    await page.goBack();
+    phase='back:search';
+    links = await home(page);
     for (const [i,c] of courses.entries()) links = await visit(page,c,links[i]);
 
     phase='select';
     for (const [i,link] of links.entries()) {
       await page.locator('article').filter({has:link}).getByTitle('Agregar a comparativa').click();
-      await page.getByText((i+1)+' programas',{exact:true}).waitFor({state:'visible'});
+      await page.locator('.compare-bar').getByText((i+1)+' programas',{exact:true}).waitFor({state:'visible'});
     }
     const compare = page.locator('a[href*="ids="]').filter({hasText:'Comparar'});
     assert.equal(new URL(await compare.getAttribute('href'),origin).searchParams.get('ids'),
