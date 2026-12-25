@@ -4,6 +4,7 @@ if (typeof window !== 'undefined' || typeof document !== 'undefined' || !('proce
   throw new Error('El adaptador de acceso solo se admite en el servidor.');
 }
 
+type AuthOnly = Pick<SupabaseClient, 'auth'>;
 type Credentials = Parameters<SupabaseClient['auth']['signInWithPassword']>[0];
 type RoleRequest = Readonly<{
   operation: 'admin_current_user_role';
@@ -26,7 +27,7 @@ export type SignedRolePort = (request: RoleRequest) => Promise<Readonly<{
 const sessionKey = Symbol('admin');
 type Handle = Readonly<{ [sessionKey]: true }>;
 type Session = {
-  client: SupabaseClient;
+  client: AuthOnly;
   subject: string;
   factorId: string;
   phase: 'pending' | 'confirming' | 'active';
@@ -37,7 +38,7 @@ type Current = () => boolean;
 // A client and its Auth instance belong to one session, even across adapter factories.
 const used = new WeakSet<object>();
 
-async function signOut(client: SupabaseClient) {
+async function signOut(client: AuthOnly) {
   try {
     const result = await client.auth.signOut({ scope: 'local' });
     return result?.error === null;
@@ -46,12 +47,12 @@ async function signOut(client: SupabaseClient) {
   }
 }
 
-async function sameUser(client: SupabaseClient, subject: string) {
+async function sameUser(client: AuthOnly, subject: string) {
   const result = await client.auth.getUser();
   return result?.error === null && result.data?.user?.id === subject;
 }
 
-async function verifiedFactor(client: SupabaseClient) {
+async function verifiedFactor(client: AuthOnly) {
   const factors = await client.auth.mfa.listFactors();
   const totp = factors?.data?.totp;
   if (factors?.error !== null || !Array.isArray(totp) || totp.length !== 1) return null;
@@ -83,7 +84,7 @@ async function readIdentity(session: Session, current: Current, signedRole: Sign
 
 // Inactive until the signed gateway and quota are verified. The caller must supply
 // a fresh, server-only client with no persistent session, auto-refresh or URL detection.
-export function supabaseAdapter(newClient: () => SupabaseClient, signedRole: SignedRolePort) {
+export function supabaseAdapter(newClient: () => AuthOnly, signedRole: SignedRolePort) {
   const sessions = new WeakMap<Handle, Session>();
 
   async function close(handle: Handle) {
@@ -95,7 +96,7 @@ export function supabaseAdapter(newClient: () => SupabaseClient, signedRole: Sig
 
   async function open(credentials: Credentials) {
     if (typeof signedRole !== 'function') return null;
-    let client: SupabaseClient;
+    let client: AuthOnly;
     try {
       client = newClient();
       if (!client?.auth || used.has(client) || used.has(client.auth)) return null;
