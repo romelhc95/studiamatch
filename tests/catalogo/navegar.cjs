@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const {spawnSync} = require('node:child_process');
 const {chromium} = require('playwright-core');
 
 const chrome = '/opt/google/chrome/chrome';
@@ -199,14 +200,41 @@ async function remove(page,course) {
   await cards.filter({has:heading}).getByTitle('Retirar de la comparativa').click();
 }
 
+function chromeVersion(profile) {
+  const dir = fs.mkdtempSync(path.join(path.dirname(profile),'chrome-version-'));
+  try {
+    const result = spawnSync(chrome,['--version'],{
+      cwd:dir, env:{PATH:'/usr/bin:/bin', HOME:dir, TMPDIR:dir, XDG_CONFIG_HOME:dir, XDG_CACHE_HOME:dir},
+      encoding:'utf8', stdio:['ignore','pipe','ignore'], timeout:2000, maxBuffer:4096
+    });
+    if (result.status !== 0) return null;
+    return result.stdout.trim().match(/^Google Chrome (\d+\.\d+\.\d+\.\d+)$/)?.[1] ?? null;
+  } finally {
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
+}
+
 async function run(manifest,profile) {
   preflight(manifest,profile);
   phase='launch';
-  const context=await chromium.launchPersistentContext(profile,{
-    executablePath:chrome,headless:true,chromiumSandbox:true,
-    viewport:{width:1366,height:900},locale:'es-PE',timezoneId:'UTC',
-    serviceWorkers:'block',acceptDownloads:false,timeout:12000
-  });
+  let version = null;
+  try {
+    version = chromeVersion(profile);
+  } catch {
+    // Version diagnostics must not prevent the actual launch.
+  }
+  let context;
+  const started = process.hrtime.bigint();
+  try {
+    context=await chromium.launchPersistentContext(profile,{
+      executablePath:chrome,headless:true,chromiumSandbox:true,
+      viewport:{width:1366,height:900},locale:'es-PE',timezoneId:'UTC',
+      serviceWorkers:'block',acceptDownloads:false,timeout:60000
+    });
+  } finally {
+    const elapsedMs = Math.round(Number(process.hrtime.bigint() - started) / 1e6);
+    emit('launch',{version,elapsedMs,ok:Boolean(context)});
+  }
   try {
     phase='sandbox';
     await verifySandbox(context,profile);
