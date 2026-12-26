@@ -1,6 +1,3 @@
-const { randomUUID } = require('node:crypto');
-const path = require('node:path');
-
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'export',
@@ -16,6 +13,8 @@ const nextConfig = {
     optimizeCss: false,
   },
   generateBuildId: async () => {
+    const { randomUUID } = await import('node:crypto');
+    const path = await import('node:path');
     const env = process.env;
     const target = env.STUDIAMATCH_BUILD_TARGET;
     const commit = env.STUDIAMATCH_BUILD_COMMIT;
