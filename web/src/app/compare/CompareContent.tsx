@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { loadCatalog } from '@/lib/catalog-export';
-import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
+import { catalogoEstatico, catalogoPro, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
 
 // Componente Skeleton para Feedback Inmediato
 const ComparisonSkeleton = () => (
@@ -80,7 +80,19 @@ export default function CompareContent() {
         setLoading(true);
         if (catalogoEstatico) {
           const catalog = await loadCatalog();
-          setCourses(catalog.filter(entry => ids.includes(entry.course.id)).map(entry => entry.display));
+          const selected = catalog.filter(entry => ids.includes(entry.course.id)).map(entry => entry.display);
+          if (catalogoPro) {
+            const allowed = selected.map(({ id, name }) => ({ id, name }));
+            try {
+              localStorage.removeItem('StudIAMatch_courses_cache');
+              localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(allowed));
+            } catch {}
+            const current = allowed.map(item => item.id).join(',');
+            if (current !== idsString) {
+              router.replace(current ? '/compare?ids=' + current + (backQuery ? '&return=' + encodeURIComponent(backQuery) : '') : returnUrl);
+            }
+          }
+          setCourses(selected);
           return;
         }
         const queryIds = ids.join(',');
@@ -120,7 +132,7 @@ export default function CompareContent() {
     };
 
     fetchCourses();
-  }, [mounted, idsString, returnUrl, router]);
+  }, [mounted, idsString, backQuery, returnUrl, router]);
 
   const handleRemove = (id: string) => {
     const updatedCourses = courses.filter(c => c.id !== id);

@@ -64,7 +64,7 @@ jobs:
             --reuid="$uid" --regid="$gid" --clear-groups \
             --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- \
             /usr/bin/env -i PATH=/usr/bin:/bin CI=true \
-              "$node_bin" --test tests/catalogo/consumo.test.cjs tests/catalogo/certificacion.test.mjs tests/catalogo/produccion-previa.test.mjs
+              "$node_bin" --test tests/catalogo/consumo.test.cjs tests/catalogo/certificacion.test.mjs tests/catalogo/produccion-previa.test.mjs tests/catalogo/constructor-pro.test.mjs
           perfil="$(mktemp -d "$RUNNER_TEMP/catalogo.XXXXXXXX")"
           sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
             --reuid="$uid" --regid="$gid" --clear-groups \

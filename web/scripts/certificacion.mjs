@@ -12,7 +12,7 @@ const repositoryId = 1510608913;
 const workflow = '.github/workflows/catalogo.yml';
 const fields = readFileSync(join(web, 'src/lib/supabase.ts'), 'utf8')
   .match(/export const COURSE_PUBLIC_FIELDS = '([^']+)'/)[1];
-const fixture = readFileSync(join(web, '../tests/catalogo/catalogo.json'));
+const freeKeyPin = 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8';
 const headers = '/*\n  X-Robots-Tag: noindex, nofollow\n  Cache-Control: private, no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Content-Security-Policy: connect-src \'self\'; form-action \'self\'; frame-ancestors \'none\'\n';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -20,20 +20,26 @@ function requireValid(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-export function validate(env) {
+function validatePages(env) {
   const commit = env.CF_PAGES_COMMIT_SHA;
   requireValid(env.CF_PAGES === '1' && env.CF_PAGES_BRANCH === 'develop' &&
     /^[0-9a-f]{40}$/.test(commit) &&
     /^https:\/\/(?:[0-9a-f]{8}\.)?studiamatch-certificacion-git\.pages\.dev$/.test(env.CF_PAGES_URL), 'Destino Pages inválido');
-  requireValid(env.CERT_PERIMETRO === 'verificado' && ['ensayo','free'].includes(env.CERTIFICACION_MODO), 'Certificación sin habilitar');
+  requireValid(env.CERT_PERIMETRO === 'verificado' && env.CERTIFICACION_MODO === 'free', 'Certificación sin habilitar');
   for (const name of ['NODE_OPTIONS','NEXT_PUBLIC_SUPABASE_URL','NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
     'NEXT_PUBLIC_H3_MOCK_URL','NEXT_PUBLIC_H3_ALLOW_MOCK_BUILD','NEXT_FONT_GOOGLE_MOCKED_RESPONSES',
-    'NEXT_PUBLIC_CATALOGO_ENSAYO','NEXT_PUBLIC_CATALOGO_FREE','CF_API_TOKEN','CF_ACCESS_CLIENT_ID','CF_ACCESS_CLIENT_SECRET','GITHUB_TOKEN']) {
+    'NEXT_PUBLIC_CATALOGO_ENSAYO','NEXT_PUBLIC_CATALOGO_FREE','NEXT_PUBLIC_CATALOGO_PRO',
+    'STUDIAMATCH_BUILD_TARGET','STUDIAMATCH_BUILD_COMMIT','STUDIAMATCH_SNAPSHOT_SHA256',
+    'MAIN_PRO_URL','MAIN_PRO_PUBLICABLE','CF_API_TOKEN','CF_ACCESS_CLIENT_ID','CF_ACCESS_CLIENT_SECRET','GITHUB_TOKEN']) {
     requireValid(!env[name], 'Configuración incompatible');
   }
-  if (env.CERTIFICACION_MODO === 'free') freeConfig(env, Date.now());
-  else requireValid(!env.CERT_FREE_URL && !env.CERT_FREE_PUBLICABLE && !env.CERT_FREE_KEY_SHA256 &&
-    !env.CERT_FREE_PERMISO && !env.CERT_FREE_PERMISO_SHA256 && !env.CERT_FREE_VERSION, 'Configuración Free en ensayo');
+  return commit;
+}
+
+export function validate(env) {
+  const commit = validatePages(env);
+  requireValid(env.CERT_FREE_KEY_SHA256 === freeKeyPin, 'Huella Free ajena');
+  freeConfig(env, Date.now());
   return commit;
 }
 
@@ -96,7 +102,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function verifyCI(env, send, wait = () => pause(20000), { previous, budget = {
   retries: 1, delay: () => pause(1000),
 } } = {}) {
-  const commit = validate(env);
+  const commit = validatePages(env);
   const stage = previous ? 'post' : 'pre';
   if (previous) requireValid(previous.commit === commit, 'Revisión modificada durante la compilación');
   else await head(send, commit, 'pre.head', budget);
@@ -209,19 +215,6 @@ export async function confirmFree(env, send, snapshot) {
   requireValid(current.snapshot === snapshot, 'Catálogo modificado durante la compilación');
 }
 
-export function demo() {
-  requireValid(sha(fixture) === '42156a96f6d84325eb716a77133c555ef9f3fb78b62b69105a51db416bd5f7b3', 'Muestra modificada');
-  const { courses, institution, category } = JSON.parse(fixture);
-  const routes = new Map();
-  for (const course of courses) {
-    requireValid(course.institution_id === institution.id && course.category_id === category.id &&
-      Object.keys(course).length === 28 && fields.split(',').every(field => Object.hasOwn(course, field)), 'Muestra inválida');
-    routes.set('courses/' + institution.slug + '/' + course.slug + '/index.html', { course, institution, category });
-  }
-  requireValid(routes.size === 2, 'Muestra incompleta');
-  return { routes };
-}
-
 function htmlCheck(html) {
   const directives = new Set();
   for (const [, tag, attrs] of html.matchAll(/<(meta|link)\b([^>]+)>/gi)) {
@@ -240,7 +233,7 @@ const types = {
 };
 
 export function verifyExport(folder, catalog, commit) {
-  const trial = !catalog.selected;
+  requireValid(catalog.selected, 'Solo catálogo Free');
   const files = new Map();
   const pages = new Set(['index.html', 'compare/index.html', 'courses/index.html', 'terminos/index.html',
     'privacidad/index.html', '404.html', '404/index.html', '_not-found/index.html', ...catalog.routes.keys()]);
@@ -255,7 +248,7 @@ export function verifyExport(folder, catalog, commit) {
     const bytes = readFileSync(path);
     requireValid(bytes.length > 0 && bytes.length <= 25 * 1024 * 1024, 'Tamaño no admitido');
     if (['.js','.txt','.html'].includes(extname(file))) {
-      if (!trial) requireValid(!/certificacion-ensayo-|Simulación · datos ficticios|11111111-1111-4111-8111-111111111111|22222222-2222-4222-8222-222222222222/.test(bytes.toString()), 'Muestra de ensayo');
+      requireValid(!/certificacion-ensayo-|Simulación · datos ficticios|11111111-1111-4111-8111-111111111111|22222222-2222-4222-8222-222222222222/.test(bytes.toString()), 'Muestra de ensayo');
       requireValid(!/h3-mock-build|sb_publishable_[a-zA-Z0-9_-]{8,}|127\.0\.0\.1:3210|aqrldlmlszjtgpqiegaa\.supabase\.co/.test(bytes.toString()), 'Fuente externa o mock detectado');
     }
     if (file.endsWith('.html')) {
@@ -267,7 +260,7 @@ export function verifyExport(folder, catalog, commit) {
   requireValid(!pages.size && files.get('_headers')?.toString() === headers && files.size <= 20000, 'Export incompleto');
   const home = files.get('index.html').toString();
   const data = files.get('index.txt').toString();
-  if (!trial && !catalog.routes.size) {
+  if (!catalog.routes.size) {
     requireValid(!catalog.routes.size && home.includes('Certificación · Free') &&
       home.includes('certificacion-' + commit + '-') && home.includes('No hay programas disponibles') &&
       files.get('compare/index.html').toString().includes('No hay programas para comparar') &&
@@ -283,8 +276,8 @@ export function verifyExport(folder, catalog, commit) {
   const display = matches[3].children[3].initialCourses;
   requireValid(Array.isArray(display) && new Set(display.map(row => row.id)).size === display.length,
     'Identidades de portada repetidas');
-  requireValid(home.includes(trial ? 'Simulación · datos ficticios' : 'Certificación · Free') &&
-    home.includes((trial ? 'certificacion-ensayo-' : 'certificacion-') + commit + '-') &&
+  requireValid(home.includes('Certificación · Free') &&
+    home.includes('certificacion-' + commit + '-') &&
     display.length === catalog.routes.size, 'Portada distinta');
   for (const [route, { course, institution, category }] of catalog.routes) {
     const row = display.find(item => item.id === course.id);
@@ -305,13 +298,13 @@ const detailFiles = ['index.html', 'index.txt', '__next._full.txt', '__next._tre
   '__next.courses.$d$institution.$d$slug.__PAGE__.txt'];
 
 export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
-  const trial = !catalog.selected;
-  const permit = trial ? null : freeConfig(env, now);
-  const mode = trial ? 'ensayo' : 'free';
-  const prefix = (trial ? 'certificacion-ensayo-' : 'certificacion-') + env.CF_PAGES_COMMIT_SHA + '-';
+  requireValid(catalog.selected, 'Solo catálogo Free');
+  const permit = freeConfig(env, now);
+  const mode = 'free';
+  const prefix = 'certificacion-' + env.CF_PAGES_COMMIT_SHA + '-';
   requireValid(env.CERTIFICACION_MODO === mode && id.startsWith(prefix) &&
     /^[a-f0-9-]{36}$/.test(id.slice(prefix.length)), 'Versión de fichas discordante');
-  const lease = trial ? null : {
+  const lease = {
     pin: env.CERT_FREE_PERMISO_SHA256, version: String(permit.version),
     from: utc(permit.since), until: utc(permit.until),
   };
@@ -319,8 +312,8 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
   const remaining = new Set([...files.keys()].filter(file => file.startsWith('courses/') && file.split('/').length > 2));
   for (const [route, { course }] of catalog.routes) {
     const grant = permit?.approved.find(item => item.route === route);
-    requireValid(trial || (grant?.id === course.id && grant.start === course.start_date), 'Ficha no autorizada');
-    const window = trial ? null : {
+    requireValid(grant?.id === course.id && grant.start === course.start_date, 'Ficha no autorizada');
+    const window = {
       start: grant.start, zone: grant.zone, until: Math.min(utc(grant.fg3.until), utc(grant.decision.until)),
     };
     const base = route.slice(0, -'index.html'.length);
@@ -332,7 +325,7 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
       assets[path] = { length: bytes.length, sha256: sha(bytes), window };
     }
   }
-  requireValid(!remaining.size && (trial || permit.approved.length === catalog.routes.size), 'Fichas fuera del manifiesto');
+  requireValid(!remaining.size && permit.approved.length === catalog.routes.size, 'Fichas fuera del manifiesto');
   const manifest = JSON.stringify({ id, mode, lease, assets });
   const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
   const worker = template + '\nexport default createDetailWorker(' + manifest + ", '" + sha(manifest) + "');\n";
@@ -358,22 +351,20 @@ async function main() {
   const out = join(web, 'out');
 
   requireValid(!existsSync(out) && !existsSync(join(web, '.next')), 'Restos de otra compilación');
-  const trial = process.env.CERTIFICACION_MODO === 'ensayo';
-  const catalog = trial ? demo() : await readFree(process.env, fetch);
-
-  const target = trial ? 'certificacion-ensayo' : 'certificacion';
+  const catalog = await readFree(process.env, fetch);
+  const target = 'certificacion';
   const budget = { retries: 1, delay: () => pause(1000) };
   const before = await verifyCI(process.env, fetch, undefined, { budget });
   const workspace = catalog.routes.size ? web : emptyWorkspace();
-  const stage = join(workspace, '.next/ensayo-verificado');
+  const stage = join(workspace, '.next/free-verificado');
   const generated = join(workspace, 'out');
   try {
     execFileSync(process.execPath, [join(web, 'node_modules/next/dist/bin/next'), 'build', '--webpack'], {
       cwd: workspace, stdio: 'inherit', env: {
         PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
         NEXT_PUBLIC_CERTIFICACION: 'true',
-        ...(trial ? { NEXT_PUBLIC_CATALOGO_ENSAYO: fixture.toString('utf8') }
-          : { NEXT_PUBLIC_CATALOGO_FREE: JSON.stringify(catalog.selected) }),
+        NEXT_PUBLIC_CATALOGO_FREE: JSON.stringify(catalog.selected),
+        STUDIAMATCH_SNAPSHOT_SHA256: sha(JSON.stringify(catalog.selected)),
         STUDIAMATCH_BUILD_TARGET: target, STUDIAMATCH_BUILD_COMMIT: commit,
       },
     });
@@ -386,11 +377,11 @@ async function main() {
   const files = verifyExport(stage, catalog, commit);
   const artifacts = detailArtifacts(files, catalog, id, process.env);
   for (const [file, bytes] of Object.entries(artifacts)) writeFileSync(join(stage, file), bytes, { flag: 'wx' });
-  if (!trial) await confirmFree(process.env, fetch, catalog.snapshot);
+  await confirmFree(process.env, fetch, catalog.snapshot);
   const after = await verifyCI(process.env, fetch, undefined, { previous: before, budget });
   requireValid(JSON.stringify(before) === JSON.stringify(after) && git('rev-parse','--verify','HEAD') === commit,
     'Revisión o intento modificado durante la compilación');
-  if (!trial) freeConfig(process.env, Date.now());
+  validate(process.env);
   renameSync(stage, out);
   console.log('Certificación verificada', id, files.size, JSON.stringify(after));
 }
