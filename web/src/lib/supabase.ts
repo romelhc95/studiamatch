@@ -5,26 +5,20 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
 const supabasePublishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 const h3MockUrl = process.env.NEXT_PUBLIC_H3_MOCK_URL?.trim();
 const isLocalMock = Boolean(h3MockUrl);
-const catalogoEnsayo = process.env.NEXT_PUBLIC_CATALOGO_ENSAYO
-  ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_ENSAYO) as {
-    courses: (Course & { institution_id: string })[];
-    institution: { id: string; name: string; slug: string };
-    category: { id: string; name: string };
-  }
-  : null;
-
+type StaticCatalog = {
+  courses: (Course & { institution_id: string })[];
+  institutions: { id: string; name: string; slug: string }[];
+  categories: { id: string; name: string }[];
+};
 const catalogoFree = process.env.NEXT_PUBLIC_CATALOGO_FREE
-  ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_FREE) as {
-    courses: (Course & { institution_id: string })[];
-    institutions: { id: string; name: string; slug: string }[];
-    categories: { id: string; name: string }[];
-  }
-  : null;
+  ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_FREE) as StaticCatalog : null;
+export const catalogoPro = process.env.NEXT_PUBLIC_CATALOGO_PRO
+  ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_PRO) as StaticCatalog : null;
 
-export const catalogoEstatico = catalogoEnsayo
-  ? { courses: catalogoEnsayo.courses, institutions: [catalogoEnsayo.institution], categories: [catalogoEnsayo.category] }
-  : catalogoFree;
-if (catalogoEstatico && ((catalogoEnsayo && catalogoFree) || process.env.NEXT_PUBLIC_CERTIFICACION !== 'true' ||
+export const catalogoEstatico = catalogoFree ?? catalogoPro;
+if (catalogoEstatico && ((catalogoFree && catalogoPro) ||
+    (catalogoFree && process.env.NEXT_PUBLIC_CERTIFICACION !== 'true') ||
+    (catalogoPro && (process.env.NEXT_PUBLIC_CERTIFICACION || process.env.NODE_ENV !== 'production' || !catalogoPro.courses.length)) ||
     supabaseUrl || supabasePublishableKey || h3MockUrl)) {
   throw new Error('Configuración de catálogo estático incompatible');
 }

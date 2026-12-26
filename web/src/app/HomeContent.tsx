@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowRight, Bell, BookOpen, Building2, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock, Globe, GraduationCap, MapPin, Search, SlidersHorizontal, Star, X } from 'lucide-react';
-import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, isUpdateCareerGoalCourse, type Institution } from '@/lib/supabase';
+import { catalogoEstatico, catalogoPro, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, isUpdateCareerGoalCourse, type Institution } from '@/lib/supabase';
 import { availability, durations, labels, matches, orders, price, results, start, type Program } from '@/lib/catalog-search';
 import './catalog.css';
 
@@ -139,6 +139,7 @@ export default function HomeContent({ initialCourses, offline = false }: { initi
   useEffect(() => {
     if (offline) return;
     try {
+      if (catalogoPro) localStorage.removeItem('StudIAMatch_courses_cache');
       const previous = JSON.parse(localStorage.getItem('StudIAMatch_compare_list') || '[]');
       if (Array.isArray(previous)) setCompareList(initialCourses.filter(c => previous.some(row => row?.id === c.id)).slice(0, 3));
     } catch {}

@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { validate, verifyCI, demo, readFree, confirmFree, detailArtifacts } from '../../web/scripts/certificacion.mjs';
+import { validate, verifyCI, readFree, confirmFree, detailArtifacts } from '../../web/scripts/certificacion.mjs';
 import nextConfig from '../../web/next.config.js';
 
 const sha = 'ab'.repeat(20);
 const env = {
   CF_PAGES:'1', CF_PAGES_BRANCH:'develop', CF_PAGES_COMMIT_SHA:sha,
   CF_PAGES_URL:'https://a1b2c3d4.studiamatch-certificacion-git.pages.dev',
-  CERT_PERIMETRO:'verificado', CERTIFICACION_MODO:'ensayo',
+  CERT_PERIMETRO:'verificado', CERTIFICACION_MODO:'free',
 };
 const run = {
   id:19, run_attempt:2, path:'.github/workflows/catalogo.yml', head_branch:'develop', event:'push',
@@ -51,11 +51,16 @@ function github(options = {}) {
 }
 
 test('solo Pages develop, aislamiento y SHA completo',()=>{
-  assert.equal(validate(env),sha);
-  assert.equal(validate({...env,CF_PAGES_URL:'https://studiamatch-certificacion-git.pages.dev'}),sha);
+  assert.throws(()=>validate(env),/Huella Free/);
+  assert.throws(()=>validate({...env,CF_PAGES_URL:'https://studiamatch-certificacion-git.pages.dev'}),/Huella Free/);
+  assert.throws(()=>validate(freeEnv()),/Huella Free/);
+  assert.throws(()=>validate({...env,CERT_FREE_KEY_SHA256:'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8',
+    CERT_FREE_URL:freeUrl,CERT_FREE_PUBLICABLE:publicKey}),/clave publicable Free/);
   for (const change of [{CF_PAGES_BRANCH:'main'},{CF_PAGES_COMMIT_SHA:'aabb'},
     {CF_PAGES_URL:'https://another.pages.dev'},{CF_PAGES_URL:'https://studiamatch-certificacion.pages.dev'},
     {CF_PAGES_URL:'https://alias.studiamatch-certificacion-git.pages.dev'},{CERT_PERIMETRO:''},{CERTIFICACION_MODO:'real'},
+    {CERTIFICACION_MODO:'ensayo'}, {CERTIFICACION_MODO:'local'}, {NEXT_PUBLIC_CATALOGO_PRO:'{}'},
+    {NEXT_PUBLIC_CATALOGO_FREE:'{}'}, {NEXT_PUBLIC_CATALOGO_ENSAYO:'{}'}, {MAIN_PRO_URL:'https://example.invalid'},
     {NEXT_PUBLIC_SUPABASE_URL:'https://example.invalid'},{NODE_OPTIONS:'--require=mock'},
     {CF_API_TOKEN:'ficticio'},{GITHUB_TOKEN:'ficticio'}]) assert.throws(()=>validate({...env,...change}));
 });
@@ -193,20 +198,24 @@ test('el último HEAD válido puede consumir la última unidad sin otra solicitu
   assert.equal(calls.length,7);
 });
 
-test('muestra fijada e identidad independiente de la versión real',async()=>{
-  assert.equal(demo().routes.size,2);
+test('la versión de certificación exige una selección Free generada por el constructor',async()=>{
   const saved=process.env;
   try {
-    process.env={NODE_ENV:'production',STUDIAMATCH_BUILD_TARGET:'certificacion-ensayo',
-      STUDIAMATCH_BUILD_COMMIT:sha,NEXT_PUBLIC_CERTIFICACION:'true',NEXT_PUBLIC_CATALOGO_ENSAYO:'{}'};
-    assert.match(await nextConfig.generateBuildId(),new RegExp('^certificacion-ensayo-'+sha+'-'));
-    process.env.NEXT_PUBLIC_SUPABASE_URL='https://example.invalid';
-    await assert.rejects(nextConfig.generateBuildId());
-    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
-    process.env.STUDIAMATCH_BUILD_TARGET='certificacion';
-    await assert.rejects(nextConfig.generateBuildId());
-    delete process.env.NEXT_PUBLIC_CATALOGO_ENSAYO;
+    const snapshot=JSON.stringify({courses:[],institutions:[],categories:[]});
+    process.env={NODE_ENV:'production',STUDIAMATCH_BUILD_TARGET:'certificacion',
+      STUDIAMATCH_BUILD_COMMIT:sha,NEXT_PUBLIC_CERTIFICACION:'true',NEXT_PUBLIC_CATALOGO_FREE:snapshot,
+      STUDIAMATCH_SNAPSHOT_SHA256:createHash('sha256').update(snapshot).digest('hex')};
     assert.match(await nextConfig.generateBuildId(),new RegExp('^certificacion-'+sha+'-'));
+    for (const name of ['NEXT_PUBLIC_CATALOGO_PRO','NEXT_PUBLIC_CATALOGO_ENSAYO','NEXT_PUBLIC_SUPABASE_URL',
+      'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY','NODE_OPTIONS']) {
+      process.env[name]='ficticio';
+      await assert.rejects(nextConfig.generateBuildId());
+      delete process.env[name];
+    }
+    process.env.NEXT_PUBLIC_CATALOGO_FREE='{}';
+    await assert.rejects(nextConfig.generateBuildId());
+    process.env.STUDIAMATCH_BUILD_TARGET='certificacion-ensayo';
+    await assert.rejects(nextConfig.generateBuildId());
   } finally {
     process.env=saved;
   }
@@ -239,7 +248,8 @@ test('Pages limpia NODE_OPTIONS antes de npm y node y corta la cadena si falla n
   assert.deepEqual(execute({ CF_PAGES_URL: 'https://studiamatch-certificacion-git.pages.dev' }), success);
   assert.deepEqual(execute({ NPM_STATUS: '23' }), { status: 23, stdout: install });
   for (const change of [
-    { CF_PAGES: '0' }, { CF_PAGES_BRANCH: 'main' }, { CERTIFICACION_MODO: 'real' }, { CERT_PERIMETRO: '' },
+    { CF_PAGES: '0' }, { CF_PAGES_BRANCH: 'main' }, { CERTIFICACION_MODO: 'real' },
+    { CERTIFICACION_MODO: 'ensayo' }, { CERTIFICACION_MODO: 'local' }, { CERT_PERIMETRO: '' },
     { CF_PAGES_URL: 'https://studiamatch-certificacion.pages.dev' },
     { CF_PAGES_URL: 'https://alias.studiamatch-certificacion-git.pages.dev' },
     { CF_PAGES_URL: 'https://12345678.studiamatch-certificacion-git.pages.dev.invalid' },
