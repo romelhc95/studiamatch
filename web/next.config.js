@@ -13,27 +13,34 @@ const nextConfig = {
     optimizeCss: false,
   },
   generateBuildId: async () => {
-    const { randomUUID } = await import('node:crypto');
+    const { randomUUID, createHash } = await import('node:crypto');
     const path = await import('node:path');
     const env = process.env;
     const target = env.STUDIAMATCH_BUILD_TARGET;
     const commit = env.STUDIAMATCH_BUILD_COMMIT;
-    if (env.NODE_ENV !== 'production') return `local-${randomUUID()}`;
-
-    if (env.NEXT_PUBLIC_CATALOGO_FREE && (target !== 'certificacion' ||
-        env.NEXT_PUBLIC_CERTIFICACION !== 'true' || env.NEXT_PUBLIC_CATALOGO_ENSAYO ||
-        env.NEXT_PUBLIC_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.NODE_OPTIONS)) {
-      throw new Error('Invalid Free snapshot configuration.');
+    const release = target === 'produccion' || target === 'certificacion';
+    if (env.NEXT_PUBLIC_CATALOGO_ENSAYO || target === 'certificacion-ensayo' ||
+        (!release && (env.CF_PAGES || env.NEXT_PUBLIC_CATALOGO_PRO || env.NEXT_PUBLIC_CATALOGO_FREE))) {
+      throw new Error('Invalid deployment mode.');
     }
-    if (target === 'certificacion-ensayo' || env.NEXT_PUBLIC_CATALOGO_ENSAYO) {
-      if (target !== 'certificacion-ensayo' || env.NEXT_PUBLIC_CERTIFICACION !== 'true' ||
-          !env.NEXT_PUBLIC_CATALOGO_ENSAYO || !/^[0-9a-f]{40}$/.test(commit) ||
+    if (release) {
+      const prod = target === 'produccion';
+      const raw = prod ? env.NEXT_PUBLIC_CATALOGO_PRO : env.NEXT_PUBLIC_CATALOGO_FREE;
+      if (env.NODE_ENV !== 'production' || !raw || !/^[0-9a-f]{40}$/.test(commit) ||
+          env.NEXT_PUBLIC_CERTIFICACION !== (prod ? undefined : 'true') ||
+          (prod ? env.NEXT_PUBLIC_CATALOGO_FREE : env.NEXT_PUBLIC_CATALOGO_PRO) ||
           env.NEXT_PUBLIC_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.NODE_OPTIONS ||
-          env.NEXT_PUBLIC_H3_MOCK_URL || env.NEXT_PUBLIC_H3_ALLOW_MOCK_BUILD || env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES) {
-        throw new Error('Invalid certification trial configuration.');
+          env.NEXT_PUBLIC_H3_MOCK_URL || env.NEXT_PUBLIC_H3_ALLOW_MOCK_BUILD || env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES ||
+          env.CF_PAGES || createHash('sha256').update(raw).digest('hex') !== env.STUDIAMATCH_SNAPSHOT_SHA256) {
+        throw new Error('Invalid release snapshot configuration.');
       }
-      return `certificacion-ensayo-${commit}-${randomUUID()}`;
+      const data = JSON.parse(raw);
+      if (!data || Object.keys(data).length !== 3 || !Array.isArray(data.courses) ||
+          !Array.isArray(data.institutions) || !Array.isArray(data.categories) ||
+          (prod && !data.courses.length)) throw new Error('Invalid release snapshot.');
+      return `${target}-${commit}-${randomUUID()}`;
     }
+    if (env.NODE_ENV !== 'production') return `local-${randomUUID()}`;
 
     // The isolated catalog run uses a preload instead of the H3 mock switch.
     const catalogTest = env.CI === 'true' &&
@@ -55,20 +62,7 @@ const nextConfig = {
       throw new Error('Invalid test configuration for build identity.');
     }
     if (target === 'local' && !commit) return `local-${randomUUID()}`;
-    if (!['certificacion', 'produccion'].includes(target) || !/^[0-9a-f]{40}$/.test(commit)) {
-      throw new Error('Expected STUDIAMATCH_BUILD_TARGET and full STUDIAMATCH_BUILD_COMMIT.');
-    }
-    const options = (env.NODE_OPTIONS || '').replace(/"/g, '');
-    const preload = /(?:^|\s)(?:-r|--(?:require|import|(?:experimental-)?loader)(?:\s|=|$))/.test(options);
-    const url = env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-    if (url && !URL.canParse(url)) throw new Error('Invalid catalog URL for release.');
-    const host = url ? new URL(url).hostname.replace(/\.$/, '') : '';
-    const loopback = /(^|\.)localhost$|^127\.|^\[::1\]$|^\[::ffff:7f[0-9a-f]{2}:/.test(host);
-    const key = env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
-    if (preload || loopback || key === 'sb_publishable_test' || key === 'local-publishable-key') {
-      throw new Error('Test inputs cannot use a release identity.');
-    }
-    return `${target}-${commit}-${randomUUID()}`;
+    throw new Error('Expected an isolated build target.');
   },
 };
 
