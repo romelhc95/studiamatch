@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { validate, verifyCI, demo, readFree, confirmFree } from '../../web/scripts/certificacion.mjs';
+import { validate, verifyCI, demo, readFree, confirmFree, detailArtifacts } from '../../web/scripts/certificacion.mjs';
 import nextConfig from '../../web/next.config.js';
 
 const sha = 'ab'.repeat(20);
@@ -358,4 +358,153 @@ test('solo una edición explícita con decisión y FG3 concordantes',async()=>{
   }
   await assert.rejects(readFree(freeEnv([grant,grant]),source([course]),cutoff));
   await assert.rejects(readFree(freeEnv([grant]),source([course]),Date.parse(validUntil)));
+});
+
+test('la fecha institucional vence al cambiar el día y el vacío conserva su plazo',async()=>{
+  const midnight=Date.parse('2027-01-16T05:00:00Z');
+  const until='2027-01-17T05:00:00Z';
+  const live={...grant,fg3:{...grant.fg3,until},decision:{...grant.decision,until}};
+  const options=approved=>{
+    const value=JSON.stringify({...JSON.parse(freeEnv().CERT_FREE_PERMISO),until,approved});
+    return {...freeEnv(),CERT_FREE_PERMISO:value,CERT_FREE_PERMISO_SHA256:hash(value)};
+  };
+  const before=await readFree(options([live]),source([course]),midnight-1);
+  assert.equal(before.routes.size,1);
+  let queries=0;
+  await assert.rejects(readFree(options([live]),async()=>{queries++;},midnight),/Ficha sin acreditación/);
+  assert.equal(queries,0);
+  const western=await readFree(options([{...live,zone:'America/Los_Angeles'}]),source([course]),midnight);
+  assert.equal(western.routes.size,1);
+  await assert.rejects(readFree(options([{...live,zone:'Etc/Invalida'}]),source([course]),midnight-1));
+  const empty=await readFree(options([]),source([course]),midnight);
+  assert.equal(empty.routes.size,0);
+  await assert.rejects(readFree(options([]),source([]),Date.parse(until)),/vencido/);
+});
+
+const detailPath = '/courses/centro/programa-a/';
+const resourceNames = ['index.html', 'index.txt', '__next._full.txt', '__next._tree.txt',
+  '__next.courses.$d$institution.$d$slug.__PAGE__.txt'];
+const hosts = ['https://certificacion.studiamatch.com','https://studiamatch-certificacion-git.pages.dev'];
+const detailId = 'certificacion-' + sha + '-00000000-0000-4000-8000-000000000000';
+
+async function detailBank(active) {
+  const until = '2027-01-17T05:00:00Z';
+  const entry = { ...grant, fg3:{...grant.fg3,until}, decision:{...grant.decision,until} };
+  const permit = JSON.stringify({ ...JSON.parse(freeEnv().CERT_FREE_PERMISO), until, approved:active?[entry]:[] });
+  const config = { ...freeEnv(), CERT_FREE_PERMISO:permit, CERT_FREE_PERMISO_SHA256:hash(permit) };
+  const catalog = await readFree(config,source([course]),cutoff);
+  const files = new Map();
+  for (const name of resourceNames) {
+    if (active) files.set(detailPath.slice(1)+name,Buffer.from('recurso '+name));
+  }
+  const artifacts = detailArtifacts(files,catalog,detailId,config,cutoff);
+  const code = artifacts['_worker.js'];
+  const module = await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+  const [manifest,pin] = JSON.parse('['+code.split('export default createDetailWorker(')[1]
+    .trim().slice(0,-2).replace(/'([a-f0-9]{64})'$/, '"$1"')+']');
+  const state = { now:cutoff, calls:0 };
+  const handler = module.createDetailWorker(manifest,pin,()=>state.now);
+  const runtime = {
+    CERT_PERIMETRO:config.CERT_PERIMETRO, CERTIFICACION_MODO:config.CERTIFICACION_MODO,
+    CERT_FREE_PERMISO_SHA256:config.CERT_FREE_PERMISO_SHA256, CERT_FREE_VERSION:config.CERT_FREE_VERSION,
+    ASSETS:{async fetch(request) {
+      state.calls++;
+      assert.equal(request.headers.get('cookie'),null);
+      assert.equal(request.headers.get('authorization'),null);
+      assert.equal(request.headers.get('if-none-match'),null);
+      assert.equal(request.headers.get('range'),null);
+      assert.equal(request.method,'GET');
+      const url = new URL(request.url);
+      assert.equal(url.search,'');
+      const file = url.pathname.slice(1)+(url.pathname.endsWith('/')?'index.html':'');
+      return new Response(files.get(file),{headers:{'Cache-Control':'public, max-age=3600'}});
+    }},
+  };
+  assert.equal(code.includes(config.CERT_FREE_PUBLICABLE),false);
+  assert.equal(code.includes(course.name),false);
+  assert.equal(code.includes(course.id),false);
+  assert.equal(code.includes(course.url),false);
+  return { handler, runtime, manifest, pin, module, state, artifacts, files, catalog, config };
+}
+
+test('fichas y cuatro recursos se autorizan por bytes en ambos hosts, sin fallback 0→1→0',async()=>{
+  for (const active of [false,true,false]) {
+    const { handler,runtime,state,artifacts } = await detailBank(active);
+    const routing=JSON.parse(artifacts['_routes.json']);
+    assert.deepEqual(routing.include,['/courses/*']);
+    for (const path of ['/courses/','/courses/index.txt','/courses/__next._full.txt']) assert.ok(routing.exclude.includes(path));
+    for (const host of hosts) {
+      for (const name of resourceNames) {
+        const path=detailPath+(name==='index.html'?'':name);
+        for (const query of ['','?_rsc=1']) {
+          const response=await handler.fetch(new Request(host+path+query,{headers:{
+            Cookie:'vieja',Authorization:'ficticia','If-None-Match':'anterior',Range:'bytes=0-9',
+          }}),runtime);
+          assert.equal(response.status,active?200:404);
+          assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+          assert.equal(response.headers.get('X-Robots-Tag'),'noindex, nofollow');
+          assert.equal(response.headers.has('Set-Cookie'),false);
+          const body=await response.text();
+          if (active) assert.equal(body,'recurso '+name);
+          else {
+            assert.ok(!body.includes('recurso') && !body.includes('programa-a'));
+            if (name==='index.html') assert.match(body,/StudIAMatch_compare_list/);
+          }
+        }
+      }
+      const bad = await handler.fetch(new Request(host+'/courses/centro/otra/'),runtime);
+      assert.equal(bad.status,404);
+      if (active) assert.ok(!(await bad.text()).includes('localStorage'));
+    }
+    assert.equal(state.calls,active?20:0);
+  }
+});
+
+test('activo antiguo, error o cuerpo incompleto no se presentan como ficha vigente',async()=>{
+  const {handler,runtime,state}=await detailBank(true);
+  const req=new Request(hosts[0]+detailPath);
+  for (const reply of [
+    ()=>new Response('recurso index.htmz'),
+    ()=>new Response('recurso index.html',{status:206}),
+    ()=>new Response('recurso index.html',{status:302}),
+    ()=>new Response('recurso index.html',{headers:{'Set-Cookie':'ficticia'}}),
+    ()=>new Response('recurso index.html',{headers:{'Content-Range':'0-3/5'}}),
+    ()=>{throw new Error('activo no disponible');},
+  ]) {
+    const response=await handler.fetch(req,{...runtime,ASSETS:{fetch:reply}});
+    assert.equal(response.status,503);
+    assert.equal(await response.text(),'No disponible');
+  }
+  const midnight=Date.parse('2027-01-16T05:00:00Z');
+  state.now=midnight-1;
+  const late=await handler.fetch(req,{...runtime,ASSETS:{async fetch(request) {
+    const result=await runtime.ASSETS.fetch(request);
+    state.now=midnight;
+    return result;
+  }}});
+  assert.equal(late.status,503);
+  assert.equal((await handler.fetch(req,runtime)).status,404);
+  assert.equal(state.calls,1);
+});
+
+test('la revisión del export, los bindings, la vigencia y el perímetro bloquean incertidumbre',async()=>{
+  const {handler,runtime,manifest,pin,module,state,files,catalog,config}=await detailBank(true);
+  const req=new Request(hosts[1]+detailPath);
+  for (const patch of [{CERT_PERIMETRO:undefined},{CERT_FREE_VERSION:'6'},{CERT_FREE_PERMISO_SHA256:'otro'},
+    {CERTIFICACION_MODO:'ensayo'},{ASSETS:undefined}]) {
+    assert.equal((await handler.fetch(req,{...runtime,...patch})).status,503);
+  }
+  assert.equal((await module.createDetailWorker({...manifest,id:'otro'},pin).fetch(req,runtime)).status,503);
+  assert.equal((await handler.fetch(new Request('https://otro.invalid'+detailPath),runtime)).status,403);
+  assert.equal((await handler.fetch(new Request(req,{method:'POST'}),runtime)).status,403);
+  state.now=manifest.lease.until;
+  assert.equal((await handler.fetch(req,runtime)).status,503);
+  assert.equal(state.calls,0);
+  const empty=await detailBank(false);
+  empty.state.now=empty.manifest.lease.until;
+  assert.equal((await empty.handler.fetch(req,empty.runtime)).status,503);
+  assert.throws(()=>detailArtifacts(new Map(),catalog,detailId,config,cutoff));
+  assert.throws(()=>detailArtifacts(new Map([...files,['courses/centro/otra/index.txt',Buffer.from('extra')]]),
+    catalog,detailId,config,cutoff));
+  assert.throws(()=>detailArtifacts(files,catalog,'otro',config,cutoff));
 });

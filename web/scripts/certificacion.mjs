@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { validStart } from './pages-detalle.mjs';
 import { readH2 } from '../src/lib/catalog-h2.cjs';
 import { cpSync, mkdtempSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
@@ -157,6 +158,7 @@ function freeConfig(env, now) {
       && !editions.has(grant.edition) && Number.isSafeInteger(grant.revision) && grant.revision > 0
       && /^[a-f0-9]{64}$/.test(grant.sha256) && grant.zone && grant.fg3?.round
       && grant.fg3.http === 200 && grant.decision?.publication === 'approved', 'Edición sin aprobación verificable');
+    requireValid(validStart(grant.start, grant.zone, now), 'Ficha sin acreditación válida');
     ids.add(grant.id);
     editions.add(grant.edition);
     for (const proof of [grant.fg3, grant.decision]) {
@@ -190,13 +192,8 @@ export async function readFree(env, send, now = Date.now()) {
     paths.add(route);
     const grant = approved.get(course.id);
     if (!grant) continue;
-    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: grant.zone, year: 'numeric', month: '2-digit', day: '2-digit' })
-      .formatToParts(now);
-    const today = ['year', 'month', 'day'].map(k => parts.find(p => p.type === k).value).join('-');
     const start = course.start_date;
     requireValid(grant.route === route && grant.url === course.url && grant.start === start &&
-      /^\d{4}-\d\d-\d\d$/.test(start) && start >= today && Number.isFinite(Date.parse(start)) &&
-      new Date(start).toISOString().slice(0, 10) === start &&
       grant.sha256 === fingerprint([course, institution, category ?? null]), 'Ficha sin acreditación válida');
     routes.set(route, { course, institution, category });
     selected.courses.push(course);
@@ -304,6 +301,47 @@ export function verifyExport(folder, catalog, commit) {
   }
   return files;
 }
+const detailFiles = ['index.html', 'index.txt', '__next._full.txt', '__next._tree.txt',
+  '__next.courses.$d$institution.$d$slug.__PAGE__.txt'];
+
+export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
+  const trial = !catalog.selected;
+  const permit = trial ? null : freeConfig(env, now);
+  const mode = trial ? 'ensayo' : 'free';
+  const prefix = (trial ? 'certificacion-ensayo-' : 'certificacion-') + env.CF_PAGES_COMMIT_SHA + '-';
+  requireValid(env.CERTIFICACION_MODO === mode && id.startsWith(prefix) &&
+    /^[a-f0-9-]{36}$/.test(id.slice(prefix.length)), 'Versión de fichas discordante');
+  const lease = trial ? null : {
+    pin: env.CERT_FREE_PERMISO_SHA256, version: String(permit.version),
+    from: utc(permit.since), until: utc(permit.until),
+  };
+  const assets = {};
+  const remaining = new Set([...files.keys()].filter(file => file.startsWith('courses/') && file.split('/').length > 2));
+  for (const [route, { course }] of catalog.routes) {
+    const grant = permit?.approved.find(item => item.route === route);
+    requireValid(trial || (grant?.id === course.id && grant.start === course.start_date), 'Ficha no autorizada');
+    const window = trial ? null : {
+      start: grant.start, zone: grant.zone, until: Math.min(utc(grant.fg3.until), utc(grant.decision.until)),
+    };
+    const base = route.slice(0, -'index.html'.length);
+    for (const suffix of detailFiles) {
+      const name = base + suffix;
+      const bytes = files.get(name);
+      requireValid(remaining.delete(name) && bytes?.length, 'Recurso de ficha ausente');
+      const path = '/' + base + (suffix === 'index.html' ? '' : suffix);
+      assets[path] = { length: bytes.length, sha256: sha(bytes), window };
+    }
+  }
+  requireValid(!remaining.size && (trial || permit.approved.length === catalog.routes.size), 'Fichas fuera del manifiesto');
+  const manifest = JSON.stringify({ id, mode, lease, assets });
+  const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
+  const worker = template + '\nexport default createDetailWorker(' + manifest + ", '" + sha(manifest) + "');\n";
+  const routes = JSON.stringify({ version: 1, include: ['/courses/*'],
+    exclude: ['/courses/', '/courses/index.html', '/courses/index.txt', '/courses/__next._full.txt',
+      '/courses/__next._tree.txt', '/courses/__next.courses.__PAGE__.txt'] });
+  return { '_worker.js': worker, '_routes.json': routes };
+}
+
 export function emptyWorkspace() {
   const folder = mkdtempSync(join(web, '.certificacion-'));
   const detail = join(web, 'src/app/courses/[institution]/[slug]/page.tsx');
@@ -346,6 +384,8 @@ async function main() {
   requireValid(id.startsWith(target + '-' + commit + '-') && /^[a-f0-9-]{36}$/.test(id.slice(-36)), 'Build discordante');
   writeFileSync(join(stage, '_headers'), headers, { flag: 'wx' });
   const files = verifyExport(stage, catalog, commit);
+  const artifacts = detailArtifacts(files, catalog, id, process.env);
+  for (const [file, bytes] of Object.entries(artifacts)) writeFileSync(join(stage, file), bytes, { flag: 'wx' });
   if (!trial) await confirmFree(process.env, fetch, catalog.snapshot);
   const after = await verifyCI(process.env, fetch, undefined, { previous: before, budget });
   requireValid(JSON.stringify(before) === JSON.stringify(after) && git('rev-parse','--verify','HEAD') === commit,
