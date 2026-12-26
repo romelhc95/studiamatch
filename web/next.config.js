@@ -20,6 +20,11 @@ const nextConfig = {
     const commit = env.STUDIAMATCH_BUILD_COMMIT;
     if (env.NODE_ENV !== 'production') return `local-${randomUUID()}`;
 
+    if (env.NEXT_PUBLIC_CATALOGO_FREE && (target !== 'certificacion' ||
+        env.NEXT_PUBLIC_CERTIFICACION !== 'true' || env.NEXT_PUBLIC_CATALOGO_ENSAYO ||
+        env.NEXT_PUBLIC_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.NODE_OPTIONS)) {
+      throw new Error('Invalid Free snapshot configuration.');
+    }
     if (target === 'certificacion-ensayo' || env.NEXT_PUBLIC_CATALOGO_ENSAYO) {
       if (target !== 'certificacion-ensayo' || env.NEXT_PUBLIC_CERTIFICACION !== 'true' ||
           !env.NEXT_PUBLIC_CATALOGO_ENSAYO || !/^[0-9a-f]{40}$/.test(commit) ||

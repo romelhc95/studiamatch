@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { ArrowRight, Bell, BookOpen, Building2, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock, Globe, GraduationCap, MapPin, Search, SlidersHorizontal, Star, X } from 'lucide-react';
-import { catalogoEnsayo, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, isUpdateCareerGoalCourse, type Institution } from '@/lib/supabase';
+import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, isUpdateCareerGoalCourse, type Institution } from '@/lib/supabase';
 import { availability, durations, labels, matches, orders, price, results, start, type Program } from '@/lib/catalog-search';
 import './catalog.css';
 
@@ -182,7 +182,7 @@ export default function HomeContent({ initialCourses, offline = false }: { initi
   };
 
   useEffect(() => {
-    if (offline || catalogoEnsayo) return;
+    if (offline || catalogoEstatico) return;
     const refresh = () => fetchData().catch(() => setFailed(true)).finally(() => setLoading(false));
     refresh();
     const interval = setInterval(refresh, 300000);
