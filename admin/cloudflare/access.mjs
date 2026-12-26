@@ -1,10 +1,22 @@
-import { formPage } from './access-forms.mjs';
+import { accessError, formPage } from './access-forms.mjs';
+import { certificationTarget } from './targets.mjs';
 import { durableSessions, privateSessions } from './session.mjs';
 
-export const origin = 'https://admin-certificacion.studiamatch.com';
+/** @type {string} */
+export const origin = certificationTarget.origin;
+/** @type {string} */
+const defaultLabel = certificationTarget.label;
 const flowName = '__Host-sm-flow';
 const sessionName = '__Host-sm-admin';
 const fiveMinutes = 300000;
+export const loginPath = '/admin/login';
+export const panelPath = '/admin/';
+
+export function redirect(path) {
+  const response = empty(303);
+  response.headers.set('Location', path);
+  return response;
+}
 const fields = {
   login: ['csrf', 'email', 'password'],
   totp: ['csrf', 'code'],
@@ -65,7 +77,8 @@ async function parseForm(request, expected) {
 // the absolute deadline in epoch milliseconds, even without another request.
 // expire(time) must remove every expired reference and return true on success.
 // get/take must never return expired handles. Expiration is local to the provider.
-export function createAccess({ transaction, adapter, provider, sessionPort, quota, now = Date.now, waitUntil } = {}) {
+export function createAccess({ transaction, adapter, provider, sessionPort, quota, now = Date.now, waitUntil,
+  expectedOrigin = origin, label = defaultLabel } = {}) {
   const ready = typeof transaction === 'function'
     && (quota === undefined || (typeof quota?.login === 'function' && typeof quota?.mfa === 'function'))
     && (sessionPort === undefined || (typeof sessionPort === 'function'
@@ -140,7 +153,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
     else await settled;
   }
 
-  async function start(flow) {
+  async function beginLogin(flow) {
     const next = await ticket('login');
     const old = flow && 'flow:' + await hash(flow);
     transaction(tx => {
@@ -150,7 +163,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
       tx.insert(next.key, { binding: 'login', expires: time + fiveMinutes, revision: 0 });
     });
     if (old) await close(old).catch(() => false);
-    return setFlow(formPage('login', next.csrf), next.token);
+    return next;
   }
 
   async function login(key, form, request) {
@@ -172,7 +185,10 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
       }
     }
     const pending = await adapter.open({ email, password });
-    if (!pending?.handle || !pending.id || pending.totp !== true) return empty(401);
+    if (!pending?.handle || !pending.id || pending.totp !== true) {
+      retire(key, claimed);
+      return empty(401);
+    }
     let next;
     let committed = false;
     try {
@@ -186,18 +202,20 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
         return true;
       });
       if (!committed) return empty(409);
-      return setFlow(formPage('totp', next.csrf), next.token);
+      return setFlow(formPage('totp', next.csrf, undefined, label), next.token);
     } finally {
-      if (!committed) await discard(next?.key, pending.handle);
+      if (!committed) {
+        retire(key, claimed);
+        await discard(next?.key, pending.handle);
+      }
     }
   }
 
   function authenticated(response) {
     if (response.status !== 204) return response;
-    const redirect = empty(303);
-    redirect.headers.set('Location', '/');
-    redirect.headers.set('Set-Cookie', response.headers.get('Set-Cookie'));
-    return setFlow(redirect, '');
+    const next = redirect(panelPath);
+    next.headers.set('Set-Cookie', response.headers.get('Set-Cookie'));
+    return setFlow(next, '');
   }
 
   async function confirm(key, token, form) {
@@ -206,7 +224,10 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
     const claimed = /^[0-9]{6}$/.test(code) && claim(key, 'totp');
     if (!claimed) return empty(403);
     const handle = await provider.take(key);
-    if (!handle) return empty(401);
+    if (!handle) {
+      retire(key, claimed);
+      return empty(401);
+    }
     if (quota) {
       let admission;
       let matched = false;
@@ -269,6 +290,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
       issued = true;
       return authenticated(response);
     } finally {
+      if (!issued) retire(key, claimed);
       if (!issued && !transferred) {
         try {
           if (created) transaction(tx => tx.remove(bound));
@@ -279,50 +301,75 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
     }
   }
 
-  return async function access(request) {
+  return async function access(request, replacement = false) {
     if (!ready) return empty(503);
     try {
       const url = new URL(request.url);
       const source = request.headers.get('origin');
       const site = request.headers.get('sec-fetch-site');
-      if (url.origin !== origin || url.search || url.hash || (source !== null && source !== origin)
+      if (url.origin !== expectedOrigin || url.search || url.hash || (source !== null && source !== expectedOrigin)
           || (site && site !== 'same-origin' && site !== 'none')) return empty(403);
       const header = request.headers.get('cookie') ?? '';
       const flow = cookie(header, flowName);
       const session = cookie(header, sessionName);
       if (flow === false || session === false || (flow && session)) return empty(403);
       if (await provider.expire(now()) !== true) return empty(503);
-      if (request.method === 'GET' && url.pathname === '/') {
-        if (!session) return await start(flow);
+      if (request.method === 'GET' && url.pathname === loginPath) {
+        if (session) {
+          // Visiting the login page alone must not discard an active session.
+          if (!await provider.get(await hash(session))) {
+            await sessions.revoke(header);
+            return empty(401);
+          }
+          return formPage('login', await hash('login:' + session), undefined, label);
+        }
+        const next = await beginLogin(flow);
+        return setFlow(formPage('login', next.csrf, undefined, label), next.token);
+      }
+      if (request.method === 'GET' && url.pathname === panelPath) {
+        if (!session) return redirect(loginPath);
         const result = await sessions.read(header);
         if (!sessionPort && result.status === 401) await close(await hash(session)).catch(() => false);
         if (result.status !== 200) return result;
         const { role } = await result.json();
         if (role !== 'admin' && quota) return empty(401);
-        return formPage('logout', await hash('logout:' + session), role);
+        return formPage('logout', await hash('logout:' + session), role, label);
       }
-      if (request.method !== 'POST' || source !== origin) return empty(403);
+      if (request.method !== 'POST' || source !== expectedOrigin) return empty(403);
       const action = url.pathname.slice('/access/'.length);
       if (!Object.hasOwn(fields, action) || url.pathname !== '/access/' + action) return empty(404);
-      const token = action === 'logout' ? session : flow;
-      if (!token || (action !== 'logout' && session)) return empty(403);
+      const token = action === 'logout' ? session : action === 'login' ? flow ?? session : flow;
+      if (!token) return empty(403);
       const form = await parseForm(request, fields[action]);
       if (!form || form.get('csrf') !== await hash(action + ':' + token)) return empty(403);
+      const html = request.headers.get('accept')?.split(',').some(value => value.trim() === 'text/html');
       if (action === 'logout') {
         const { response, settled } = await sessions.revoke(header);
         if (settled && waitUntil) waitUntil(settled);
-        const html = request.headers.get('accept')?.split(',').some(value => value.trim() === 'text/html');
         if (response.status === 204 && response.headers.has('set-cookie') && html) {
           // Only the local session is closed. Never claim remote acknowledgement.
-          const redirect = empty(303);
-          redirect.headers.set('Location', '/');
-          redirect.headers.set('Set-Cookie', response.headers.get('Set-Cookie'));
-          return redirect;
+          const next = redirect(loginPath);
+          next.headers.set('Set-Cookie', response.headers.get('Set-Cookie'));
+          return next;
         }
         return response;
       }
-      const key = 'flow:' + await hash(token);
-      return action === 'login' ? await login(key, form, request) : await confirm(key, token, form);
+      let key = 'flow:' + await hash(token);
+      if (action === 'login' && session) {
+        if (!html || !form.get('email').trim() || form.get('email').length > 254 || !form.get('password')) return empty(403);
+        // The old owner must close before a new owner can process the credentials.
+        if (!replacement) {
+          const { response, settled } = await sessions.revoke(header);
+          if (settled && waitUntil) waitUntil(settled);
+          return response.status === 204 && response.headers.has('Set-Cookie') ? response : empty(401);
+        }
+        key = (await beginLogin(null)).key;
+      }
+      const result = action === 'login' ? await login(key, form, request) : await confirm(key, token, form);
+      // Only a validated form submission may clear the failed flow. Keep stale and
+      // malformed requests from changing a newer session or its cookies.
+      if (html && [401, 429, 503].includes(result.status)) return setFlow(accessError(result, label), '');
+      return result;
     } catch {
       return empty(503);
     }

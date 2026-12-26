@@ -53,6 +53,20 @@ test('certificación conserva la sesión y enlaza exclusivamente el contador pri
     { type: 'service', name: 'ADMIN_QUOTA', service: 'studiamatch-admin-quota-certificacion' }] });
 });
 
+test('Producción crea su propio namespace SQLite y enlaza solo su contador privado', async () => {
+  const metadata = JSON.parse(await readFile(new URL('./production-pro.metadata.json', import.meta.url), 'utf8'));
+  assert.deepEqual(metadata, {
+    main_module: 'production-pro.mjs',
+    compatibility_date: '2026-10-19',
+    compatibility_flags: ['fetch_redirect_error'],
+    bindings: [
+      { type: 'durable_object_namespace', name: 'ADMIN_PRO_SESSIONS', class_name: 'AdminSession' },
+      { type: 'service', name: 'ADMIN_PRO_QUOTA', service: 'studiamatch-admin-quota-produccion' },
+    ],
+    migrations: { new_tag: 'admin-pro-sessions-v1', new_sqlite_classes: ['AdminSession'] },
+  });
+});
+
 function checkClosed(response) {
   assert.equal(response.status, 503);
   assert.equal(response.ok, false);
@@ -68,14 +82,14 @@ function checkClosed(response) {
   }
 }
 
-test('la página estática informa en español que el acceso de certificación está cerrado', async () => {
+test('la página estática informa del cierre de Administración', async () => {
   const response = await worker.fetch(new Request(origin));
   checkClosed(response);
   const page = await response.text();
   assert.match(page, /<html lang="es">/);
   assert.match(page, /<meta name="robots" content="noindex, nofollow, noarchive">/);
   assert.match(page, /<strong>StudiaMatch<\/strong>/);
-  assert.match(page, /Entorno de certificación/);
+  assert.match(page, /<span>Administración<\/span>/);
   assert.match(page, /<h1>Acceso cerrado<\/h1>/);
   assert.match(page, /panel de administración/);
   assert.doesNotMatch(page, /<(script|form|input|textarea|button|iframe|a|img|link|object)\b/i);

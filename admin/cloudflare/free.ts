@@ -1,10 +1,10 @@
 import { AuthClient, type SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdapter, type SignedRolePort } from '../supabase-adapter.js';
-import { createAccess, origin } from './access.mjs';
+import { createAccess } from './access.mjs';
+import { certificationTarget, productionTarget } from './targets.mjs';
 import { adminSessionPort } from './session.mjs';
 
-const project = 'aqrldlmlszjtgpqiegaa';
-const free = 'https://' + project + '.supabase.co';
+type Target = typeof certificationTarget | typeof productionTarget;
 const roleName = 'admin_current_user_role';
 const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}';
 const subjectId = new RegExp('^' + uuid + '$');
@@ -16,40 +16,43 @@ const authRoutes = new Set([
 ]);
 
 type Transport = (request: Request) => Promise<Response>;
-type Settings = {
-  SUPABASE_FREE_URL: string;
-  SUPABASE_FREE_PUBLISHABLE_KEY: string;
-  SUPABASE_FREE_PUBLISHABLE_KEY_SHA256: string;
-  ADMIN_RPC_SIGNING_SECRET: string;
-  ADMIN_RPC_SIGNING_KEY_ID: string;
-  ADMIN_RPC_SIGNING_VALID_UNTIL: string;
-  ADMIN_SESSION_SECRET: string;
-  ADMIN_QUOTA_SECRET: string;
-  ADMIN_QUOTA: { fetch: Transport };
-  ADMIN_SESSIONS: { idFromName: (key: string) => unknown; get: (id: unknown) => unknown };
-};
+type Settings = Record<string, unknown>;
+type Namespace = { idFromName: (key: string) => unknown; get: (id: unknown) => unknown };
 
-function config(env: Settings) {
-  if (!env) return null;
-  const apiKey = env.SUPABASE_FREE_PUBLISHABLE_KEY;
-  const keyId = env.ADMIN_RPC_SIGNING_KEY_ID;
-  const deadline = env.ADMIN_RPC_SIGNING_VALID_UNTIL;
-  const secrets = [env.ADMIN_RPC_SIGNING_SECRET, env.ADMIN_SESSION_SECRET, env.ADMIN_QUOTA_SECRET];
-  if (env.SUPABASE_FREE_URL !== free
+function config(env: Settings, target: Target) {
+  if (!env || env[target.enabled] !== 'true' || env[target.originKey] !== target.origin) return null;
+  // Keep the other environment's bindings and credentials out of this worker.
+  const mixed = Object.keys(env).some(key =>
+    (key.startsWith('SUPABASE_') && !key.startsWith(target.supabase))
+    || (target.admin === 'ADMIN_'
+      ? key.startsWith('ADMIN_PRO_')
+      : key.startsWith('ADMIN_') && !key.startsWith(target.admin)));
+  if (mixed) return null;
+
+  const endpoint = 'https://' + target.project + '.supabase.co';
+  const apiKey = env[target.supabase + 'PUBLISHABLE_KEY'];
+  const pin = env[target.supabase + 'PUBLISHABLE_KEY_SHA256'];
+  const keyId = env[target.admin + 'RPC_SIGNING_KEY_ID'];
+  const deadline = env[target.admin + 'RPC_SIGNING_VALID_UNTIL'];
+  const materialPin = env[target.admin + 'MATERIAL_SHA256'];
+  const secrets = ['RPC_SIGNING_SECRET', 'SESSION_SECRET', 'QUOTA_SECRET']
+    .map(name => env[target.admin + name]);
+  const counter = env[target.admin + 'QUOTA'] as { fetch: Transport } | undefined;
+  const namespace = env[target.admin + 'SESSIONS'] as Namespace | undefined;
+  if (env[target.supabase + 'URL'] !== endpoint
       || typeof apiKey !== 'string' || !/^sb_publishable_[A-Za-z0-9_-]{20,128}$/.test(apiKey)
-      || typeof env.SUPABASE_FREE_PUBLISHABLE_KEY_SHA256 !== 'string'
-      || !/^[a-f0-9]{64}$/.test(env.SUPABASE_FREE_PUBLISHABLE_KEY_SHA256)
+      || pin !== target.keyPin
+      || typeof materialPin !== 'string' || !/^[a-f0-9]{64}$/.test(materialPin)
       || typeof keyId !== 'string' || !/^[A-Za-z0-9._-]{1,32}$/.test(keyId)
       || typeof deadline !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(deadline)
-      || secrets.some(value => typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value))
-      || new Set(secrets).size !== 3 || typeof env.ADMIN_QUOTA?.fetch !== 'function'
-      || typeof env.ADMIN_SESSIONS?.idFromName !== 'function'
-      || typeof env.ADMIN_SESSIONS?.get !== 'function') return null;
+      || !secrets.every(value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value))
+      || new Set(secrets).size !== 3 || typeof counter?.fetch !== 'function'
+      || typeof namespace?.idFromName !== 'function' || typeof namespace?.get !== 'function') return null;
   const expires = Date.parse(deadline);
   if (!Number.isFinite(expires) || expires <= Date.now()
       || new Date(expires).toISOString().slice(0, 19) !== deadline.slice(0, 19)) return null;
-  return { apiKey, pin: env.SUPABASE_FREE_PUBLISHABLE_KEY_SHA256, keyId, expires, signing: secrets[0], session: secrets[1], quota: secrets[2],
-    counter: env.ADMIN_QUOTA, namespace: env.ADMIN_SESSIONS };
+  const [signing, session, quota] = secrets as string[];
+  return { target, endpoint, apiKey, materialPin, keyId, expires, signing, session, quota, counter, namespace };
 }
 
 type Config = NonNullable<ReturnType<typeof config>>;
@@ -93,10 +96,10 @@ async function checkQuota(settings: Config, key: QuotaKey): Promise<true | Respo
   const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' };
   try {
     const identity = key.kind === 'login-ip' ? key.ip : key.subject;
-    const digest = await hmac(settings.quota, key.kind + ':' + identity);
+    const digest = await hmac(settings.quota, settings.target.sessionPrefix + key.kind + ':' + identity);
     const counters: { kind: string; digest: string; shard?: string }[] = [{ kind: key.kind, digest }];
     if (key.kind === 'login-ip') {
-      const account = await hmac(settings.quota, 'login-account-ip:' + key.email + ':' + key.ip);
+      const account = await hmac(settings.quota, settings.target.sessionPrefix + 'login-account-ip:' + key.email + ':' + key.ip);
       counters.push({ kind: 'login-account-ip', digest: account, shard: digest });
     }
     const response = await settings.counter.fetch(new Request('https://admin-quota.internal/check', {
@@ -124,10 +127,16 @@ export async function digest(value: string) {
   return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function configured(env: Settings & { ADMIN_CERTIFICATION_ENABLED?: string; ADMIN_CERTIFICATION_ORIGIN?: string }) {
-  if (env?.ADMIN_CERTIFICATION_ENABLED !== 'true' || env.ADMIN_CERTIFICATION_ORIGIN !== origin) return false;
-  const settings = config(env);
-  return Boolean(settings && await digest(settings.apiKey) === settings.pin && Date.now() < settings.expires);
+async function valid(settings: Config) {
+  const { target, apiKey, keyId, signing, session, quota, materialPin } = settings;
+  // The custodian supplies this digest independently for the intended project.
+  return await digest(apiKey) === target.keyPin
+    && await digest(JSON.stringify([target.project, keyId, signing, session, quota])) === materialPin;
+}
+
+export async function configured(env: Settings, target: Target = certificationTarget) {
+  const settings = config(env, target);
+  return Boolean(settings && await valid(settings) && Date.now() < settings.expires);
 }
 
 function signedRole(settings: Config, transport: Transport): SignedRolePort {
@@ -150,7 +159,7 @@ function signedRole(settings: Config, transport: Transport): SignedRolePort {
 
     const issued = String(Math.floor(Date.now() / 1000));
     const nonce = crypto.randomUUID();
-    const endpoint = [project, 'POST', 'admin_signed_rpc'];
+    const endpoint = [settings.target.project, 'POST', 'admin_signed_rpc'];
     const actor = [subject, issued, nonce, settings.keyId];
     const payload = JSON.stringify(args);
     const [signature, payloadSignature] = await Promise.all([
@@ -159,7 +168,7 @@ function signedRole(settings: Config, transport: Transport): SignedRolePort {
         operation, ...actor, payload].join('\n')),
     ]);
     if (!current() || Date.now() >= settings.expires || session.expires_at * 1000 <= Date.now()) return null;
-    const response = await transport(new Request(free + '/rest/v1/rpc/admin_signed_rpc', {
+    const response = await transport(new Request(settings.endpoint + '/rest/v1/rpc/admin_signed_rpc', {
       method: 'POST', redirect: 'error', cache: 'no-store',
       headers: {
         apikey: settings.apiKey, Authorization: 'Bearer ' + session.access_token,
@@ -183,7 +192,7 @@ function signedRole(settings: Config, transport: Transport): SignedRolePort {
 
 function authClient(settings: Config, transport: Transport): Pick<SupabaseClient, 'auth'> {
   const auth = new AuthClient({
-    url: free + '/auth/v1', headers: { apikey: settings.apiKey },
+    url: settings.endpoint + '/auth/v1', headers: { apikey: settings.apiKey },
     storageKey: crypto.randomUUID(), persistSession: false, autoRefreshToken: false,
     detectSessionInUrl: false, debug: false,
     async fetch(input, init) {
@@ -192,7 +201,7 @@ function authClient(settings: Config, transport: Transport): Pick<SupabaseClient
         const request = new Request(input, { ...init, redirect: 'error', cache: 'no-store' });
         const url = new URL(request.url);
         const route = request.method + ' ' + url.pathname + url.search;
-        if (url.origin === free && !url.username && !url.password && !url.hash
+        if (url.origin === settings.endpoint && !url.username && !url.password && !url.hash
             && (authRoutes.has(route) || factorPath.test(route))) {
           const response = await transport(request);
           if (!response.redirected && response.ok) return response;
@@ -280,8 +289,8 @@ function custody(secret: string) {
 
 // The access factory and its Auth clients are private to one owner.
 type Owner = { issue: (binding: string, expires: number) => Promise<boolean> };
-export function createCertificationAccess(env: Settings, transport: Transport = request => fetch(request), owner?: Owner) {
-  const settings = config(env);
+export function createCertificationAccess(env: Settings, transport: Transport = request => fetch(request), owner?: Owner, target: Target = certificationTarget) {
+  const settings = config(env, target);
   if (!settings || typeof transport !== 'function') {
     return async (_request: Request) => new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
@@ -300,12 +309,12 @@ export function createCertificationAccess(env: Settings, transport: Transport = 
     },
   });
   const ports = {
-    now: Date.now,
+    now: Date.now, expectedOrigin: target.origin, label: target.label,
     transaction: flowStore(), provider: custody(settings.session), adapter,
     sessionPort: owner ? () => owner : adminSessionPort(settings.namespace),
   };
-  return async (request: Request, context?: { waitUntil: (job: Promise<boolean>) => void }, trustedIp?: string) => {
-    if (await digest(settings.apiKey) !== settings.pin) {
+  return async (request: Request, context?: { waitUntil: (job: Promise<boolean>) => void }, trustedIp?: string, replacement = false) => {
+    if (!await valid(settings)) {
       return new Response(null, { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
     }
     const path = new URL(request.url).pathname;
@@ -313,6 +322,6 @@ export function createCertificationAccess(env: Settings, transport: Transport = 
       return new Response(null, { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
     }
     const options = { ...ports, quota: admission(trustedIp), waitUntil: context?.waitUntil.bind(context) };
-    return createAccess(options)(request);
+    return createAccess(options)(request, replacement);
   };
 }

@@ -50,10 +50,10 @@ const page = `<!doctype html>
   <main>
     <header>
       <strong>StudiaMatch</strong>
-      <span>Entorno de certificación</span>
+      <span>Administración</span>
     </header>
     <h1>Acceso cerrado</h1>
-    <p>El panel de administración estará disponible cuando finalicen las pruebas de seguridad.</p>
+    <p>El panel de administración está temporalmente cerrado.</p>
   </main>
 </body>
 </html>`;
