@@ -36,30 +36,76 @@ export function validate(env) {
   return commit;
 }
 
-async function get(send, url) {
-  const response = await send(url, {
-    headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-    redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000),
-  });
-  requireValid(response.status === 200 && !response.redirected && response.url === url &&
-    !response.headers.has('link'), 'Lectura de GitHub incompleta o redirigida');
-  return response.json();
+function quota(headers, name) {
+  const value = headers?.get('x-ratelimit-' + name);
+  return /^\d{1,12}$/.test(value) ? Number(value) : null;
 }
 
-async function head(send, commit) {
-  const branch = await get(send, repository + '/branches/develop');
+async function get(send, url, stage, budget) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    let response;
+    const signal = AbortSignal.timeout(8000);
+    try {
+      response = await send(url, {
+        headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+        redirect: 'error', cache: 'no-store', credentials: 'omit', signal,
+      });
+    } catch {
+      // Do not print transport exceptions, URLs, header values or response bodies.
+    }
+    const http = Number.isInteger(response?.status) && response.status >= 100 && response.status <= 599
+      ? response.status : null;
+    const headers = response?.headers;
+    const link = headers?.has('link') ?? null;
+    const remaining = quota(headers, 'remaining');
+    const limit = quota(headers, 'limit');
+    const retryAfter = headers?.has('retry-after') ?? null;
+    const exact = response?.url === url && response.redirected === false;
+    const transient = !response ? signal.aborted : exact && link === false &&
+      [502, 503, 504].includes(http) && !retryAfter && remaining !== 0;
+    const retry = transient && budget.retries > 0;
+    console.info('GitHub CI', JSON.stringify({ stage, attempt, http, link, remaining, limit, retryAfter, exact, retry }));
+    if (retry) {
+      budget.retries--;
+      await budget.delay();
+      continue;
+    }
+    requireValid(remaining !== 0 || (http === 200 && stage === 'post.confirm'), 'Cuota de GitHub agotada');
+    requireValid(http === 200 && exact && link === false && retryAfter === false,
+      'Lectura de GitHub incompleta o redirigida');
+    try {
+      const data = await response.json();
+      requireValid(data && typeof data === 'object' && !Array.isArray(data), 'Respuesta de GitHub inválida');
+      return data;
+    } catch {
+      throw new Error('Respuesta de GitHub inválida');
+    }
+  }
+  throw new Error('Lectura de GitHub agotada');
+}
+
+async function head(send, commit, stage, budget) {
+  const branch = await get(send, repository + '/branches/develop', stage, budget);
   requireValid(branch.name === 'develop' && branch.protected === true && branch.commit?.sha === commit,
     'HEAD obsoleto o sin protección');
 }
 
-export async function verifyCI(env, send, wait = () => new Promise(resolve => setTimeout(resolve, 20000))) {
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export async function verifyCI(env, send, wait = () => pause(20000), { previous, budget = {
+  retries: 1, delay: () => pause(1000),
+} } = {}) {
   const commit = validate(env);
-  await head(send, commit);
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const listing = await get(send, repository + '/actions/workflows/catalogo.yml/runs?branch=develop&event=push&head_sha=' + commit + '&per_page=100');
+  const stage = previous ? 'post' : 'pre';
+  if (previous) requireValid(previous.commit === commit, 'Revisión modificada durante la compilación');
+  else await head(send, commit, 'pre.head', budget);
+  for (let attempt = 0; attempt < (previous ? 1 : 12); attempt++) {
+    const listing = await get(send, repository + '/actions/workflows/catalogo.yml/runs?branch=develop&event=push&head_sha=' + commit + '&per_page=100', stage + '.runs', budget);
     requireValid(Array.isArray(listing.workflow_runs) && listing.total_count === listing.workflow_runs.length &&
       listing.total_count <= 1, 'Ejecución ambigua');
     const run = listing.workflow_runs[0];
+    if (previous) requireValid(run?.id === previous.run && run.run_attempt === previous.attempt
+      && run.status === 'completed', 'Ejecución modificada durante la compilación');
     if (run) {
       requireValid(run.repository?.id === repositoryId && run.head_repository?.id === repositoryId &&
         run.path === workflow && run.head_branch === 'develop' && run.event === 'push' && run.head_sha === commit &&
@@ -68,19 +114,20 @@ export async function verifyCI(env, send, wait = () => new Promise(resolve => se
       if (run.status === 'completed') {
         requireValid(run.conclusion === 'success', 'CI fallida');
         const url = repository + '/actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100';
-        const result = await get(send, url);
+        const result = await get(send, url, stage + '.jobs', budget);
         requireValid(result.total_count === 1 && result.jobs?.length === 1, 'Jobs incompletos o ambiguos');
         const job = result.jobs[0];
         requireValid(job.name === 'catalogo-ci' && job.run_id === run.id && job.run_attempt === run.run_attempt &&
           job.head_sha === commit && job.status === 'completed' && job.conclusion === 'success' &&
           Number.isSafeInteger(job.id) && job.id > 0, 'Job no aprobado');
-        await head(send, commit);
+        if (previous) requireValid(job.id === previous.job, 'Job modificado durante la compilación');
+        await head(send, commit, stage + '.confirm', budget);
         return { commit, run: run.id, attempt: run.run_attempt, job: job.id };
       }
       requireValid(['queued','in_progress','pending','requested','waiting'].includes(run.status)
         && run.conclusion === null, 'Estado de CI incierto');
     }
-    if (attempt < 11) await wait();
+    if (!previous && attempt < 11) await wait();
   }
   throw new Error('Plazo de CI agotado');
 }
@@ -277,7 +324,8 @@ async function main() {
   const catalog = trial ? demo() : await readFree(process.env, fetch);
 
   const target = trial ? 'certificacion-ensayo' : 'certificacion';
-  const before = await verifyCI(process.env, fetch);
+  const budget = { retries: 1, delay: () => pause(1000) };
+  const before = await verifyCI(process.env, fetch, undefined, { budget });
   const workspace = catalog.routes.size ? web : emptyWorkspace();
   const stage = join(workspace, '.next/ensayo-verificado');
   const generated = join(workspace, 'out');
@@ -299,7 +347,7 @@ async function main() {
   writeFileSync(join(stage, '_headers'), headers, { flag: 'wx' });
   const files = verifyExport(stage, catalog, commit);
   if (!trial) await confirmFree(process.env, fetch, catalog.snapshot);
-  const after = await verifyCI(process.env, fetch);
+  const after = await verifyCI(process.env, fetch, undefined, { previous: before, budget });
   requireValid(JSON.stringify(before) === JSON.stringify(after) && git('rev-parse','--verify','HEAD') === commit,
     'Revisión o intento modificado durante la compilación');
   if (!trial) freeConfig(process.env, Date.now());
