@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS } from "@/lib/supabase";
+import { loadCatalog } from '@/lib/catalog-export';
+import { catalogoEnsayo, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS } from "@/lib/supabase";
 import CoursePublicRenderer, { type PublicCourse, type CoursePublicTab } from "@/components/courses/CoursePublicRenderer";
 
 export default function CourseDetailClient({ institutionSlug, courseSlug }: { institutionSlug: string; courseSlug: string }) {
@@ -54,6 +55,19 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
         setLoading(true);
         setErrorInfo(null);
 
+        if (catalogoEnsayo) {
+          const catalog = await loadCatalog();
+          const selected = catalog.find(entry => entry.route.institution === institutionSlug && entry.route.slug === courseSlug);
+          if (!selected) {
+            setErrorInfo('Ficha no disponible en el ensayo.');
+            return;
+          }
+          setCourse(selected.display);
+          setRelatedCourses(catalog.filter(entry => entry !== selected &&
+            entry.course.category_id === selected.course.category_id &&
+            entry.course.institution_id === selected.course.institution_id).map(entry => entry.display));
+          return;
+        }
         if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) throw new Error("Configuración de Supabase faltante.");
 
         const safeCourseSlug = encodeURIComponent(courseSlug);
@@ -117,7 +131,7 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
   }, [courseSlug, institutionSlug]);
 
   useEffect(() => {
-    if (!course) return;
+    if (!course || catalogoEnsayo) return;
 
     const fetchRelatedCourses = async () => {
       if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !course.category_id || !course.institution_id) {

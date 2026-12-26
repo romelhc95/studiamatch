@@ -1,5 +1,5 @@
 import {
-  SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS,
+  SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, catalogoEnsayo,
   cleanSlug, normalizeCourseNumbers, type Course,
 } from './supabase';
 
@@ -38,11 +38,13 @@ async function readRows<T extends { id: string }>(table: string, fields: string,
 }
 
 export async function loadCatalog() {
-  const [courses, institutions, categories] = await Promise.all([
-    readRows<CourseRow>('courses_public_effective', COURSE_PUBLIC_FIELDS, '&order=created_at.desc'),
-    readRows<InstitutionRow>('institutions', 'id,name,slug'),
-    readRows<CategoryRow>('categories', 'id,name'),
-  ]);
+  const [courses, institutions, categories] = catalogoEnsayo
+    ? [catalogoEnsayo.courses, [catalogoEnsayo.institution], [catalogoEnsayo.category]]
+    : await Promise.all([
+      readRows<CourseRow>('courses_public_effective', COURSE_PUBLIC_FIELDS, '&order=created_at.desc'),
+      readRows<InstitutionRow>('institutions', 'id,name,slug'),
+      readRows<CategoryRow>('categories', 'id,name'),
+    ]);
   const byInstitution = new Map(institutions.map(row => [row.id, row]));
   const byCategory = new Map(categories.map(row => [row.id, row.name]));
   const routes = new Set<string>();
@@ -73,6 +75,10 @@ export async function loadCourseDetail(institution: string, slug: string) {
   const entry = (await loadCatalog()).find(item =>
     item.route.institution === institution && item.route.slug === slug);
   if (!entry) throw new Error('Ficha ausente del catálogo');
+  if (catalogoEnsayo) {
+    const name = entry.institution.name;
+    return { ...entry.course, institution_name: name, institutions: { name } };
+  }
   const filter = `&institution_id=eq.${encodeURIComponent(entry.institution.id)}&slug=eq.${encodeURIComponent(slug)}&limit=1`;
   const rows = await readRows<CourseRow>('courses_public_effective', COURSE_PUBLIC_FIELDS, filter);
   if (rows.length !== 1 || COURSE_PUBLIC_FIELDS.split(',').some(key =>
