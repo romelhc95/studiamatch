@@ -21,9 +21,11 @@ export async function generateMetadata({ params }: { params: Promise<{ instituti
       type: "website",
       locale: "es_PE",
     },
-    alternates: {
-      canonical: `https://studiamatch.com/courses/${institution}/${slug}/`,
-    },
+    ...(process.env.NEXT_PUBLIC_CERTIFICACION === "true" ? {} : {
+      alternates: {
+        canonical: `https://studiamatch.com/courses/${institution}/${slug}/`,
+      },
+    }),
   };
 }
 
