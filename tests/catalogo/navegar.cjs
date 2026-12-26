@@ -11,7 +11,7 @@ const out = path.resolve(__dirname,'../../web/out');
 const emit = (type,data) => console.log(JSON.stringify({type,...data}));
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const origin = 'http://studiamatch.invalid';
-const {api, courses, institution, endpoints, lookup} = require('./datos.cjs');
+const {api, courses, institution, category, endpoints, lookup} = require('./datos.cjs');
 const detail = c => '/courses/' + institution.slug + '/' + c.slug + '/';
 const pages = ['/', '/courses/', '/compare/', '/terminos/', '/privacidad/', ...courses.map(detail)];
 const assets = new Map();
@@ -157,7 +157,57 @@ async function home(page) {
   return links;
 }
 
-async function visit(page,c,link) {
+async function checkAreaSearch(page) {
+  const input = page.getByRole('searchbox', {name:'Buscar programas'});
+  const area = page.getByRole('group', {name:'Área'}).getByRole('checkbox');
+  const active = page.getByRole('group', {name:'Filtros activos'});
+  const term = 'Dátos';
+  async function expectResults(q, selected) {
+    await page.waitForURL(url => url.origin === origin && url.pathname === '/' &&
+      url.searchParams.get('vista') === 'resultados' && url.searchParams.get('q') === q &&
+      url.searchParams.get('area') === (selected ? category.name : null));
+    const expected = q ? [courses[1].name] : courses.map(c => c.name);
+    await page.locator('.result-header h1').getByText(expected.length + (q ? ' programa' : ' programas'), {exact:true}).waitFor();
+    assert.equal(await input.inputValue(), q || '');
+    assert.equal(await area.isChecked(), selected);
+    assert.deepEqual((await page.locator('article h3 a').allTextContents()).sort(), expected.sort());
+    assert.equal(await active.locator('button[aria-label]').count(), Number(!!q) + Number(selected));
+  }
+
+  await input.fill(term);
+  await page.locator('.areas').getByRole('button', {name:category.name, exact:true}).click();
+  await expectResults(term, true);
+  await active.getByRole('button', {name:'Quitar Área: ' + category.name}).click();
+  await expectResults(term, false);
+  await active.getByRole('button', {name:'Quitar Búsqueda: ' + term}).click();
+  await expectResults(null, false);
+  await input.fill(term);
+  await area.check();
+  await expectResults(term, true);
+  await active.getByRole('button', {name:'Limpiar todo'}).click();
+  await expectResults(null, false);
+  await page.goBack();
+  await expectResults(term, true);
+  await page.goForward();
+  await expectResults(null, false);
+  await input.fill(term);
+  await area.check();
+  await expectResults(term, true);
+  const filtered = page.url();
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expectResults(term, true);
+  const link = page.locator('article').getByRole('link', {name:courses[1].name, exact:true});
+  await visit(page, courses[1], link, async () => {
+    await page.waitForURL(filtered);
+    await expectResults(term, true);
+    await active.getByRole('button', {name:'Quitar Área: ' + category.name, exact:true}).waitFor();
+    await active.getByRole('button', {name:'Quitar Búsqueda: ' + term, exact:true}).waitFor();
+  });
+  await page.getByRole('link', {name:'StudIAMatch', exact:true}).click();
+  emit('state', {phase, area:category.name, history:'back-forward'});
+}
+
+async function visit(page,c,link,restore=home) {
   phase='detail:'+c.slug;
   await link.click();
   await page.waitForURL(origin+detail(c));
@@ -169,7 +219,7 @@ async function visit(page,c,link) {
   emit('state',{phase,path:detail(c),title:await page.title()});
   phase='back:'+c.slug;
   await page.goBack({waitUntil:'domcontentloaded'});
-  return home(page);
+  return restore(page);
 }
 
 async function comparison(page,selected,action) {
@@ -263,6 +313,9 @@ async function run(manifest,profile) {
     assert.equal(await page.locator('article').count(),1);
     await page.goBack();
     phase='back:search';
+    links = await home(page);
+    phase='ca8:area';
+    await checkAreaSearch(page);
     links = await home(page);
     for (const [i,c] of courses.entries()) links = await visit(page,c,links[i]);
 

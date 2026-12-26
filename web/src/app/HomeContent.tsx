@@ -107,7 +107,15 @@ export default function HomeContent({ initialCourses, offline = false }: { initi
   function change(key: string, value: string, reset = false) {
     const next = reset ? new URLSearchParams() : new URLSearchParams(query);
     next.set('vista', 'resultados');
-    if (key !== 'page') next.delete('page');
+    // A filter can be applied before the search debounce has fired.
+    const draft = searchInput.trim();
+    const pending = !reset && key !== 'q' && draft !== (query.get('q') || '');
+    if (pending) {
+      if (draft) next.set('q', draft);
+      else next.delete('q');
+      if (key === 'page') value = '';
+    }
+    if (key !== 'page' || pending) next.delete('page');
     if (value) next.set(key, value);
     else next.delete(key);
     commit(next, !resultView || key === 'page');
@@ -303,8 +311,8 @@ export default function HomeContent({ initialCourses, offline = false }: { initi
           <p>Compara precios, fechas de inicio y contenidos de bootcamps e instituciones en toda la región.</p>
           {search}
           <div className="areas">
-            {values(allCourses, 'category').slice(0, 6).map(area => <button key={area} onClick={() => searchAll('area', area)}>{area}</button>)}
-            <button onClick={() => searchAll('q', '')}>··· Ver más áreas</button>
+            {values(allCourses, 'category').slice(0, 6).map(area => <button key={area} onClick={() => change('area', area)}>{area}</button>)}
+            <button onClick={() => { change('area', ''); setShowFilters(true); }}>··· Ver más áreas</button>
           </div>
           <div className="hero-stats">
             <span><b><BookOpen size={20}/>{allCourses.length}</b>Programas</span>
