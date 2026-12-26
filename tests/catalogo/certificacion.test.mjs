@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { validate, verifyCI, demo } from '../../web/scripts/certificacion.mjs';
 import nextConfig from '../../web/next.config.js';
 
@@ -110,5 +114,41 @@ test('muestra fijada e identidad independiente de la versión real',async()=>{
     assert.match(await nextConfig.generateBuildId(),new RegExp('^certificacion-'+sha+'-'));
   } finally {
     process.env=saved;
+  }
+});
+
+test('Pages limpia NODE_OPTIONS antes de npm y node y corta la cadena si falla npm', t => {
+  const bin = mkdtempSync(join(tmpdir(), 'pages-'));
+  t.after(() => rmSync(bin, { recursive: true, force: true }));
+  for (const cmd of ['npm', 'node']) {
+    const body = '#!/bin/sh\n' +
+      'test -z "${NODE_OPTIONS+x}" || exit 91\n' +
+      'printf "%s\\n" "' + cmd + ' $*"\n' +
+      (cmd === 'npm' ? 'exit "$NPM_STATUS"\n' : '');
+    writeFileSync(join(bin, cmd), body, { mode: 0o700 });
+  }
+
+  const execute = (change = {}) => {
+    const result = spawnSync('/bin/sh', ['web/scripts/pages-certificacion.sh'], {
+      cwd: new URL('../../', import.meta.url),
+      env: { ...env, PATH: bin, NODE_OPTIONS: '--require=/marca-ficticia.cjs', NPM_STATUS: '0', ...change },
+      encoding: 'utf8',
+    });
+    assert.ifError(result.error);
+    assert.equal(result.stderr, '');
+    return { status: result.status, stdout: result.stdout };
+  };
+  const install = 'npm ci --prefix web --ignore-scripts --no-audit --no-fund\n';
+  const success = { status: 0, stdout: install + 'node web/scripts/certificacion.mjs\n' };
+  assert.deepEqual(execute(), success);
+  assert.deepEqual(execute({ CF_PAGES_URL: 'https://studiamatch-certificacion-git.pages.dev' }), success);
+  assert.deepEqual(execute({ NPM_STATUS: '23' }), { status: 23, stdout: install });
+  for (const change of [
+    { CF_PAGES: '0' }, { CF_PAGES_BRANCH: 'main' }, { CERTIFICACION_MODO: 'real' }, { CERT_PERIMETRO: '' },
+    { CF_PAGES_URL: 'https://studiamatch-certificacion.pages.dev' },
+    { CF_PAGES_URL: 'https://alias.studiamatch-certificacion-git.pages.dev' },
+    { CF_PAGES_URL: 'https://12345678.studiamatch-certificacion-git.pages.dev.invalid' },
+  ]) {
+    assert.deepEqual(execute(change), { status: 1, stdout: '' });
   }
 });
