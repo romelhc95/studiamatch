@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { checkDeployment } from './migraciones.mjs';
 import { validStart } from './pages-detalle.mjs';
 import { readH2 } from '../src/lib/catalog-h2.cjs';
 import { cpSync, mkdtempSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ function validatePages(env) {
     'NEXT_PUBLIC_H3_MOCK_URL','NEXT_PUBLIC_H3_ALLOW_MOCK_BUILD','NEXT_FONT_GOOGLE_MOCKED_RESPONSES',
     'NEXT_PUBLIC_CATALOGO_ENSAYO','NEXT_PUBLIC_CATALOGO_FREE','NEXT_PUBLIC_CATALOGO_PRO',
     'STUDIAMATCH_BUILD_TARGET','STUDIAMATCH_BUILD_COMMIT','STUDIAMATCH_SNAPSHOT_SHA256',
-    'MAIN_PRO_URL','MAIN_PRO_PUBLICABLE','CF_API_TOKEN','CF_ACCESS_CLIENT_ID','CF_ACCESS_CLIENT_SECRET','GITHUB_TOKEN']) {
+    'MAIN_PRO_URL','MAIN_PRO_PUBLICABLE','MIGRACIONES_PRO','MIGRACIONES_PRO_SHA256','CF_API_TOKEN','CF_ACCESS_CLIENT_ID','CF_ACCESS_CLIENT_SECRET','GITHUB_TOKEN']) {
     requireValid(!env[name], 'Configuración incompatible');
   }
   return commit;
@@ -122,14 +123,17 @@ export async function verifyCI(env, send, wait = () => pause(20000), { previous,
         requireValid(run.conclusion === 'success', 'CI fallida');
         const url = repository + '/actions/runs/' + run.id + '/attempts/' + run.run_attempt + '/jobs?per_page=100';
         const result = await get(send, url, stage + '.jobs', budget);
-        requireValid(result.total_count === 1 && result.jobs?.length === 1, 'Jobs incompletos o ambiguos');
-        const job = result.jobs[0];
-        requireValid(job.name === 'catalogo-ci' && job.run_id === run.id && job.run_attempt === run.run_attempt &&
-          job.head_sha === commit && job.status === 'completed' && job.conclusion === 'success' &&
-          Number.isSafeInteger(job.id) && job.id > 0, 'Job no aprobado');
-        if (previous) requireValid(job.id === previous.job, 'Job modificado durante la compilación');
+        requireValid(result.total_count === 2 && result.jobs?.length === 2, 'Jobs incompletos o ambiguos');
+        const job = result.jobs.find(item => item.name === 'catalogo-ci');
+        const migration = result.jobs.find(item => item.name === 'migraciones-free');
+        requireValid([job,migration].every(item => item && item.run_id === run.id &&
+          item.run_attempt === run.run_attempt && item.head_sha === commit && item.status === 'completed' &&
+          item.conclusion === 'success' && Number.isSafeInteger(item.id) && item.id > 0) &&
+          job.id !== migration.id, 'Job no aprobado');
+        if (previous) requireValid(job.id === previous.job && migration.id === previous.migration,
+          'Job modificado durante la compilación');
         await head(send, commit, stage + '.confirm', budget);
-        return { commit, run: run.id, attempt: run.run_attempt, job: job.id };
+        return { commit, run: run.id, attempt: run.run_attempt, job: job.id, migration: migration.id };
       }
       requireValid(['queued','in_progress','pending','requested','waiting'].includes(run.status)
         && run.conclusion === null, 'Estado de CI incierto');
@@ -344,17 +348,25 @@ export function emptyWorkspace() {
   return folder;
 }
 
+export function cleanCheckout(status, temporary) {
+  if (status === '') return true;
+  return /^web\/\.certificacion-[a-zA-Z0-9]{6}$/.test(temporary) &&
+    status === '?? ' + temporary + '/\0';
+}
+
 async function main() {
   const commit = validate(process.env);
-  const git = (...args) => execFileSync('git', args, { cwd: web, encoding: 'utf8' }).trim();
+  const git = (...args) => execFileSync('git', args, { cwd: web, encoding: 'utf8', stdio:['ignore','pipe','ignore'] }).trim();
   requireValid(git('rev-parse','--verify','HEAD') === commit && !git('status','--porcelain'), 'Checkout discordante');
   const out = join(web, 'out');
 
   requireValid(!existsSync(out) && !existsSync(join(web, '.next')), 'Restos de otra compilación');
-  const catalog = await readFree(process.env, fetch);
   const target = 'certificacion';
   const budget = { retries: 1, delay: () => pause(1000) };
   const before = await verifyCI(process.env, fetch, undefined, { budget });
+  const tree = git('rev-parse','HEAD^{tree}');
+  const schema = checkDeployment('develop',commit,tree,process.env);
+  const catalog = await readFree(process.env, fetch);
   const workspace = catalog.routes.size ? web : emptyWorkspace();
   const stage = join(workspace, '.next/free-verificado');
   const generated = join(workspace, 'out');
@@ -382,6 +394,11 @@ async function main() {
   requireValid(JSON.stringify(before) === JSON.stringify(after) && git('rev-parse','--verify','HEAD') === commit,
     'Revisión o intento modificado durante la compilación');
   validate(process.env);
+  const temporary = workspace === web ? '' : 'web/' + workspace.slice(web.length);
+  requireValid(cleanCheckout(git('status','--porcelain=v1','-z','--untracked-files=normal'), temporary) &&
+    git('rev-parse','HEAD^{tree}') === tree &&
+    JSON.stringify(checkDeployment('develop',commit,tree,process.env)) === JSON.stringify(schema),
+    'Esquema o árbol modificado durante la compilación');
   renameSync(stage, out);
   console.log('Certificación verificada', id, files.size, JSON.stringify(after));
 }

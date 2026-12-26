@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { validate, verifyCI, readFree, confirmFree, detailArtifacts } from '../../web/scripts/certificacion.mjs';
+import { cleanCheckout, validate, verifyCI, readFree, confirmFree, detailArtifacts } from '../../web/scripts/certificacion.mjs';
 import nextConfig from '../../web/next.config.js';
 
 const sha = 'ab'.repeat(20);
@@ -42,7 +42,9 @@ function github(options = {}) {
       value = { total_count:options.partial ? 2 : runs.length, workflow_runs:runs };
     } else {
       assert.ok(url.endsWith('/actions/runs/19/attempts/2/jobs?per_page=100'));
-      value = { total_count:1, jobs:[{...job,...options.job}] };
+      const jobs = [{...job,...options.job}];
+      if (!options.missingGate) jobs.push({...job,id:32,name:'migraciones-free',...options.gate});
+      value = { total_count:jobs.length, jobs };
     }
     return { status:options.failed ? 403 : 200, url, redirected:!!options.redirected,
       headers:new Headers(options.page ? {link:'next'} : {}), json:async()=>value };
@@ -67,7 +69,7 @@ test('solo Pages develop, aislamiento y SHA completo',()=>{
 
 test('push exacto y job del intento actual con HEAD reconfirmado',async()=>{
   const {send,calls}=github();
-  assert.deepEqual(await verifyCI(env,send),{commit:sha,run:19,attempt:2,job:31});
+  assert.deepEqual(await verifyCI(env,send),{commit:sha,run:19,attempt:2,job:31,migration:32});
   assert.equal(calls.length,4);
   assert.equal(calls[0],calls[3]);
 });
@@ -76,7 +78,8 @@ test('rechazo de deriva, respuesta incompleta, revisión ajena y fallo',async()=
   for (const options of [{stale:true},{moved:true},{failed:true},{redirected:true},{page:true},{partial:true},
     {run:{event:'pull_request'}},{run:{head_branch:'main'}},{run:{conclusion:'failure'}},
     {run:{repository:{id:5}}},{run:{head_repository:{id:5}}},{run:{head_sha:'0'.repeat(40)}},
-    {job:{run_attempt:1}},{job:{name:'otro'}},{job:{conclusion:'cancelled'}},{job:{run_id:18}}]) {
+    {missingGate:true},{gate:{name:'migraciones-pro'}},{gate:{id:31}},{gate:{head_sha:'cd'.repeat(20)}},
+    {gate:{conclusion:'failure'}},{gate:{run_attempt:1}},{job:{run_attempt:1}},{job:{name:'otro'}},{job:{conclusion:'cancelled'}},{job:{run_id:18}}]) {
     await assert.rejects(verifyCI(env,github(options).send,async()=>{}));
   }
 });
@@ -113,7 +116,7 @@ test('antes y después se verifica el mismo intento con siete lecturas y HEAD fi
   assert.equal(calls.length,7);
   assert.deepEqual(calls.slice(4),calls.slice(1,4));
   for (const change of [{empty:true},{run:{status:'queued',conclusion:null}},
-    {run:{run_attempt:3}},{run:{id:999}},{job:{id:999}},{moved:true},{partial:true},{page:true}]) {
+    {run:{run_attempt:3}},{run:{id:999}},{job:{id:999}},{gate:{id:999}},{moved:true},{partial:true},{page:true}]) {
     const check=github(change);
     await assert.rejects(verifyCI(env,check.send,async()=>assert.fail('espera posterior'),{previous:before}));
     assert.ok(check.calls.length<=3);
@@ -517,4 +520,18 @@ test('la revisión del export, los bindings, la vigencia y el perímetro bloquea
   assert.throws(()=>detailArtifacts(new Map([...files,['courses/centro/otra/index.txt',Buffer.from('extra')]]),
     catalog,detailId,config,cutoff));
   assert.throws(()=>detailArtifacts(files,catalog,'otro',config,cutoff));
+});
+
+test('solo tolera el directorio creado por esta compilación vacía', () => {
+  const tmp = 'web/.certificacion-tARXVk';
+  const status = '?? ' + tmp + '/\0';
+  assert.equal(cleanCheckout('', ''), true);
+  assert.equal(cleanCheckout(status, tmp), true);
+  assert.equal(cleanCheckout(status, ''), false);
+  assert.equal(cleanCheckout(status, 'web/.certificacion-abcdef'), false);
+  for (const other of ['?? otro\0',' M web/next.config.js\0','?? web/.certificacion-abcdef/\0']) {
+    assert.equal(cleanCheckout(status+other,tmp), false);
+    assert.equal(cleanCheckout(other+status,tmp), false);
+    assert.equal(cleanCheckout(other,''), false);
+  }
 });

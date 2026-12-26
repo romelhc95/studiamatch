@@ -45,8 +45,8 @@ async function readCatalog(input, evidence, send) {
 }
 
 // Only a fresh private directory is eligible. Neither the source nor any active export is touched.
-export async function assemblePro({ parent, anchor, pins, profile, input, evidence, send, build, recheck, clock }) {
-  check([send, build, recheck, clock].every(fn => typeof fn === 'function'), 'puerto ausente');
+export async function assemblePro({ parent, anchor, pins, profile, input, evidence, send, build, recheck, clock, confirmSchema }) {
+  check([send, build, recheck, clock, confirmSchema].every(fn => typeof fn === 'function'), 'puerto ausente');
   check(lstatSync(parent).isDirectory(), 'directorio inválido');
   const guard = createProductionGuard(anchor);
   guard.validateProduction(profile, input, clock());
@@ -84,6 +84,7 @@ export async function assemblePro({ parent, anchor, pins, profile, input, eviden
     verifyDelivery(stage,pin);
     guard.validateFinal(trusted.profile,fresh.input,catalog,clock());
     const folder = stage.replace(/pro-verificando-([^/]+)$/,'pro-verificado-$1');
+    confirmSchema();
     renameSync(stage,folder);
     return Object.freeze({ folder, pin, buildId, files:result.files, exportSha256:result.sha256 });
   } catch (error) {

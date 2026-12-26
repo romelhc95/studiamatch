@@ -33,9 +33,11 @@ const input = {
     NEXT_PUBLIC_SUPABASE_URL: 'https://pppppppppppppppppppp.supabase.co', NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: key,
   },
   ci: {
-    runCount: 1, jobCount: 1,
+    runCount: 1, jobCount: 2,
     run: { repository: 123, headRepository: 123, path: '.github/workflows/catalogo.yml', event: 'push',
       branch: 'main', sha: 'a'.repeat(40), id: 12, attempt: 3, status: 'completed', conclusion: 'success' },
+    migration: { name: 'migraciones-pro', runId: 12, attempt: 3, sha: 'a'.repeat(40), id: 46,
+      status: 'completed', conclusion: 'success' },
     job: { name: 'catalogo-ci', runId: 12, attempt: 3, sha: 'a'.repeat(40), id: 45,
       status: 'completed', conclusion: 'success' },
   },
@@ -129,7 +131,7 @@ test('rama, repositorio, SHA, árbol y la única ejecución aprobada del intento
     rejects({ ...input, ...change });
   for (const sha of ['abc', 'b'.repeat(40), 'a'.repeat(40) + '\n'])
     rejects({ ...input, env: { ...input.env, STUDIAMATCH_BUILD_COMMIT: sha } });
-  for (const change of [{ runCount: 0 }, { jobCount: 2 }, { run: null }, { job: null }])
+  for (const change of [{ runCount: 0 }, { jobCount: 1 }, { migration:null }, { run: null }, { job: null }])
     rejects({ ...input, ci: { ...input.ci, ...change } });
   for (const change of [
     { repository: 124 }, { headRepository: 124 }, { event: 'pull_request' }, { branch: 'develop' },
@@ -229,4 +231,11 @@ test('vacío legítimo únicamente con evidencia editorial propia y vigente', ()
   assert.equal(pinned.validateFinal(reference, approval, empty, now).courses, 0);
   assert.throws(() => pinned.validateFinal(reference, approval, empty, input.editorial.expiresAt), /editorial/);
   assert.throws(() => validateFinal(profile, input, empty, now), /huella/);
+});
+
+test('Pro exige el control de migraciones del intento exacto', () => {
+  for (const change of [{name:'migraciones-free'}, {id:45}, {sha:'d'.repeat(40)},
+    {runId:11}, {attempt:4}, {status:'in_progress'}, {conclusion:'failure'}]) {
+    rejects({...input, ci:{...input.ci, migration:{...input.ci.migration,...change}}});
+  }
 });
