@@ -190,11 +190,24 @@ async function checkAreaSearch(page) {
   await expectResults(term, true);
   await page.goForward();
   await expectResults(null, false);
+  await input.fill(term);
+  await area.check();
+  await expectResults(term, true);
+  const filtered = page.url();
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expectResults(term, true);
+  const link = page.locator('article').getByRole('link', {name:courses[1].name, exact:true});
+  await visit(page, courses[1], link, async () => {
+    await page.waitForURL(filtered);
+    await expectResults(term, true);
+    await active.getByRole('button', {name:'Quitar Área: ' + category.name, exact:true}).waitFor();
+    await active.getByRole('button', {name:'Quitar Búsqueda: ' + term, exact:true}).waitFor();
+  });
   await page.getByRole('link', {name:'StudIAMatch', exact:true}).click();
   emit('state', {phase, area:category.name, history:'back-forward'});
 }
 
-async function visit(page,c,link) {
+async function visit(page,c,link,restore=home) {
   phase='detail:'+c.slug;
   await link.click();
   await page.waitForURL(origin+detail(c));
@@ -206,7 +219,7 @@ async function visit(page,c,link) {
   emit('state',{phase,path:detail(c),title:await page.title()});
   phase='back:'+c.slug;
   await page.goBack({waitUntil:'domcontentloaded'});
-  return home(page);
+  return restore(page);
 }
 
 async function comparison(page,selected,action) {
