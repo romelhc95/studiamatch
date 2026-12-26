@@ -4,7 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validate, verifyCI, demo } from '../../web/scripts/certificacion.mjs';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { validate, verifyCI, demo, readFree, confirmFree } from '../../web/scripts/certificacion.mjs';
 import nextConfig from '../../web/next.config.js';
 
 const sha = 'ab'.repeat(20);
@@ -151,4 +153,116 @@ test('Pages limpia NODE_OPTIONS antes de npm y node y corta la cadena si falla n
   ]) {
     assert.deepEqual(execute(change), { status: 1, stdout: '' });
   }
+});
+
+const freeUrl = 'https://aqrldlmlszjtgpqiegaa.supabase.co';
+const cutoff = Date.parse('2026-12-25T12:00:00Z');
+const validUntil = '2026-12-26T12:00:00Z';
+const publicKey = 'sb_publishable_' + 'x'.repeat(24);
+const hash = value => createHash('sha256').update(value).digest('hex');
+const fields = readFileSync(new URL('../../web/src/lib/supabase.ts',import.meta.url),'utf8')
+  .match(/COURSE_PUBLIC_FIELDS = '([^']+)'/)[1].split(',');
+const course = {
+  ...Object.fromEntries(fields.map(field => [field, null])), id:'ad9a65da-8ab4-4f4c-b76b-2f6d56d3aabc',
+  name:'Programa de prueba', slug:'programa-a', institution_id:'inst-a', category_id:'cat-a',
+  start_date:'2027-01-15', url:'https://curso.invalid/a', price_pen:200,
+};
+const institution = {id:'inst-a',name:'Centro',slug:'centro'};
+const category = {id:'cat-a',name:'Datos'};
+const proof = {
+  course:course.id, edition:'edicion-a', revision:4, round:'ronda-a', start:course.start_date, url:course.url,
+  sha256:hash(JSON.stringify([course,institution,category],(_, item)=>item && typeof item==='object' && !Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b,'en'))) : item)),
+  at:'2026-12-25T10:00:00Z', until:validUntil,
+};
+const grant = { ...proof, id:course.id, route:'courses/centro/programa-a/index.html',
+  zone:'America/Lima', is_mock_data:false, fg3:{...proof,http:200}, decision:{...proof,publication:'approved'} };
+
+function freeEnv(approved = []) {
+  const permit=JSON.stringify({origin:freeUrl,version:5,since:'2026-12-25T11:00:00Z',until:validUntil,approved});
+  return {
+    ...env,CERTIFICACION_MODO:'free',CERT_FREE_URL:freeUrl,CERT_FREE_PUBLICABLE:publicKey,
+    CERT_FREE_KEY_SHA256:hash(publicKey),CERT_FREE_PERMISO:permit,CERT_FREE_PERMISO_SHA256:hash(permit),CERT_FREE_VERSION:'5',
+  };
+}
+function source(courses, change = {}) {
+  const tables = {courses_public_effective:courses,institutions:[institution],categories:[category]};
+  return async (url, options) => {
+    const path = new URL(url);
+    assert.equal(path.origin,freeUrl);
+    assert.equal(options.method,'GET');
+    assert.equal(options.redirect,'error');
+    assert.equal(options.credentials,'omit');
+    assert.equal(options.cache,'no-store');
+    assert.deepEqual(options.headers,{apikey:publicKey,Prefer:'count=exact'});
+    const table = path.pathname.split('/').at(-1);
+    if (table==='courses_public_effective') assert.equal(path.searchParams.get('select'),fields.join(','));
+    const list = tables[table];
+    if (change.error) throw new Error('Fallo sintético');
+    return { url, redirected:false, status:200, json:async()=>list,
+      headers:new Headers({'content-range':list.length?'0-'+(list.length-1)+'/'+list.length:'*/0'}), ...change };
+  };
+}
+
+test('Free sin autorización, origen ajeno o clave privilegiada falla antes de leer', async()=>{
+  let calls=0;
+  for (const config of [
+    {CERT_FREE_URL:'https://otro.invalid'}, {CERT_FREE_PUBLICABLE:'sb_secret_'+'x'.repeat(25)},
+    {CERT_FREE_PUBLICABLE:'jwt.ficticio.valor'}, {CERT_FREE_KEY_SHA256:'0'.repeat(64)},
+    {CERT_FREE_VERSION:'4'},{CERT_FREE_PERMISO_SHA256:'0'.repeat(64)},{CERT_FREE_PERMISO:undefined}, {CERT_FREE_PERMISO:'{}'},
+  ]) {
+    await assert.rejects(readFree({...freeEnv(),...config},async()=>{calls++;},cutoff));
+  }
+  assert.equal(calls,0);
+});
+
+test('el lector H2 separa el vacío confirmado de error, recorte y redirección', async()=>{
+  const result = await readFree(freeEnv([]),source([]),cutoff);
+  assert.equal(result.routes.size,0);
+  assert.deepEqual(result.selected.courses,[]);
+  for (const change of [{error:true},{status:503},{status:206},{redirected:true},
+    {headers:new Headers({'content-range':'0-0/2'})},{url:'https://otro.invalid'}])
+    await assert.rejects(readFree(freeEnv([]),source([],change),cutoff));
+  await assert.rejects(readFree(freeEnv(),source([{...course,category_id:'desconocida'}]),cutoff));
+});
+
+test('catálogo vacío autorizado excluye toda ficha y relación, incluso tras la segunda lectura', async()=>{
+  const pending = {...course,id:'idat-sintetico',slug:'idat',start_date:null,start_date_text:'5 de enero'};
+  const result = await readFree(freeEnv(),source([pending,course]),cutoff);
+  assert.deepEqual(result.selected,{courses:[],institutions:[],categories:[]});
+  assert.equal(result.routes.size,0);
+  assert.equal((await readFree(freeEnv(),source([pending]),cutoff)).routes.size,0);
+  for (const approved of [[{id:course.id}],[{id:pending.id,is_mock_data:false}],[null]]) {
+    let calls=0;
+    await assert.rejects(readFree(freeEnv(approved),async()=>{calls++;},cutoff));
+    assert.equal(calls,0);
+  }
+  await assert.rejects(readFree(freeEnv(),source([course]),Date.parse(validUntil)));
+  const permit=JSON.stringify({origin:freeUrl,version:5,since:'2026-12-25T00:00:00Z',until:'2099-12-31T00:00:00Z',approved:[]});
+  const live = {...freeEnv(), CERT_FREE_PERMISO:permit, CERT_FREE_PERMISO_SHA256:hash(permit)};
+  const current = await readFree(live,source([pending,course]));
+  await confirmFree(live,source([pending,course]),current.snapshot);
+  for (const rows of [[course],[pending,{...course,price_pen:201}],[],[course,course]]) {
+    await assert.rejects(confirmFree(live,source(rows),current.snapshot));
+  }
+  await assert.rejects(confirmFree(live,source([pending,course],{status:206}),current.snapshot));
+});
+
+test('solo una edición explícita con decisión y FG3 concordantes',async()=>{
+  const pending={...course,id:'idat-sintetico',slug:'idat',start_date:null,start_date_text:'5 de enero'};
+  const result=await readFree(freeEnv([grant]),source([pending,course]),cutoff);
+  assert.deepEqual(result.selected,{courses:[course],institutions:[institution],categories:[category]});
+  assert.deepEqual([...result.routes.keys()],[grant.route]);
+  for (const change of [
+    {is_mock_data:true},{is_mock_data:undefined},{edition:'otra'},{revision:5},{zone:''},
+    {fg3:{...grant.fg3,http:404}},{fg3:{...grant.fg3,until:'2026-12-25T12:00:00Z'}},
+    {fg3:{...grant.fg3,sha256:'a'.repeat(64)}},{decision:{...grant.decision,publication:'draft'}},
+    {decision:{...grant.decision,round:'otra'}},{route:'courses/centro/otra/index.html'},
+  ]) await assert.rejects(readFree(freeEnv([{...grant,...change}]),source([course]),cutoff));
+  for (const rows of [[],[pending],[{...course,start_date:null}],[{...course,price_pen:201}],
+    [{...course,category_id:'otra'}],[course,course],[{...course,is_mock_data:true}]]) {
+    await assert.rejects(readFree(freeEnv([grant]),source(rows),cutoff));
+  }
+  await assert.rejects(readFree(freeEnv([grant,grant]),source([course]),cutoff));
+  await assert.rejects(readFree(freeEnv([grant]),source([course]),Date.parse(validUntil)));
 });

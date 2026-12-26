@@ -1,3 +1,4 @@
+import CatalogEmpty from "../components/CatalogEmpty";
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { loadCatalog } from "@/lib/catalog-export";
@@ -21,6 +22,8 @@ export const metadata: Metadata = {
 
 export default async function Home() {
   const initialCourses = (await loadCatalog()).map(entry => entry.display);
+
+  if (process.env.NEXT_PUBLIC_CATALOGO_FREE && !initialCourses.length) return <CatalogEmpty />;
 
   return (
     <Suspense fallback={

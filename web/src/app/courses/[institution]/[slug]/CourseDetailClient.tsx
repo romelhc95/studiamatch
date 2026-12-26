@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { loadCatalog } from '@/lib/catalog-export';
-import { catalogoEnsayo, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS } from "@/lib/supabase";
+import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS } from "@/lib/supabase";
 import CoursePublicRenderer, { type PublicCourse, type CoursePublicTab } from "@/components/courses/CoursePublicRenderer";
 
 export default function CourseDetailClient({ institutionSlug, courseSlug }: { institutionSlug: string; courseSlug: string }) {
@@ -22,8 +22,11 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
       if (saved) {
         const parsed: unknown = JSON.parse(saved);
         if (Array.isArray(parsed)) {
+          const valid = parsed.filter((item): item is { id: string; name: string } => Boolean(item && typeof item.id === "string" && typeof item.name === "string"));
           // eslint-disable-next-line react-hooks/set-state-in-effect
-          setCompareList(parsed.filter((item): item is { id: string; name: string } => Boolean(item && typeof item.id === "string" && typeof item.name === "string")));
+          setCompareList(catalogoEstatico
+            ? catalogoEstatico.courses.filter(c => valid.some(item => item.id === c.id)).map(({ id, name }) => ({ id, name })).slice(0, 3)
+            : valid);
         }
       }
     } catch {
@@ -55,11 +58,11 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
         setLoading(true);
         setErrorInfo(null);
 
-        if (catalogoEnsayo) {
+        if (catalogoEstatico) {
           const catalog = await loadCatalog();
           const selected = catalog.find(entry => entry.route.institution === institutionSlug && entry.route.slug === courseSlug);
           if (!selected) {
-            setErrorInfo('Ficha no disponible en el ensayo.');
+            setErrorInfo('Ficha no disponible en el catálogo.');
             return;
           }
           setCourse(selected.display);
@@ -131,7 +134,7 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
   }, [courseSlug, institutionSlug]);
 
   useEffect(() => {
-    if (!course || catalogoEnsayo) return;
+    if (!course || catalogoEstatico) return;
 
     const fetchRelatedCourses = async () => {
       if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !course.category_id || !course.institution_id) {

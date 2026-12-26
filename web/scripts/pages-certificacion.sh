@@ -3,7 +3,7 @@ set +x
 set -eu
 
 if [ "${CF_PAGES:-}" != 1 ] || [ "${CF_PAGES_BRANCH:-}" != develop ] ||
-   [ "${CERTIFICACION_MODO:-}" != ensayo ] || [ "${CERT_PERIMETRO:-}" != verificado ]; then
+   { [ "${CERTIFICACION_MODO:-}" != ensayo ] && [ "${CERTIFICACION_MODO:-}" != free ]; } || [ "${CERT_PERIMETRO:-}" != verificado ]; then
   exit 1
 fi
 

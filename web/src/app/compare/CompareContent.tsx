@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { loadCatalog } from '@/lib/catalog-export';
-import { catalogoEnsayo, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
+import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
 
 // Componente Skeleton para Feedback Inmediato
 const ComparisonSkeleton = () => (
@@ -78,7 +78,7 @@ export default function CompareContent() {
     const fetchCourses = async () => {
       try {
         setLoading(true);
-        if (catalogoEnsayo) {
+        if (catalogoEstatico) {
           const catalog = await loadCatalog();
           setCourses(catalog.filter(entry => ids.includes(entry.course.id)).map(entry => entry.display));
           return;
