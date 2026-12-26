@@ -1,0 +1,177 @@
+name: Evidencia de lectura en main
+
+'on':
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  lectura-pro:
+    if: >-
+      github.event_name == 'push' && github.repository == 'romelhc95/studiamatch' &&
+      github.repository_id == '1510608913' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && !github.event.deleted && github.event.after == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verificar lectura anónima y relaciones
+        shell: bash
+        env:
+          MAIN_PRO_URL: ${{ vars.MAIN_PRO_URL }}
+          MAIN_PRO_PUBLICABLE: ${{ vars.MAIN_PRO_PUBLICABLE }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+
+          // Solo incorporar estas dos referencias tras el cotejo independiente del titular.
+          const origin = process.env.MAIN_PRO_URL;
+          const urlPin = 'de15fabd5061bc999401c2e91bd7c5a52573c0220732fbe6c45647a817dfda55';
+          const keyPin = '996ae5c19e4e2071e6041e80bce773b1a5c572320d1cb0ce88f96ba0c0607a93';
+          const key = process.env.MAIN_PRO_PUBLICABLE;
+          const sha = process.env.GITHUB_SHA;
+          const validSha = typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
+          const uuid = value => typeof value === 'string' &&
+            /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+          const sha256 = value => createHash('sha256').update(value, 'utf8').digest('hex');
+          const check = condition => { if (!condition) throw new Error('Lectura rechazada'); };
+
+          async function read(table, fields) {
+            const url = origin + '/rest/v1/' + table + '?select=' + fields.join(',') + '&order=id.asc';
+            const response = await fetch(url, {
+              method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store',
+              signal: AbortSignal.timeout(8000),
+              headers: { apikey: key, Prefer: 'count=exact', Accept: 'application/json' },
+            });
+            check(response.status === 200 && response.url === url && !response.redirected &&
+              response.headers.get('content-type')?.split(';')[0].trim() === 'application/json');
+            const parts = [];
+            let size = 0;
+            for await (const part of response.body) {
+              size += part.length;
+              check(size <= 256 * 1024);
+              parts.push(part);
+            }
+            const rows = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)));
+            check(Array.isArray(rows) && rows.length <= 1000);
+            const range = rows.length ? '0-' + (rows.length - 1) + '/' + rows.length : '*/0';
+            check(response.headers.get('content-range') === range);
+            const ids = new Set();
+            for (const row of rows) {
+              check(row && Object.keys(row).length === fields.length &&
+                fields.every(field => Object.hasOwn(row, field)) && uuid(row.id) && !ids.has(row.id));
+              ids.add(row.id);
+            }
+            return { rows, ids };
+          }
+
+          let result = 'Bloqueada antes de la consulta';
+          let counts = '';
+          try {
+            check(validSha && typeof origin === 'string' && origin.length === 40 &&
+              /^https:\/\/[a-z0-9]{20}\.supabase\.co$/.test(origin) && sha256(origin) === urlPin);
+            check(typeof key === 'string' && /^sb_publishable_[A-Za-z0-9_-]{20,128}$/.test(key) &&
+              sha256(key) === keyPin);
+            result = 'Lectura rechazada';
+            const courses = await read('courses_public_effective', ['id', 'institution_id', 'category_id']);
+            const institutions = await read('institutions', ['id']);
+            const categories = await read('categories', ['id']);
+            for (const row of courses.rows) {
+              check(institutions.ids.has(row.institution_id) &&
+                (row.category_id === null || categories.ids.has(row.category_id)));
+            }
+            result = 'Lectura anónima verificada';
+            counts = [
+              'Filas de la vista pública: ' + courses.rows.length,
+              'Instituciones: ' + institutions.ids.size,
+              'Categorías: ' + categories.ids.size,
+              'Aprobación editorial: no evaluada',
+            ].map(line => '- ' + line).join('\n');
+          } catch {
+            process.exitCode = 1;
+          }
+          try {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+              '## Lectura anónima Pro',
+              '- Estado: ' + result,
+              '- SHA del push: ' + (validSha ? sha : 'no disponible'),
+              '- Hora UTC: ' + new Date().toISOString(),
+              counts || '- Evidencia de lectura: no disponible',
+              '',
+            ].join('\n'));
+          } catch {
+            process.exitCode = 1;
+          }
+          NODE
+
+  observacion-www:
+    if: >-
+      github.event_name == 'push' && github.repository == 'romelhc95/studiamatch' &&
+      github.repository_id == '1510608913' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && !github.event.deleted && github.event.after == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Observar la portada pública por HTTPS
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+
+          const url = 'https://www.studiamatch.com/';
+          const sha = process.env.GITHUB_SHA;
+          const validSha = typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha);
+          const check = condition => { if (!condition) throw new Error('Observación rechazada'); };
+          let status = 'Bloqueada antes de la consulta';
+          let version = 'Sin evidencia de versión';
+          let digest = 'Sin respuesta verificada';
+          try {
+            check(validSha);
+            status = 'Observación rechazada';
+            const response = await fetch(url, {
+              method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store',
+              headers: { Accept: 'text/html' }, signal: AbortSignal.timeout(8000),
+            });
+            check(response.status === 200 && response.url === url && !response.redirected &&
+              response.headers.get('content-type')?.split(';')[0].trim() === 'text/html' &&
+              !response.headers.has('set-cookie'));
+            const parts = [];
+            let size = 0;
+            for await (const part of response.body) {
+              size += part.length;
+              check(size <= 2 * 1024 * 1024);
+              parts.push(part);
+            }
+            const body = Buffer.concat(parts);
+            const html = new TextDecoder('utf-8', { fatal: true }).decode(body);
+            check(/<html(?:\s|>)/i.test(html) && /<\/html>\s*$/i.test(html));
+            const titles = [...html.matchAll(/<title(?:\s[^>]*)?>([^<]*)<\/title>/gi)];
+            check(titles.length === 1 && /\bStudIAMatch\b/i.test(titles[0][1]));
+            const frames = [...html.matchAll(/<script>self\.__next_f\.push\((\[1,".*?"\])\)<\/script>/gs)]
+                .map(match => JSON.parse(match[1])[1]).join('');
+            const ids = new Set(Array.from(frames.matchAll(/"b":"(produccion-[a-f0-9]{40}-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})"/g),
+              match => match[1]));
+            check(ids.size <= 1);
+            version = ids.size ? [...ids][0] + ' (marcador observado, sin acreditar)' : 'Sin marcador de versión reconocible';
+            digest = createHash('sha256').update(body).digest('hex');
+            status = 'Portada observada por HTTPS';
+          } catch {
+            process.exitCode = 1;
+          }
+          try {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+              '## Observación de www',
+              '- Estado: ' + status,
+              '- SHA del push: ' + (validSha ? sha : 'no disponible'),
+              '- Versión observada: ' + version,
+              '- SHA-256 del HTML: ' + digest,
+              '- Evidencia de despliegue: no disponible',
+              '- Hora UTC: ' + new Date().toISOString(),
+              '',
+            ].join('\n'));
+          } catch {
+            process.exitCode = 1;
+          }
+          NODE
