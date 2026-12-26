@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { expireCatalog, keepReferences } from '../../web/scripts/pages-detalle.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -397,16 +399,24 @@ test('la fecha institucional vence al cambiar el día y el vacío conserva su pl
 const detailPath = '/courses/centro/programa-a/';
 const resourceNames = ['index.html', 'index.txt', '__next._full.txt', '__next._tree.txt',
   '__next.courses.$d$institution.$d$slug.__PAGE__.txt'];
-const hosts = ['https://certificacion.studiamatch.com','https://studiamatch-certificacion-git.pages.dev'];
+const hosts = ['https://certificacion.studiamatch.com','https://studiamatch-certificacion-git.pages.dev',
+  env.CF_PAGES_URL];
 const detailId = 'certificacion-' + sha + '-00000000-0000-4000-8000-000000000000';
 
-async function detailBank(active) {
+async function detailBank(active, overrides = {}) {
   const until = '2027-01-17T05:00:00Z';
-  const entry = { ...grant, fg3:{...grant.fg3,until}, decision:{...grant.decision,until} };
-  const permit = JSON.stringify({ ...JSON.parse(freeEnv().CERT_FREE_PERMISO), until, approved:active?[entry]:[] });
+  const entry = { ...grant, fg3:{...grant.fg3,until:overrides.fg3 || until},
+    decision:{...grant.decision,until:overrides.decision || until} };
+  const permit = JSON.stringify({ ...JSON.parse(freeEnv().CERT_FREE_PERMISO), until:overrides.permit || until, approved:active?[entry]:[] });
   const config = { ...freeEnv(), CERT_FREE_PERMISO:permit, CERT_FREE_PERMISO_SHA256:hash(permit) };
   const catalog = await readFree(config,source([course]),cutoff);
-  const files = new Map();
+  const files = new Map([
+    ['index.html',Buffer.from('portada')], ['index.txt',Buffer.from('hidratación')],
+    ['__next._full.txt',Buffer.from('datos')], ['__next.__PAGE__.txt',Buffer.from('página')],
+    ['_next/static/chunks/comun.js', Buffer.from('común')], ['_next/static/chunks/app/page.js', Buffer.from('js')],
+    ['courses/index.html',Buffer.from('listado')], ['compare/index.html',Buffer.from('comparador')],
+    ['terminos/index.html',Buffer.from('términos')], ['privacidad/index.html',Buffer.from('privacidad')],
+  ]);
   for (const name of resourceNames) {
     if (active) files.set(detailPath.slice(1)+name,Buffer.from('recurso '+name));
   }
@@ -440,12 +450,11 @@ async function detailBank(active) {
   return { handler, runtime, manifest, pin, module, state, artifacts, files, catalog, config };
 }
 
-test('fichas y cuatro recursos se autorizan por bytes en ambos hosts, sin fallback 0→1→0',async()=>{
+test('fichas y cuatro recursos se autorizan por bytes en los tres hosts, sin fallback 0→1→0',async()=>{
   for (const active of [false,true,false]) {
     const { handler,runtime,state,artifacts } = await detailBank(active);
     const routing=JSON.parse(artifacts['_routes.json']);
-    assert.deepEqual(routing.include,['/courses/*']);
-    for (const path of ['/courses/','/courses/index.txt','/courses/__next._full.txt']) assert.ok(routing.exclude.includes(path));
+    assert.deepEqual(routing,{version:1,include:['/*'],exclude:[]});
     for (const host of hosts) {
       for (const name of resourceNames) {
         const path=detailPath+(name==='index.html'?'':name);
@@ -469,7 +478,7 @@ test('fichas y cuatro recursos se autorizan por bytes en ambos hosts, sin fallba
       assert.equal(bad.status,404);
       if (active) assert.ok(!(await bad.text()).includes('localStorage'));
     }
-    assert.equal(state.calls,active?20:0);
+    assert.equal(state.calls,active?30:0);
   }
 });
 
@@ -520,6 +529,7 @@ test('la revisión del export, los bindings, la vigencia y el perímetro bloquea
   assert.throws(()=>detailArtifacts(new Map([...files,['courses/centro/otra/index.txt',Buffer.from('extra')]]),
     catalog,detailId,config,cutoff));
   assert.throws(()=>detailArtifacts(files,catalog,'otro',config,cutoff));
+  assert.throws(()=>detailArtifacts(files,catalog,detailId,{...config,CF_PAGES_URL:'https://otro.invalid'},cutoff));
 });
 
 test('solo tolera el directorio creado por esta compilación vacía', () => {
@@ -534,4 +544,157 @@ test('solo tolera el directorio creado por esta compilación vacía', () => {
     assert.equal(cleanCheckout(other+status,tmp), false);
     assert.equal(cleanCheckout(other,''), false);
   }
+});
+
+test('el alias se fija al build, sin aceptar otras ramas, versiones ni protocolos',async()=>{
+  const {handler,runtime,state}=await detailBank(true);
+  for (const host of ['https://a1b2c3d5.studiamatch-certificacion-git.pages.dev',
+    'https://preview.studiamatch-certificacion-git.pages.dev', 'http://certificacion.studiamatch.com',
+    'https://a1b2c3d4.studiamatch-certificacion-git.pages.dev.invalid']) {
+    for (const path of ['/', detailPath, '/index.txt','/_next/static/chunks/comun.js']) {
+      assert.equal((await handler.fetch(new Request(host+path),runtime)).status,403);
+    }
+  }
+  assert.equal(state.calls,0);
+});
+
+test('portada, hidratación, paquetes y navegación usan el inventario exacto en 0→1→0',async()=>{
+  for (const active of [false,true,false]) {
+    const {handler,runtime,manifest,files,state}=await detailBank(active);
+    for (const host of hosts) {
+      for (const [path,asset] of Object.entries(manifest.assets)) {
+        const response=await handler.fetch(new Request(host+path),runtime);
+        assert.equal(response.status,200);
+        assert.equal(response.headers.get('Cache-Control'),'private, no-store');
+        assert.ok(response.headers.get('Content-Type').startsWith(asset.type));
+        assert.equal(hash(Buffer.from(await response.arrayBuffer())),asset.sha256);
+      }
+      for (const path of ['/compare','/courses','/privacidad','/terminos','/index.html']) {
+        assert.equal((await handler.fetch(new Request(host+path),runtime)).status,200);
+      }
+    }
+    assert.equal(Object.keys(manifest.assets).length,files.size);
+    const before=state.calls;
+    const unknown=await handler.fetch(new Request(hosts[2]+'/_next/static/chunks/retirado.js'),runtime);
+    assert.equal(unknown.status,404);
+    assert.equal(state.calls,before);
+    const stale={...runtime,ASSETS:{fetch:async()=>new Response('contenido ajeno')}};
+    for (const path of ['/', '/index.txt','/_next/static/chunks/comun.js']) {
+      const response=await handler.fetch(new Request(hosts[2]+path),stale);
+      assert.equal(response.status,503);
+      assert.ok(!(await response.text()).includes('contenido ajeno'));
+    }
+  }
+});
+
+test('el vencimiento más próximo corta todo el inventario, sin consulta a ASSETS',async()=>{
+  const date='2026-12-26T05:00:00Z';
+  for (const overrides of [{permit:date},{decision:date},{fg3:date},{}]) {
+    const {handler,runtime,manifest,state}=await detailBank(true,overrides);
+    const deadline=Date.parse(Object.keys(overrides).length ? date : '2027-01-16T05:00:00Z');
+    assert.equal(manifest.lease.deadline,deadline);
+    state.now=deadline-1;
+    const req=new Request(hosts[2]+'/index.txt');
+    assert.equal((await handler.fetch(req,runtime)).status,200);
+    state.now=deadline;
+    for (const path of Object.keys(manifest.assets)) {
+      const res=await handler.fetch(new Request(hosts[2]+path),runtime);
+      assert.equal(res.status,!Object.keys(overrides).length && path.startsWith(detailPath)?404:503);
+      assert.equal(res.headers.get('Cache-Control'),'private, no-store');
+      if (path==='/') assert.match(await res.text(),/StudIAMatch_courses_cache/);
+    }
+    assert.equal(state.calls,1);
+  }
+});
+
+function browser(now, selected, session = new Map()) {
+  const handlers = {};
+  const nodes = [];
+  const storage = new Map([['StudIAMatch_compare_list',JSON.stringify(selected)],
+    ['StudIAMatch_courses_cache','contenido antiguo']]);
+  const localStorage = {
+    getItem:key=>storage.get(key), removeItem:key=>storage.delete(key),
+    setItem:(key,value)=>storage.set(key,value),
+  };
+  const state = {now, elapsed:0, reloads:0, hidden:false};
+  const addEventListener = (event,fn)=>{handlers[event]=fn;};
+  const document = {
+    hidden:false, addEventListener,
+    createElement:tag=>({tag,addEventListener,append(...children){nodes.push(...children);}}),
+    documentElement:{style:{setProperty(_,value){state.hidden=value==='none';}},replaceChildren(){}},
+  };
+  const world = { Date:{now:()=>state.now}, performance:{now:()=>state.elapsed}, document, addEventListener,
+    localStorage, sessionStorage:{getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v)},
+    location:{reload(){state.reloads++;}}, setTimeout(fn){state.timer=fn;} };
+  return {state,document,handlers,nodes,storage,world};
+}
+
+const runGuard = (page,ids) => runInNewContext('('+expireCatalog.toString()+')(2000,'+
+  JSON.stringify(ids)+','+keepReferences.toString()+')',page.world);
+const selection = page => JSON.parse(page.storage.get('StudIAMatch_compare_list'));
+
+test('primera carga vencida cierra sin recargar y ofrece reintento manual',()=>{
+  const page=browser(2001,[{id:'a',name:'vencido'},{id:'b',name:'válido'}]);
+  runGuard(page,['b']);
+  assert.equal(page.state.reloads,0);
+  assert.equal(page.state.hidden,false);
+  assert.match(page.nodes[0].textContent,/vigencia/);
+  assert.equal(page.nodes[1].textContent,'Volver a intentar');
+  assert.deepEqual(selection(page),[{id:'a'},{id:'b'}]);
+  assert.equal(page.storage.has('StudIAMatch_courses_cache'),false);
+  page.handlers.click();
+  assert.equal(page.state.reloads,1);
+});
+
+test('un vencimiento durante la sesión solo reintenta una vez para ese plazo',()=>{
+  const session=new Map();
+  const live=browser(1000,[{id:'a'},{id:'b'}],session);
+  runGuard(live,['a','b']);
+  live.state.now=2000;
+  live.state.timer();
+  live.state.timer();
+  assert.equal(live.state.reloads,1);
+  assert.deepEqual(selection(live),[{id:'a'},{id:'b'}]);
+  const repeated=browser(1999,selection(live),session);
+  runGuard(repeated,['a','b']);
+  repeated.state.now=2000;
+  repeated.state.timer();
+  assert.equal(repeated.state.reloads,0);
+  assert.equal(repeated.state.hidden,false);
+  assert.equal(repeated.nodes[1].tag,'button');
+  const paused=browser(1000,selection(live));
+  runGuard(paused,['a','b']);
+  paused.document.hidden=true;
+  paused.handlers.visibilitychange();
+  assert.equal(paused.state.hidden,true);
+  paused.document.hidden=false;
+  paused.state.now=500;
+  paused.state.elapsed=1000;
+  paused.handlers.visibilitychange();
+  assert.equal(paused.state.reloads,1);
+  assert.deepEqual(selection(paused),[{id:'a'},{id:'b'}]);
+  const restored=browser(1000,selection(live));
+  runGuard(restored,['a','b']);
+  restored.handlers.pagehide();
+  restored.handlers.pageshow({persisted:true});
+  assert.equal(restored.state.hidden,true);
+  assert.equal(restored.state.reloads,1);
+});
+
+test('un 503 conserva IDs y solo un catálogo confirmado retira A o vacía la selección',async()=>{
+  const page=browser(1000,[{id:'a',name:'retirado',url:'https://a.invalid'},{id:'b',name:'vigente'}]);
+  const active=await detailBank(true);
+  active.state.now=active.manifest.lease.deadline;
+  const expired=await active.handler.fetch(new Request(hosts[2]+'/'),active.runtime);
+  assert.equal(expired.status,503);
+  const html=await expired.text();
+  runInNewContext(html.match(/<script>([\s\S]+?)<\/script>/)[1],page.world);
+  assert.deepEqual(selection(page),[{id:'a'},{id:'b'}]);
+  assert.equal(page.storage.has('StudIAMatch_courses_cache'),false);
+  runGuard(page,['b']);
+  assert.deepEqual(selection(page),[{id:'b'}]);
+  const empty=await detailBank(false);
+  const missing=await empty.handler.fetch(new Request(hosts[2]+detailPath),empty.runtime);
+  runInNewContext((await missing.text()).match(/<script>([\s\S]+?)<\/script>/)[1],page.world);
+  assert.equal(page.storage.has('StudIAMatch_compare_list'),false);
 });

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { targetPlan, fingerprint } from '../../db/ejecutor.mjs';
 import { checkCI, plan, verifyHistory } from '../../web/scripts/migraciones.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -12,7 +13,7 @@ const version = '20261226093000_lab';
 const up = 'db/migrations/'+version+'.sql';
 const down = 'db/migrations/'+version+'.down.sql';
 const files = {
-  [base]:h2, [up]:'CREATE TABLE lab(id int);', [down]:'DROP TABLE lab;',
+  [base]:h2, [up]:'CREATE TABLE public.programas(id int);', [down]:'DROP TABLE public.programas;',
 };
 const item = {version, up:digest(files[up]), down:digest(files[down])};
 const manifest = migrations => JSON.stringify({format:1,migrations});
@@ -25,9 +26,11 @@ const schema = digest(JSON.stringify([digest(h2),[item]]));
 const free = {
   repository:1510608913, branch:'develop', origin:digest('https://aqrldlmlszjtgpqiegaa.supabase.co'),
   commit, tree, schema, history:[item], compatible:true, approved:true, applied:true,
+  baseline:targetPlan('develop',[item]).baseline, phase:'applied',
   issuedAt:now-1000, expiresAt:now+1000,
 };
 const pro = {...free,branch:'main',issuedAt:now-500,
+  baseline:targetPlan('main',[item]).baseline, freeReceipt:digest(JSON.stringify(free)),
   origin:'de15fabd5061bc999401c2e91bd7c5a52573c0220732fbe6c45647a817dfda55'};
 function evidence(a = free,b = pro) {
   const env = {};
@@ -89,10 +92,32 @@ test('rechaza ramas, eventos y repositorios ajenos antes de consultar git', () =
 });
 
 test('PR exige el historial anterior y permiso para el cambio, entrega exige constancia posterior', () => {
-  const pending = evidence({...free,applied:false,history:[]});
+  const {approved,...proof} = free;
+  const pending = evidence({...proof,phase:'review',reviewed:true,applied:false,history:[]});
   assert.equal(verifyHistory('develop',commit,tree,[],[item],pending,now,true).mode,'FREE');
   assert.throws(()=>check('develop',pending));
   assert.throws(()=>verifyHistory('develop',commit,tree,[],[item],evidence(),now,true));
   assert.throws(()=>verifyHistory('develop',commit,tree,[],[item],evidence({...free,applied:false}),now,true));
   assert.throws(()=>verifyHistory('main',commit,tree,[],[item],evidence(free,{...pro,applied:false,history:[]}),now));
+});
+
+test('un PR sin delta acepta el estado instalado sin permiso nuevo y push exige identidad exacta',()=>{
+  const later = 'c'.repeat(40);
+  assert.equal(verifyHistory('develop',later,tree,[item],[item],evidence(),now,true).mode,'FREE');
+  assert.throws(()=>verifyHistory('develop',later,tree,[item],[item],evidence(),now));
+  assert.throws(()=>verifyHistory('develop',later,tree,[item],[item],{},now,true));
+  assert.throws(()=>check('develop',evidence({...free,baseline:pro.baseline})));
+  assert.throws(()=>check('main',evidence(free,{...pro,freeReceipt:'0'.repeat(64)})));
+});
+test('el historial por destino solo publica compromisos agregados',()=>{
+  assert.equal(targetPlan('develop',[]).count,85);
+  assert.equal(targetPlan('main',[]).count,26);
+  assert.notEqual(targetPlan('develop',[]).baseline,targetPlan('main',[]).baseline);
+  assert.throws(()=>targetPlan('develop',[{version:'20261225020219_old'}]));
+  assert.throws(()=>fingerprint([{v:'20261010000000',h:'a'.repeat(64)},{v:'20261010000000',h:'b'.repeat(64)}]));
+});
+test('solo admite una subida aditiva con retorno inequívoco del mismo objeto',()=>{
+  for (const sql of ['DROP TABLE public.otro;', 'DROP TABLE public.programas CASCADE;']) {
+    assert.throws(()=>list({...data,[down]:sql,[history]:manifest([{...item,down:digest(sql)}])}));
+  }
 });
