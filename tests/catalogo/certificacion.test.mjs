@@ -100,6 +100,99 @@ test('CI disponible tras cuatro esperas y reconfirmación de HEAD',async()=>{
   assert.equal(calls.filter(url=>url.endsWith('/branches/develop')).length,2);
 });
 
+test('antes y después se verifica el mismo intento con siete lecturas y HEAD final',async()=>{
+  const {send,calls}=github();
+  const before=await verifyCI(env,send);
+  const after=await verifyCI(env,send,undefined,{previous:before});
+  assert.deepEqual(after,before);
+  assert.equal(calls.length,7);
+  assert.deepEqual(calls.slice(4),calls.slice(1,4));
+  for (const change of [{empty:true},{run:{status:'queued',conclusion:null}},
+    {run:{run_attempt:3}},{run:{id:999}},{job:{id:999}},{moved:true},{partial:true},{page:true}]) {
+    const check=github(change);
+    await assert.rejects(verifyCI(env,check.send,async()=>assert.fail('espera posterior'),{previous:before}));
+    assert.ok(check.calls.length<=3);
+  }
+  await assert.rejects(verifyCI({...env,CF_PAGES_COMMIT_SHA:'cd'.repeat(20)},send,undefined,{previous:before}));
+  assert.equal(calls.length,7);
+});
+
+test('solo una repetición de la lectura transitoria y presupuesto compartido entre fases',async()=>{
+  for (const status of [502,503,504]) {
+    const {send,calls}=github();
+    let delays=0;
+    const budget={retries:1,delay:async()=>{delays++;}};
+    const transient=async(url,init)=>{
+      const reply=await send(url,init);
+      if (calls.length===2 || calls.length===6) reply.status=status;
+      return reply;
+    };
+    const previous=await verifyCI(env,transient,undefined,{budget});
+    assert.equal(calls.length,5);
+    assert.equal(calls[1],calls[2]);
+    await assert.rejects(verifyCI(env,transient,undefined,{previous,budget}));
+    assert.equal(calls.length,6);
+    assert.equal(delays,1);
+    assert.equal(budget.retries,0);
+  }
+  const {send,calls}=github();
+  await assert.rejects(verifyCI(env,async(url,init)=>({...await send(url,init),status:503}),undefined,
+    {budget:{retries:1,delay:async()=>{}}}));
+  assert.equal(calls.length,2);
+});
+
+test('diagnóstico agregado por etapa, sin valores de URL, cabeceras, cuerpo ni excepciones',async t=>{
+  const info=t.mock.method(console,'info',()=>{});
+  const secret='contenido-no-registrable';
+  const {send,calls}=github();
+  const withLink=async(url,init)=>{
+    const response=await send(url,init);
+    response.headers.set('x-ratelimit-remaining','7');
+    response.headers.set('x-ratelimit-limit','60');
+    if (calls.length===3) response.headers.set('link',secret);
+    return response;
+  };
+  await assert.rejects(verifyCI(env,withLink),/incompleta/);
+  const logs=info.mock.calls.map(({arguments:args})=>JSON.parse(args[1]));
+  assert.deepEqual(logs.map(item=>item.stage),['pre.head','pre.runs','pre.jobs']);
+  assert.deepEqual(logs.at(-1),{stage:'pre.jobs',attempt:1,http:200,link:true,remaining:7,limit:60,
+    retryAfter:false,exact:true,retry:false});
+  for (const change of [
+    {status:403},{status:429},{status:404},{status:206},{status:301},{redirected:true},
+    {url:'https://otro.invalid/'+secret},{status:503,headers:new Headers({link:secret})},
+    {status:503,headers:new Headers({'retry-after':'20'})},
+    {status:503,headers:new Headers({'x-ratelimit-remaining':'0'})},
+    {headers:new Headers({'x-ratelimit-remaining':'0'})},
+    {headers:new Headers({'x-ratelimit-limit':secret}),json:async()=>{throw new Error(secret);}},
+    {json:async()=>null},{json:async()=>({name:'develop',protected:true})},
+  ]) {
+    const mock=github();
+    const request=async(url,init)=>({...await mock.send(url,init),...change});
+    await assert.rejects(verifyCI(env,request,undefined,{budget:{retries:1,delay:async()=>{}}}),
+      err=>!err.message.includes(secret));
+    assert.equal(mock.calls.length,1);
+  }
+  let failed=0;
+  await assert.rejects(verifyCI(env,async()=>{failed++;throw new Error(secret);}),err=>!err.message.includes(secret));
+  assert.equal(failed,1);
+  const printed=info.mock.calls.map(call=>call.arguments[1]).join('\n');
+  assert.ok(!printed.includes(secret) && !printed.includes(sha) && !printed.includes('https://'));
+  assert.match(printed,/"http":null/);
+  assert.match(printed,/"remaining":0/);
+});
+
+test('el último HEAD válido puede consumir la última unidad sin otra solicitud',async()=>{
+  const {send,calls}=github();
+  const limited=async(url,init)=>{
+    const reply=await send(url,init);
+    reply.headers.set('x-ratelimit-remaining',String(7-calls.length));
+    return reply;
+  };
+  const previous=await verifyCI(env,limited);
+  assert.deepEqual(await verifyCI(env,limited,undefined,{previous}),previous);
+  assert.equal(calls.length,7);
+});
+
 test('muestra fijada e identidad independiente de la versión real',async()=>{
   assert.equal(demo().routes.size,2);
   const saved=process.env;
