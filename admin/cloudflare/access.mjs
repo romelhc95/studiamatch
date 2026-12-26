@@ -1,7 +1,7 @@
 import { formPage } from './access-forms.mjs';
 import { durableSessions, privateSessions } from './session.mjs';
 
-export const origin = 'https://studiamatch-admin-certificacion.romelhc95.workers.dev';
+export const origin = 'https://admin-certificacion.studiamatch.com';
 const flowName = '__Host-sm-flow';
 const sessionName = '__Host-sm-admin';
 const fiveMinutes = 300000;
@@ -65,8 +65,9 @@ async function parseForm(request, expected) {
 // the absolute deadline in epoch milliseconds, even without another request.
 // expire(time) must remove every expired reference and return true on success.
 // get/take must never return expired handles. Expiration is local to the provider.
-export function createAccess({ transaction, adapter, provider, sessionPort, now = Date.now, waitUntil } = {}) {
+export function createAccess({ transaction, adapter, provider, sessionPort, quota, now = Date.now, waitUntil } = {}) {
   const ready = typeof transaction === 'function'
+    && (quota === undefined || (typeof quota?.login === 'function' && typeof quota?.mfa === 'function'))
     && (sessionPort === undefined || (typeof sessionPort === 'function'
       && typeof adapter?.verifyIdentityResult === 'function'))
     && ['open', 'confirmTotp', 'verifyIdentity', 'close'].every(key => typeof adapter?.[key] === 'function')
@@ -107,15 +108,36 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
       if (row.revision !== 0) return null;
       if (action === 'login' ? row.binding !== 'login' : !row.binding.startsWith('totp:')) return null;
       tx.advance(key);
-      return row.binding;
+      return { binding: row.binding, expires: row.expires, revision: row.revision + 1 };
     });
   }
 
-  function finish(tx, key) {
+  function current(tx, key, claimed) {
     const row = tx.get(key);
-    if (!row || row.revision !== 1 || row.expires <= now()) return false;
+    return row?.revision === claimed.revision && row.expires === claimed.expires
+      && row.binding === claimed.binding && now() < row.expires;
+  }
+
+  function finish(tx, key, claimed) {
+    if (!current(tx, key, claimed)) return false;
     tx.remove(key);
     return true;
+  }
+
+  function retire(key, claimed) {
+    transaction(tx => {
+      const row = tx.get(key);
+      if (row?.revision === claimed.revision && row.expires === claimed.expires
+          && row.binding === claimed.binding) tx.remove(key);
+    });
+  }
+
+  async function closePending(handle) {
+    // Only a positive acknowledgement confirms remote revocation. An uncertain
+    // result never restores local access or schedules a retry.
+    const settled = Promise.resolve(adapter.close(handle)).then(ok => ok === true, () => false);
+    if (waitUntil) waitUntil(settled);
+    else await settled;
   }
 
   async function start(flow) {
@@ -131,11 +153,24 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
     return setFlow(formPage('login', next.csrf), next.token);
   }
 
-  async function login(key, form) {
+  async function login(key, form, request) {
     const email = form.get('email').trim();
     const password = form.get('password');
     form.delete('password');
-    if (!email || email.length > 254 || !password || !claim(key, 'login')) return empty(403);
+    const claimed = email && email.length <= 254 && password && claim(key, 'login');
+    if (!claimed) return empty(403);
+    if (quota) {
+      let admission;
+      try {
+        admission = await quota.login(request, email);
+      } catch {
+        admission = null;
+      }
+      if (admission !== true || !transaction(tx => current(tx, key, claimed))) {
+        retire(key, claimed);
+        return admission instanceof Response ? admission : empty(503);
+      }
+    }
     const pending = await adapter.open({ email, password });
     if (!pending?.handle || !pending.id || pending.totp !== true) return empty(401);
     let next;
@@ -146,7 +181,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
       const expires = now() + fiveMinutes;
       if (await provider.put(next.key, pending.handle, expires) !== true) return empty(503);
       committed = transaction(tx => {
-        if (now() >= expires || !finish(tx, key)) return false;
+        if (now() >= expires || !finish(tx, key, claimed)) return false;
         tx.insert(next.key, { binding, expires, revision: 0 });
         return true;
       });
@@ -168,10 +203,31 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
   async function confirm(key, token, form) {
     const code = form.get('code');
     form.delete('code');
-    const binding = /^[0-9]{6}$/.test(code) && claim(key, 'totp');
-    if (!binding) return empty(403);
+    const claimed = /^[0-9]{6}$/.test(code) && claim(key, 'totp');
+    if (!claimed) return empty(403);
     const handle = await provider.take(key);
     if (!handle) return empty(401);
+    if (quota) {
+      let admission;
+      let matched = false;
+      try {
+        admission = await quota.mfa(handle, async subject => {
+          const binding = 'totp:' + await hash(token + ':' + subject);
+          matched = claimed.binding === binding && transaction(tx => current(tx, key, claimed));
+          return matched;
+        });
+      } catch {
+        admission = null;
+      }
+      if (admission !== true || !matched || !transaction(tx => current(tx, key, claimed))) {
+        try {
+          retire(key, claimed);
+        } finally {
+          await closePending(handle);
+        }
+        return admission instanceof Response ? admission : empty(503);
+      }
+    }
     let bound;
     let created = false;
     let issued = false;
@@ -180,12 +236,12 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
       if (await adapter.confirmTotp(handle, code) !== true) return empty(401);
       async function verify() {
         const identity = await adapter.verifyIdentity(handle);
-        if (!identity || binding !== 'totp:' + await hash(token + ':' + identity.id)) return null;
+        if (!identity || claimed.binding !== 'totp:' + await hash(token + ':' + identity.id)) return null;
         return identity;
       }
       if (sessionPort) {
         transferred = true;
-        const response = await sessions.issue(handle, verify, () => transaction(tx => finish(tx, key)));
+        const response = await sessions.issue(handle, verify, () => transaction(tx => finish(tx, key, claimed)));
         return authenticated(response);
       }
       const pending = privateSessions({
@@ -198,7 +254,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
         },
         transaction(work) {
           return transaction(tx => {
-            if (!finish(tx, key)) throw new Error('expired');
+            if (!finish(tx, key, claimed)) throw new Error('expired');
             return work(tx);
           });
         },
@@ -229,12 +285,12 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
       const url = new URL(request.url);
       const source = request.headers.get('origin');
       const site = request.headers.get('sec-fetch-site');
-      if (url.origin !== origin || url.search || url.hash || (source && source !== origin)
+      if (url.origin !== origin || url.search || url.hash || (source !== null && source !== origin)
           || (site && site !== 'same-origin' && site !== 'none')) return empty(403);
       const header = request.headers.get('cookie') ?? '';
       const flow = cookie(header, flowName);
       const session = cookie(header, sessionName);
-      if (flow === false || session === false) return empty(403);
+      if (flow === false || session === false || (flow && session)) return empty(403);
       if (await provider.expire(now()) !== true) return empty(503);
       if (request.method === 'GET' && url.pathname === '/') {
         if (!session) return await start(flow);
@@ -242,6 +298,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
         if (!sessionPort && result.status === 401) await close(await hash(session)).catch(() => false);
         if (result.status !== 200) return result;
         const { role } = await result.json();
+        if (role !== 'admin' && quota) return empty(401);
         return formPage('logout', await hash('logout:' + session), role);
       }
       if (request.method !== 'POST' || source !== origin) return empty(403);
@@ -254,10 +311,18 @@ export function createAccess({ transaction, adapter, provider, sessionPort, now 
       if (action === 'logout') {
         const { response, settled } = await sessions.revoke(header);
         if (settled && waitUntil) waitUntil(settled);
+        const html = request.headers.get('accept')?.split(',').some(value => value.trim() === 'text/html');
+        if (response.status === 204 && response.headers.has('set-cookie') && html) {
+          // Only the local session is closed. Never claim remote acknowledgement.
+          const redirect = empty(303);
+          redirect.headers.set('Location', '/');
+          redirect.headers.set('Set-Cookie', response.headers.get('Set-Cookie'));
+          return redirect;
+        }
         return response;
       }
       const key = 'flow:' + await hash(token);
-      return action === 'login' ? await login(key, form) : await confirm(key, token, form);
+      return action === 'login' ? await login(key, form, request) : await confirm(key, token, form);
     } catch {
       return empty(503);
     }
