@@ -10,7 +10,8 @@ import {
   ChevronLeft, MapPin, Clock, GraduationCap, Plus, DollarSign, X, ArrowRight
 } from "lucide-react";
 import Link from "next/link";
-import { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
+import { loadCatalog } from '@/lib/catalog-export';
+import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
 
 // Componente Skeleton para Feedback Inmediato
 const ComparisonSkeleton = () => (
@@ -77,6 +78,11 @@ export default function CompareContent() {
     const fetchCourses = async () => {
       try {
         setLoading(true);
+        if (catalogoEstatico) {
+          const catalog = await loadCatalog();
+          setCourses(catalog.filter(entry => ids.includes(entry.course.id)).map(entry => entry.display));
+          return;
+        }
         const queryIds = ids.join(',');
         const headers = { 'apikey': SUPABASE_PUBLISHABLE_KEY };
         const [response, institutionsResponse, categoriesResponse] = await Promise.all([

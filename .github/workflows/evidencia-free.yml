@@ -1,0 +1,102 @@
+name: Evidencia de lectura Free
+
+'on':
+  push:
+    branches: [develop]
+
+permissions: {}
+
+jobs:
+  lectura-free:
+    if: >-
+      github.event_name == 'push' && github.repository == 'romelhc95/studiamatch' &&
+      github.repository_id == '1510608913' && github.ref == 'refs/heads/develop' &&
+      github.ref_protected && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    environment:
+      name: certificacion
+      deployment: false
+    steps:
+      - name: Verificar lectura anónima y relaciones
+        shell: bash
+        env:
+          CERT_FREE_PUBLICABLE: ${{ vars.CERT_FREE_PUBLICABLE }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { appendFileSync } from 'node:fs';
+
+          const origin = 'https://aqrldlmlszjtgpqiegaa.supabase.co/rest/v1/';
+          const pin = 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8';
+          const key = process.env.CERT_FREE_PUBLICABLE;
+          const sha = process.env.GITHUB_SHA;
+          const validSha = typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
+          const uuid = value => typeof value === 'string' &&
+            /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
+          const check = condition => { if (!condition) throw new Error('Lectura rechazada'); };
+
+          async function read(table, fields) {
+            const url = origin + table + '?select=' + fields.join(',') + '&order=id.asc';
+            const response = await fetch(url, {
+              method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store',
+              signal: AbortSignal.timeout(8000),
+              headers: { apikey: key, Prefer: 'count=exact', Accept: 'application/json' },
+            });
+            check(response.status === 200 && response.url === url && !response.redirected &&
+              response.headers.get('content-type')?.split(';')[0].trim() === 'application/json');
+            const parts = [];
+            let size = 0;
+            for await (const part of response.body) {
+              size += part.length;
+              check(size <= 256 * 1024);
+              parts.push(part);
+            }
+            const rows = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)));
+            check(Array.isArray(rows) && rows.length <= 1000);
+            const range = rows.length ? '0-' + (rows.length - 1) + '/' + rows.length : '*/0';
+            check(response.headers.get('content-range') === range);
+            const ids = new Set();
+            for (const row of rows) {
+              check(row && Object.keys(row).length === fields.length &&
+                fields.every(field => Object.hasOwn(row, field)) && uuid(row.id) && !ids.has(row.id));
+              ids.add(row.id);
+            }
+            return { rows, ids };
+          }
+
+          let result = 'Rechazada';
+          let counts = '';
+          try {
+            check(validSha && typeof key === 'string' && /^sb_publishable_[A-Za-z0-9_-]{20,128}$/.test(key) &&
+              createHash('sha256').update(key).digest('hex') === pin);
+            const courses = await read('courses_public_effective', ['id', 'institution_id', 'category_id']);
+            const institutions = await read('institutions', ['id']);
+            const categories = await read('categories', ['id']);
+            for (const row of courses.rows) {
+              check(institutions.ids.has(row.institution_id) &&
+                (row.category_id === null || categories.ids.has(row.category_id)));
+            }
+            result = 'Verificada';
+            counts = [
+              'Filas de la vista pública: ' + courses.rows.length,
+              'Instituciones: ' + institutions.ids.size,
+              'Categorías: ' + categories.ids.size,
+              'Aprobación editorial: no evaluada',
+            ].map(line => '- ' + line).join('\n');
+          } catch {
+            process.exitCode = 1;
+          }
+          try {
+            appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+              '## Lectura anónima Free',
+              '- Estado: ' + result,
+              '- SHA: ' + (validSha ? sha : 'no disponible'),
+              '- Hora UTC: ' + new Date().toISOString(),
+              counts,
+              '',
+            ].join('\n'));
+          } catch {
+            process.exitCode = 1;
+          }
+          NODE

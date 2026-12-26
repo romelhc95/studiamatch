@@ -5,13 +5,36 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
 const supabasePublishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 const h3MockUrl = process.env.NEXT_PUBLIC_H3_MOCK_URL?.trim();
 const isLocalMock = Boolean(h3MockUrl);
+const catalogoEnsayo = process.env.NEXT_PUBLIC_CATALOGO_ENSAYO
+  ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_ENSAYO) as {
+    courses: (Course & { institution_id: string })[];
+    institution: { id: string; name: string; slug: string };
+    category: { id: string; name: string };
+  }
+  : null;
 
-if (!supabaseUrl) {
+const catalogoFree = process.env.NEXT_PUBLIC_CATALOGO_FREE
+  ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_FREE) as {
+    courses: (Course & { institution_id: string })[];
+    institutions: { id: string; name: string; slug: string }[];
+    categories: { id: string; name: string }[];
+  }
+  : null;
+
+export const catalogoEstatico = catalogoEnsayo
+  ? { courses: catalogoEnsayo.courses, institutions: [catalogoEnsayo.institution], categories: [catalogoEnsayo.category] }
+  : catalogoFree;
+if (catalogoEstatico && ((catalogoEnsayo && catalogoFree) || process.env.NEXT_PUBLIC_CERTIFICACION !== 'true' ||
+    supabaseUrl || supabasePublishableKey || h3MockUrl)) {
+  throw new Error('Configuración de catálogo estático incompatible');
+}
+
+if (!catalogoEstatico && !supabaseUrl) {
   throw new Error("Missing required environment variable NEXT_PUBLIC_SUPABASE_URL.");
 }
 
 if (
-  !isLocalMock && (
+  !catalogoEstatico && !isLocalMock && (
     !supabasePublishableKey?.startsWith("sb_publishable_") ||
     supabasePublishableKey.length <= "sb_publishable_".length
   )
@@ -30,11 +53,11 @@ if (h3MockUrl) {
   }
 }
 
-export const SUPABASE_URL = h3MockUrl || supabaseUrl;
+export const SUPABASE_URL = h3MockUrl || supabaseUrl || '';
 export const SUPABASE_PUBLISHABLE_KEY = supabasePublishableKey || "local-publishable-key";
 
 // The server catalog only uses fetch. Node 20 has no native WebSocket for Realtime.
-export const supabaseBrowserClient = typeof window === "undefined" ? null : createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+export const supabaseBrowserClient = catalogoEstatico || typeof window === "undefined" ? null : createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   global: { fetch: createApiKeyOnlyFetch(SUPABASE_PUBLISHABLE_KEY, fetch) },
   auth: {
     flowType: 'pkce',

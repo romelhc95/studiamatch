@@ -68,6 +68,6 @@ export function formPage(action, csrf, role) {
     'Content-Security-Policy': "default-src 'none'; style-src 'sha256-Smr0xWA51b71VxHCPz+Zf2vviYk0dld8T1oX+9PH0q4='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
     'X-Robots-Tag': 'noindex, nofollow',
     'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
+    'Referrer-Policy': 'same-origin',
   } });
 }
