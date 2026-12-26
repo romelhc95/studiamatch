@@ -3,13 +3,14 @@ import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkDeployment } from './migraciones.mjs';
 import { assemblePro } from './produccion-ensamble.mjs';
 
 const web = fileURLToPath(new URL('../', import.meta.url));
 const urlPin = 'de15fabd5061bc999401c2e91bd7c5a52573c0220732fbe6c45647a817dfda55';
 const keyPin = '996ae5c19e4e2071e6041e80bce773b1a5c572320d1cb0ce88f96ba0c0607a93';
 const digest = value => createHash('sha256').update(value,'utf8').digest('hex');
-const git = (...args) => execFileSync('git', args, { cwd:web, encoding:'utf8' }).trim();
+const git = (...args) => execFileSync('git', args, { cwd:web, encoding:'utf8', stdio:['ignore','pipe','ignore'] }).trim();
 
 function verifyCheckout(profile) {
   if (git('symbolic-ref','--short','HEAD') !== 'main' || git('rev-parse','HEAD') !== profile.sha ||
@@ -55,12 +56,19 @@ export async function buildPro(options) {
     throw new Error('Origen Pro discordante');
   }
   verifyCheckout(profile);
+  const schema = checkDeployment('main',profile.sha,profile.tree,process.env);
+  function confirmSchema() {
+    verifyCheckout(profile);
+    if (JSON.stringify(checkDeployment('main',profile.sha,profile.tree,process.env)) !== JSON.stringify(schema)) {
+      throw new Error('Historial Pro modificado');
+    }
+  }
   return assemblePro({
     parent, anchor, profile, input, evidence, pins:{url:urlPin,key:keyPin,evidence:evidencePin},
-    clock:Date.now, send:fetch, build:compile,
+    clock:Date.now, send:fetch, build:compile, confirmSchema,
     async recheck() {
       const current = await recheck();
-      verifyCheckout(profile);
+      confirmSchema();
       return current;
     },
   });

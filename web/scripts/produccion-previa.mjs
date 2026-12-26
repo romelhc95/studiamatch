@@ -23,12 +23,16 @@ function source(pair) {
 }
 
 function verifyCI(profile, ci) {
-  shape(ci, ['runCount', 'run', 'jobCount', 'job'], 'evidencia CI');
-  const { run, job } = ci;
+  shape(ci, ['runCount', 'run', 'jobCount', 'job', 'migration'], 'evidencia CI');
+  const { run, job, migration } = ci;
   shape(run, ['repository', 'headRepository', 'path', 'event', 'branch', 'sha', 'id',
     'attempt', 'status', 'conclusion'], 'ejecución CI');
   shape(job, ['name', 'runId', 'attempt', 'sha', 'id', 'status', 'conclusion'], 'job CI');
-  check(ci.runCount === 1 && ci.jobCount === 1 &&
+  shape(migration, ['name', 'runId', 'attempt', 'sha', 'id', 'status', 'conclusion'], 'job de migraciones');
+  check(ci.runCount === 1 && ci.jobCount === 2 &&
+    migration.name === 'migraciones-pro' && migration.runId === run.id && migration.attempt === run.attempt &&
+    migration.sha === run.sha && positive(migration.id) && migration.id !== job.id &&
+    migration.status === 'completed' && migration.conclusion === 'success' &&
     run.repository === profile.repository && run.headRepository === profile.repository &&
     run.path === '.github/workflows/catalogo.yml' && run.event === 'push' &&
     run.branch === 'main' && run.sha === profile.sha && run.id === profile.run &&
