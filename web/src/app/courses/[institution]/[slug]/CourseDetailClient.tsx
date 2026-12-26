@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { loadCatalog } from '@/lib/catalog-export';
-import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS } from "@/lib/supabase";
+import { catalogoEstatico, catalogoPro, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS } from "@/lib/supabase";
 import CoursePublicRenderer, { type PublicCourse, type CoursePublicTab } from "@/components/courses/CoursePublicRenderer";
 
 export default function CourseDetailClient({ institutionSlug, courseSlug }: { institutionSlug: string; courseSlug: string }) {
@@ -18,6 +18,7 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
 
   useEffect(() => {
     try {
+      if (catalogoPro) localStorage.removeItem("StudIAMatch_courses_cache");
       const saved = localStorage.getItem("StudIAMatch_compare_list");
       if (saved) {
         const parsed: unknown = JSON.parse(saved);
@@ -62,6 +63,8 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
           const catalog = await loadCatalog();
           const selected = catalog.find(entry => entry.route.institution === institutionSlug && entry.route.slug === courseSlug);
           if (!selected) {
+            setCourse(null);
+            setRelatedCourses([]);
             setErrorInfo('Ficha no disponible en el catálogo.');
             return;
           }
