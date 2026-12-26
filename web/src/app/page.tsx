@@ -12,9 +12,11 @@ export const metadata: Metadata = {
     type: "website",
     locale: "es_PE",
   },
-  alternates: {
-    canonical: "https://studiamatch.com",
-  },
+  ...(process.env.NEXT_PUBLIC_CERTIFICACION === "true" ? {} : {
+    alternates: {
+      canonical: "https://studiamatch.com",
+    },
+  }),
 };
 
 export default async function Home() {
