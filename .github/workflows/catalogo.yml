@@ -10,11 +10,55 @@ permissions:
   contents: read
 
 jobs:
-  catalogo-ci:
-    name: catalogo-ci
+  migraciones:
+    name: migraciones-${{ (github.base_ref || github.ref_name) == 'develop' && 'free' || 'pro' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20.20.2'
+
+      - name: Probar el control de versiones y destinos
+        run: node --test tests/catalogo/migraciones.test.mjs
+
+      - name: Validar historial y autorización del destino
+        env:
+          TARGET_BRANCH: ${{ github.base_ref || github.ref_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MIGRACIONES_FREE: ${{ vars.MIGRACIONES_FREE }}
+          MIGRACIONES_FREE_SHA256: ${{ vars.MIGRACIONES_FREE_SHA256 }}
+          MIGRACIONES_PRO: ${{ vars.MIGRACIONES_PRO }}
+          MIGRACIONES_PRO_SHA256: ${{ vars.MIGRACIONES_PRO_SHA256 }}
+        run: node web/scripts/migraciones.mjs
+
+      - name: Probar el contrato editorial en PostgreSQL 17 sin red
+        shell: bash
+        run: |
+          docker run --rm --network=none --user=postgres --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/db,dst=/lab/db,readonly" \
+            --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh
+
+  catalogo-ci:
+    name: catalogo-ci
+    needs: migraciones
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Exigir migraciones aprobadas
+        env:
+          RESULTADO: ${{ needs.migraciones.result }}
+        run: test "$RESULTADO" = success
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -37,16 +81,6 @@ jobs:
 
       - name: Probar el análisis de duración
         run: node --test tests/h3_duration_parser.test.mjs
-
-      - name: Probar el contrato editorial en PostgreSQL 17 sin red
-        shell: bash
-        run: |
-          docker run --rm --network=none --user=postgres --read-only \
-            --cap-drop=ALL --security-opt=no-new-privileges \
-            --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
-            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
-            --mount "type=bind,src=$GITHUB_WORKSPACE/db/h2,dst=/lab/db/h2,readonly" \
-            --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh
 
       - name: Instalar Playwright Core para el catálogo
         working-directory: tests/catalogo
