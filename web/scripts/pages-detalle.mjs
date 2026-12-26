@@ -23,17 +23,116 @@ async function hash(bytes) {
 }
 
 function reply(status, body, type, extra = {}) {
-  return new Response(body, { status, headers: { ...headers, 'Content-Type': type + '; charset=utf-8', ...extra } });
+  const contentType = /^(?:text\/|application\/javascript)/.test(type) ? type + '; charset=utf-8' : type;
+  return new Response(body, { status, headers: { ...headers, 'Content-Type': contentType, ...extra } });
 }
 
-async function missing(path, empty, head) {
-  if (head || path.endsWith('.txt')) return reply(404, head ? null : 'No disponible', 'text/plain');
-  const script = empty ? '<script>' + cleanup + '</script>' : '';
-  const csp = empty ? "script-src 'sha256-" + btoa(String.fromCharCode(...new Uint8Array(
-    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(cleanup))))) + "'" : "script-src 'none'";
-  return reply(404, '<!doctype html><html lang="es"><meta charset="utf-8"><title>No disponible</title>' +
-    '<main><h1>Programa no disponible</h1><a href="/">Volver al catálogo</a></main>' + script + '</html>',
+async function missing(path, empty, head, status = 404) {
+  if (head || path.endsWith('.txt')) return reply(status, head ? null : 'No disponible', 'text/plain');
+  const action = status === 503 ? '(' + keepReferences.toString() + ')()' : empty ? cleanup : '';
+  const script = action ? '<script>' + action + '</script>' : '';
+  const csp = action ? "script-src 'sha256-" + btoa(String.fromCharCode(...new Uint8Array(
+    await crypto.subtle.digest('SHA-256', new TextEncoder().encode(action))))) + "'" : "script-src 'none'";
+  const title = status === 503 ? 'No se pudo confirmar la vigencia del catálogo' : 'Programa no disponible';
+  return reply(status, '<!doctype html><html lang="es"><meta charset="utf-8"><title>No disponible</title>' +
+    '<main><h1>' + title + '</h1><a href="/">Volver al catálogo</a></main>' + script + '</html>',
     'text/html', { 'Content-Security-Policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; " + csp });
+}
+
+// Keep only identifiers on uncertainty. Filter by a verified selection only on a fresh page.
+export function keepReferences(approved) {
+  try {
+    localStorage.removeItem('StudIAMatch_courses_cache');
+    const key = 'StudIAMatch_compare_list';
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) return;
+    const refs = [];
+    for (const row of list) {
+      const id = typeof row === 'string' ? row : row?.id;
+      if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(id) ||
+          (approved && !approved.includes(id)) || refs.some(item => item.id === id)) continue;
+      refs.push({ id });
+      if (refs.length === 3) break;
+    }
+    localStorage.setItem(key, JSON.stringify(refs));
+  } catch {}
+}
+
+// Inline at the beginning of the verified HTML, before hydration.
+export function expireCatalog(until, approved, keep = () => {}) {
+  const page = document.documentElement;
+  const start = performance.now();
+  const remaining = until - Date.now();
+  let suspended = false;
+  let blocked = false;
+
+  function hide() {
+    page.style.setProperty('display', 'none', 'important');
+    suspended = true;
+  }
+
+  function timeLeft() {
+    return Math.min(until - Date.now(), remaining - (performance.now() - start));
+  }
+
+  function close(retry) {
+    blocked = true;
+    hide();
+    keep();
+    if (document.createElement) {
+      if (typeof window !== 'undefined') window.stop();
+      const message = document.createElement('main');
+      const title = document.createElement('h1');
+      title.textContent = 'No se pudo confirmar la vigencia del catálogo';
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = 'Volver a intentar';
+      button.addEventListener('click', () => location.reload());
+      message.append(title, button);
+      page.replaceChildren(message);
+      page.style.setProperty('display', 'block', 'important');
+    }
+    if (retry) {
+      try {
+        const key = 'StudIAMatch_certificacion_reintento';
+        if (sessionStorage.getItem(key) !== String(until)) {
+          sessionStorage.setItem(key, String(until));
+          location.reload();
+          return;
+        }
+      } catch {}
+    }
+  }
+
+  function check() {
+    if (blocked) return;
+    const left = timeLeft();
+    if (!(left > 0)) return close(true);
+    setTimeout(check, Math.min(left, 2147483647));
+  }
+
+  function resume() {
+    if (!blocked && suspended) {
+      if (!(timeLeft() > 0)) return close(true);
+      blocked = true;
+      location.reload();
+    }
+  }
+
+  if (!(remaining > 0)) return close(false);
+  keep(approved);
+  addEventListener('pagehide', hide);
+  addEventListener('pageshow', event => {
+    if (event.persisted) hide();
+    resume();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hide();
+    else resume();
+  });
+  check();
 }
 
 export function createDetailWorker(manifest, pin, clock = Date.now) {
@@ -43,7 +142,8 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
       const unavailable = () => reply(503, head ? null : 'No disponible', 'text/plain');
       try {
         const url = new URL(request.url);
-        if (url.protocol !== 'https:' || !hosts.has(url.host) || url.username || url.password ||
+        if (url.protocol !== 'https:' || (!hosts.has(url.host) && url.host !== manifest.host) ||
+            url.username || url.password ||
             (!head && request.method !== 'GET')) return reply(403, null, 'text/plain');
         if (await hash(new TextEncoder().encode(JSON.stringify(manifest))) !== pin ||
             env?.CERT_PERIMETRO !== 'verificado' || env.CERTIFICACION_MODO !== manifest.mode) return unavailable();
@@ -52,18 +152,23 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
         if (trial ? lease !== null || env.CERT_FREE_PERMISO_SHA256 || env.CERT_FREE_VERSION :
             manifest.mode !== 'free' || !lease || env.CERT_FREE_PERMISO_SHA256 !== lease.pin ||
             env.CERT_FREE_VERSION !== lease.version) return unavailable();
-        const path = url.pathname.replace(/\/index\.html$/, '/').replace(/^\/courses\/([a-z0-9-]+)\/([a-z0-9-]+)$/, '/courses/$1/$2/');
+        const path = url.pathname.replace(/%5B/gi, '[').replace(/%5D/gi, ']')
+          .replace(/\/index\.html$/, '/')
+          .replace(/^\/(compare|courses|terminos|privacidad|404|_not-found)$/, '/$1/')
+          .replace(/^\/courses\/([a-z0-9-]+)\/([a-z0-9-]+)$/, '/courses/$1/$2/');
         const asset = Object.hasOwn(assets, path) ? assets[path] : null;
         const current = () => {
           const now = clock();
           if (!Number.isSafeInteger(now) || (!trial && !(lease.from <= now && now < lease.until))) return 503;
           if (!asset) return 404;
           if (trial) return 200;
-          if (!asset.window || now >= asset.window.until) return 503;
-          return validStart(asset.window.start, asset.window.zone, now) ? 200 : 404;
+          if (asset.window && now >= asset.window.until) return 503;
+          if (asset.window && !validStart(asset.window.start, asset.window.zone, now)) return 404;
+          return now < lease.deadline ? 200 : 503;
         };
         const status = current();
-        if (status === 404) return missing(path, !trial && Object.keys(assets).length === 0, head);
+        if (status === 404) return missing(path, !trial && manifest.empty, head);
+        if (status === 503 && asset?.type === 'text/html') return missing(path, false, head, 503);
         if (status !== 200 || !env.ASSETS?.fetch) return unavailable();
         const source = new Request(url.origin + path, { redirect: 'manual', cache: 'no-store',
           headers: { 'Cache-Control': 'no-cache, no-store', 'Accept-Encoding': 'identity' } });
@@ -72,7 +177,7 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
             response.headers.has('Set-Cookie')) return unavailable();
         const bytes = await response.arrayBuffer();
         if (bytes.byteLength !== asset.length || await hash(bytes) !== asset.sha256 || current() !== 200) return unavailable();
-        return reply(200, head ? null : bytes, path.endsWith('/') ? 'text/html' : 'text/plain');
+        return reply(200, head ? null : bytes, asset.type);
       } catch {
         return unavailable();
       }

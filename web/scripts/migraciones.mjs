@@ -1,3 +1,4 @@
+import { change, targetPlan, deltaFor } from '../../db/ejecutor.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
@@ -27,6 +28,7 @@ function git(...args) {
 export function plan(list, read, initial = false) {
   const files = new Set(list.filter(path => path.startsWith('db/') || path.startsWith('supabase/') ||
     (/\.sql$/i.test(path) && !path.startsWith('tests/pg17/'))));
+  files.delete('db/ejecutor.mjs');
   check(files.delete(predecessor) && digest(read(predecessor)) === baseline, 'H2 histórico modificado');
   const raw = files.delete(manifest) ? read(manifest) : null;
   check(raw !== null || initial, 'falta historial');
@@ -34,19 +36,25 @@ export function plan(list, read, initial = false) {
   check(data.format === 1 && Array.isArray(data.migrations) && data.migrations.length <= 100 &&
     Object.keys(data).length === 2, 'manifiesto inválido');
   let previous = '';
+  const tables = new Set();
   for (const item of data.migrations) {
     const {version, up, down} = item;
     check(Object.keys(item).length === 3 && typeof version === 'string' &&
       /^\d{14}_[a-z][a-z0-9_]{0,47}$/.test(version) && version.slice(0,14) > previous,
       'versión duplicada o fuera de orden');
     previous = version.slice(0,14);
+    const bodies = [];
     for (const [file, pin] of [[version+'.sql',up],[version+'.down.sql',down]]) {
       const path = 'db/migrations/' + file;
       check(files.delete(path), 'falta SQL versionado');
       const body = read(path);
+      bodies.push(body);
       check(!/\b(?:begin|commit|rollback|savepoint|end|abort|prepare|execute|revoke|grant)\b/i.test(body), 'control transaccional o privilegios fuera de alcance');
       check(body.trim() && !body.includes('\\') && digest(body) === pin, 'SQL o huella inválidos');
     }
+    const {table} = change(item,...bodies);
+    check(!tables.has(table),'objeto duplicado');
+    tables.add(table);
   }
   check(files.size === 0, 'SQL sin historial');
   return data.migrations;
@@ -56,15 +64,21 @@ export function verifyHistory(branch, commit, tree, old, entries, env, now = Dat
   check(Object.hasOwn(targets, branch) && sha.test(commit) && sha.test(tree), 'destino o revisión inválidos');
   check(JSON.stringify(entries.slice(0,old.length)) === JSON.stringify(old), 'historial reescrito');
   if (!entries.length) return {mode:'h2-sin-migraciones', schema:baseline};
-  const schema = digest(JSON.stringify([baseline,entries]));
+  const schema = deltaFor(baseline,entries);
   const [name, origin] = targets[branch];
   const raw = env['MIGRACIONES_'+name];
   check(raw && digest(raw) === env['MIGRACIONES_'+name+'_SHA256'], 'sin evidencia independiente');
   const receipt = JSON.parse(raw);
   const pending = review && old.length < entries.length;
+  const target = targetPlan(branch,entries);
+  const revision = review && !pending
+    ? sha.test(receipt.commit) && sha.test(receipt.tree)
+    : receipt.commit === commit && receipt.tree === tree;
   check(receipt.repository === 1510608913 && receipt.branch === branch && receipt.origin === origin &&
-    receipt.commit === commit && receipt.tree === tree && receipt.schema === schema &&
-    receipt.approved === true && receipt.compatible === true && receipt.applied === !pending &&
+    revision && receipt.schema === schema && receipt.baseline === target.baseline &&
+    receipt.compatible === true && receipt.applied === !pending &&
+    (pending ? receipt.phase === 'review' && receipt.reviewed === true && !Object.hasOwn(receipt,'approved')
+      : receipt.phase === 'applied' && receipt.approved === true) &&
     Number.isSafeInteger(receipt.issuedAt) && Number.isSafeInteger(receipt.expiresAt) &&
     receipt.issuedAt <= now && now < receipt.expiresAt &&
     JSON.stringify(receipt.history) === JSON.stringify(pending ? old : entries), 'historial, aprobación o vigencia discordantes');
@@ -73,7 +87,8 @@ export function verifyHistory(branch, commit, tree, old, entries, env, now = Dat
     check(free && digest(free) === env.MIGRACIONES_FREE_SHA256, 'sin constancia Free');
     const prior = JSON.parse(free);
     verifyHistory('develop',prior.commit,prior.tree,old,entries,env,now);
-    check(prior.issuedAt <= receipt.issuedAt, 'orden Free/Pro inválido');
+    check(prior.issuedAt <= receipt.issuedAt && receipt.freeReceipt === digest(free),
+      'orden Free/Pro inválido');
   }
   return {mode:name, schema, receipt:digest(raw), freeReceipt:branch === 'main' ? digest(env.MIGRACIONES_FREE) : null};
 }
@@ -111,7 +126,7 @@ export function checkCI(env) {
   check(old.length || next.length === 0 || git('ls-tree',base,'--',manifest).trim(), 'falta historial previo');
   const tree = git('rev-parse','HEAD^{tree}').trim();
   const result = verifyHistory(branch,head,tree,old,next,env,Date.now(),event === 'pull_request');
-  return {branch, head, tree, versions:next.length, ...result};
+  return {branch, head, tree, plan:targetPlan(branch,next), added:next.length-old.length, ...result};
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

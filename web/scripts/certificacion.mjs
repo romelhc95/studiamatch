@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { checkDeployment } from './migraciones.mjs';
-import { validStart } from './pages-detalle.mjs';
+import { validStart, expireCatalog, keepReferences } from './pages-detalle.mjs';
 import { readH2 } from '../src/lib/catalog-h2.cjs';
 import { cpSync, mkdtempSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
@@ -301,16 +301,58 @@ export function verifyExport(folder, catalog, commit) {
 const detailFiles = ['index.html', 'index.txt', '__next._full.txt', '__next._tree.txt',
   '__next.courses.$d$institution.$d$slug.__PAGE__.txt'];
 
+// The earliest civil boundary is found in the institution's zone, including DST transitions.
+function deadline(permit, now) {
+  let end = utc(permit.until);
+  for (const grant of permit.approved) {
+    end = Math.min(end, utc(grant.fg3.until), utc(grant.decision.until));
+    if (!validStart(grant.start, grant.zone, end - 1)) {
+      let low = now;
+      let high = end;
+      while (high - low > 1) {
+        const mid = low + Math.floor((high - low) / 2);
+        if (validStart(grant.start, grant.zone, mid)) low = mid;
+        else high = mid;
+      }
+      end = high;
+    }
+  }
+  return end;
+}
+
+export function prepareExport(folder, catalog, id, env, now = Date.now()) {
+  const files = verifyExport(folder, catalog, env.CF_PAGES_COMMIT_SHA);
+  if (catalog.routes.size) {
+    const until = deadline(freeConfig(env, now), now);
+    const ids = JSON.stringify(catalog.selected.courses.map(({id}) => id)).replaceAll('<', '\\u003c');
+    for (const [name, bytes] of files) {
+      if (!name.endsWith('.html')) continue;
+      const approved = name === 'index.html' ? ids : 'undefined';
+      const script = '<script>(' + expireCatalog.toString() + ')(' + until + ',' + approved + ',' +
+        keepReferences.toString() + ')</script>';
+      const html = bytes.toString();
+      requireValid(html.split('<head>').length === 2, 'Cabecera de export ambigua');
+      const guarded = Buffer.from(html.replace('<head>', '<head>' + script));
+      requireValid(guarded.length <= 25 * 1024 * 1024, 'Tamaño no admitido');
+      writeFileSync(join(folder, name), guarded);
+      files.set(name, guarded);
+    }
+  }
+  return { files, artifacts:detailArtifacts(files, catalog, id, env, now) };
+}
+
 export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
   requireValid(catalog.selected, 'Solo catálogo Free');
   const permit = freeConfig(env, now);
   const mode = 'free';
+  validatePages(env);
+  const host = new URL(env.CF_PAGES_URL).host;
   const prefix = 'certificacion-' + env.CF_PAGES_COMMIT_SHA + '-';
   requireValid(env.CERTIFICACION_MODO === mode && id.startsWith(prefix) &&
     /^[a-f0-9-]{36}$/.test(id.slice(prefix.length)), 'Versión de fichas discordante');
   const lease = {
     pin: env.CERT_FREE_PERMISO_SHA256, version: String(permit.version),
-    from: utc(permit.since), until: utc(permit.until),
+    from: utc(permit.since), until: utc(permit.until), deadline:deadline(permit, now),
   };
   const assets = {};
   const remaining = new Set([...files.keys()].filter(file => file.startsWith('courses/') && file.split('/').length > 2));
@@ -326,16 +368,21 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
       const bytes = files.get(name);
       requireValid(remaining.delete(name) && bytes?.length, 'Recurso de ficha ausente');
       const path = '/' + base + (suffix === 'index.html' ? '' : suffix);
-      assets[path] = { length: bytes.length, sha256: sha(bytes), window };
+      assets[path] = { length: bytes.length, sha256: sha(bytes), window, type:types[extname(name)] };
     }
   }
   requireValid(!remaining.size && permit.approved.length === catalog.routes.size, 'Fichas fuera del manifiesto');
-  const manifest = JSON.stringify({ id, mode, lease, assets });
+  for (const [name, bytes] of files) {
+    if (name === '_headers' || (name.startsWith('courses/') && name.split('/').length > 2)) continue;
+    const path = ('/' + name).replace(/\/index\.html$/, '/');
+    const type = types[extname(name)];
+    requireValid(type && bytes.length && !Object.hasOwn(assets, path), 'Recurso común inválido');
+    assets[path] = { length: bytes.length, sha256:sha(bytes), type };
+  }
+  const manifest = JSON.stringify({ id, mode, host, lease, assets, empty:!catalog.routes.size });
   const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
   const worker = template + '\nexport default createDetailWorker(' + manifest + ", '" + sha(manifest) + "');\n";
-  const routes = JSON.stringify({ version: 1, include: ['/courses/*'],
-    exclude: ['/courses/', '/courses/index.html', '/courses/index.txt', '/courses/__next._full.txt',
-      '/courses/__next._tree.txt', '/courses/__next.courses.__PAGE__.txt'] });
+  const routes = JSON.stringify({ version: 1, include: ['/*'], exclude: [] });
   return { '_worker.js': worker, '_routes.json': routes };
 }
 
@@ -386,8 +433,7 @@ async function main() {
   const id = readFileSync(join(workspace, '.next/BUILD_ID'), 'utf8');
   requireValid(id.startsWith(target + '-' + commit + '-') && /^[a-f0-9-]{36}$/.test(id.slice(-36)), 'Build discordante');
   writeFileSync(join(stage, '_headers'), headers, { flag: 'wx' });
-  const files = verifyExport(stage, catalog, commit);
-  const artifacts = detailArtifacts(files, catalog, id, process.env);
+  const {files, artifacts} = prepareExport(stage, catalog, id, process.env);
   for (const [file, bytes] of Object.entries(artifacts)) writeFileSync(join(stage, file), bytes, { flag: 'wx' });
   await confirmFree(process.env, fetch, catalog.snapshot);
   const after = await verifyCI(process.env, fetch, undefined, { previous: before, budget });

@@ -19,5 +19,5 @@ stop() {
   -o "-c listen_addresses='' -k $root -p 55417 -c unix_socket_permissions=0700 -c shared_buffers=32MB -c jit=off"
 trap stop EXIT
 "$bin/psql" -X -v ON_ERROR_STOP=1 -f test.sql
-source ./migraciones.sh
+node ./migraciones.mjs
 echo "H2 PG17 confirmado"

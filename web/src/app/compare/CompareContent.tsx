@@ -81,8 +81,8 @@ export default function CompareContent() {
         if (catalogoEstatico) {
           const catalog = await loadCatalog();
           const selected = catalog.filter(entry => ids.includes(entry.course.id)).map(entry => entry.display);
-          if (catalogoPro) {
-            const allowed = selected.map(({ id, name }) => ({ id, name }));
+          if (catalogoPro || process.env.NEXT_PUBLIC_CATALOGO_FREE) {
+            const allowed = selected.map(({ id, name }) => process.env.NEXT_PUBLIC_CATALOGO_FREE ? { id } : { id, name });
             try {
               localStorage.removeItem('StudIAMatch_courses_cache');
               localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(allowed));
@@ -144,7 +144,8 @@ export default function CompareContent() {
     } else {
       router.push(returnUrl);
     }
-    localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(updatedCourses));
+    const stored = process.env.NEXT_PUBLIC_CATALOGO_FREE ? updatedCourses.map(({ id }) => ({ id })) : updatedCourses;
+    localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(stored));
   };
 
   const cheapestCourse = useMemo(() => {

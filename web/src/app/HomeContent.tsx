@@ -148,7 +148,8 @@ export default function HomeContent({ initialCourses, offline = false }: { initi
 
   useEffect(() => {
     if (isCompareInitialized) {
-      try { localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(compareList)); } catch {}
+      const stored = process.env.NEXT_PUBLIC_CATALOGO_FREE ? compareList.map(({ id }) => ({ id })) : compareList;
+      try { localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(stored)); } catch {}
     }
   }, [compareList, isCompareInitialized]);
 

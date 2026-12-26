@@ -23,7 +23,7 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
       if (saved) {
         const parsed: unknown = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          const valid = parsed.filter((item): item is { id: string; name: string } => Boolean(item && typeof item.id === "string" && typeof item.name === "string"));
+          const valid = parsed.filter((item): item is { id: string; name: string } => Boolean(item && typeof item.id === "string" && (process.env.NEXT_PUBLIC_CATALOGO_FREE || typeof item.name === "string")));
           // eslint-disable-next-line react-hooks/set-state-in-effect
           setCompareList(catalogoEstatico
             ? catalogoEstatico.courses.filter(c => valid.some(item => item.id === c.id)).map(({ id, name }) => ({ id, name })).slice(0, 3)
@@ -37,7 +37,10 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
   }, []);
 
   useEffect(() => {
-    if (compareInit) localStorage.setItem("StudIAMatch_compare_list", JSON.stringify(compareList));
+    if (compareInit) {
+      const stored = process.env.NEXT_PUBLIC_CATALOGO_FREE ? compareList.map(({ id }) => ({ id })) : compareList;
+      localStorage.setItem("StudIAMatch_compare_list", JSON.stringify(stored));
+    }
   }, [compareList, compareInit]);
 
   const toggleCompare = (selectedCourse: PublicCourse) => {
