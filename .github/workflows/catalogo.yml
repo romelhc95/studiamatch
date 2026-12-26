@@ -37,14 +37,18 @@ jobs:
           MIGRACIONES_PRO_SHA256: ${{ vars.MIGRACIONES_PRO_SHA256 }}
         run: node web/scripts/migraciones.mjs
 
-      - name: Probar el contrato editorial en PostgreSQL 17 sin red
+      - name: Simular migraciones y probar el contrato editorial en PostgreSQL 17 sin red
         shell: bash
         run: |
+          node_bin="$(command -v node)"
+          test "$node_bin" = "$RUNNER_TOOL_CACHE/node/20.20.2/x64/bin/node"
           docker run --rm --network=none --user=postgres --read-only \
             --cap-drop=ALL --security-opt=no-new-privileges \
             --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
             --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/db,dst=/lab/db,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/migraciones.mjs,dst=/lab/web/scripts/migraciones.mjs,readonly" \
+            --mount "type=bind,src=$node_bin,dst=/usr/local/bin/node,readonly" \
             --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh
 
   catalogo-ci:
