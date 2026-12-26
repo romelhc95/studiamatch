@@ -1,28 +1,37 @@
-# Admin · Certificación aislada
+# Admin · Acceso directo
 
-El módulo `worker.mjs` responde 503 en cada ruta y método. La página informa del cierre y usa una política CSP que permite exclusivamente su estilo local. HEAD devuelve las mismas cabeceras sin cuerpo. El módulo requiere cero bindings y cero dependencias.
+El Worker cerrado `worker.mjs` devuelve 503 sin cookies ni redirecciones. `certification.mjs` mantiene la referencia del cierre inicial de certificación. Los dos módulos de acceso de la tabla fijan su destino al importarse. Una petición solo puede coincidir con el origen HTTPS de su módulo.
 
-## Almacenamiento exclusivo de certificación
+| Entorno | Origen | Módulo | Descriptor | Proyecto |
+| --- | --- | --- | --- | --- |
+| Certificación | `https://admin-certificacion.studiamatch.com` | `certification-free.mjs` | `certification-free-quota.metadata.json` | Free |
+| Producción | `https://admin.studiamatch.com` | `production-pro.mjs` | `production-pro.metadata.json` | Pro |
 
-Para `studiamatch-admin-certificacion`, `certification.mjs` reexporta el Worker cerrado y la clase privada `AdminSession`. El paquete contiene solo `certification.mjs`, `worker.mjs` y `admin-session.mjs`. La propuesta `certification.metadata.json` define el único binding `ADMIN_SESSIONS` y la migración inicial SQLite. Mantener las vistas previas desactivadas en la configuración del subdominio. El Worker carece de rutas hacia la clase.
+El descriptor de certificación conserva su namespace existente. El de producción describe la creación inicial de su propio namespace SQLite en un Worker independiente. No reutilizar la migración inicial en actualizaciones. Cada contador privado debe estar vinculado exclusivamente al Worker previsto. Verificar el nombre y destino de cada binding por separado antes de habilitar. No incluir secretos en los descriptores.
 
-Cada objeto corresponde a una huella aleatoria de sesión. `issue(binding, expires)` acepta únicamente una huella SHA-256 y un vencimiento absoluto en milisegundos de hasta 30 minutos. `begin(binding)` entrega una revisión para la verificación privada y `confirm(binding, revision)` la consume una sola vez. El futuro servidor debe autenticar la identidad y revisar MFA, firma y cuota por separado.
+## Configuración de servidor
 
-La alarma elimina la huella, el plazo y la revisión al vencer. Cada operación comprueba también la hora. `revoke()` persiste el cierre antes de cancelar la alarma. La marca terminal impide reutilizar el objeto tras reinicio, revocación o caducidad. La base guarda únicamente metadatos de sesión. El transporte y la custodia de Auth requieren una integración posterior.
+| Control | Certificación | Producción |
+| --- | --- | --- |
+| Activación explícita con `true` | `ADMIN_CERTIFICATION_ENABLED` | `ADMIN_PRO_ENABLED` |
+| Origen HTTPS exacto | `ADMIN_CERTIFICATION_ORIGIN` | `ADMIN_PRO_ORIGIN` |
+| URL de Supabase sin barra final | `SUPABASE_FREE_URL` | `SUPABASE_PRO_URL` |
+| Clave publicable y huella SHA-256 | `SUPABASE_FREE_PUBLISHABLE_KEY`, `SUPABASE_FREE_PUBLISHABLE_KEY_SHA256` | `SUPABASE_PRO_PUBLISHABLE_KEY`, `SUPABASE_PRO_PUBLISHABLE_KEY_SHA256` |
+| Prefijo de materiales y vínculos | `ADMIN_` | `ADMIN_PRO_` |
 
-## Contrato de servidor para una posible activación
+Para cada prefijo se requieren `SESSIONS`, `QUOTA`, `RPC_SIGNING_KEY_ID`, `RPC_SIGNING_VALID_UNTIL`, `RPC_SIGNING_SECRET`, `SESSION_SECRET`, `QUOTA_SECRET` y `MATERIAL_SHA256`. El plazo es una fecha UTC finita. Los tres secretos son valores hexadecimales distintos de 64 caracteres. El custodio proporciona por separado la huella SHA-256 en hexadecimal de los bytes UTF-8 de `JSON.stringify([project, keyId, signing, session, quota])` para el proyecto previsto. No registrar los valores. La referencia y la huella de la clave publicable están fijadas en `targets.mjs`. La mezcla de entornos, ausencia, discordancia o caducidad bloquean el acceso.
 
-Los nombres siguientes describen la configuración futura, limitada a Supabase Free. Esta versión carece de un interruptor de activación. Cualquier apertura requiere una revisión del código y autorización independiente.
+El verificador de materiales comprueba la coherencia de cada conjunto. La independencia de la custodia y los vínculos efectivamente instalados requieren comprobación externa. Mantener la activación deshabilitada hasta acreditar el gateway firmado del proyecto, el contrato de rol activo, el dominio, los bindings y la cuota. Una política de acceso anterior al Worker puede impedir el ingreso directo.
 
-| Nombre propuesto | Requisito |
-| --- | --- |
-| `SUPABASE_FREE_URL` | Origen HTTPS del proyecto Free autorizado, validado en servidor. |
-| `SUPABASE_FREE_PUBLISHABLE_KEY` | Clave publicable del mismo proyecto para el cliente de sesión. |
-| `ADMIN_RPC_SIGNING_SECRET` | Secreto exclusivo del servidor para el puerto firmado de Free. |
+## Acceso y cierre
 
-El futuro servidor debe rechazar la configuración incompleta o de otro proyecto. Cada sesión necesita un cliente aislado y un puerto que consulte solo `admin_current_user_role` para el usuario verificado con TOTP y AAL2. La cuota por usuario debe confirmarse en el gateway. Ante rechazo o indisponibilidad, el acceso permanece cerrado.
+GET /admin/login sirve directamente el formulario de correo y contraseña. La cuota por IP y cuenta precede a Auth. El siguiente formulario pide seis dígitos de la aplicación TOTP. El servidor verifica la cuota por sujeto, la identidad, el factor TOTP registrado, AAL2 y el rol `admin` mediante `admin_signed_rpc` en el mismo proyecto. La consulta firmada consume cuota `rpc-read` en cada verificación. Solo entonces se emite la sesión. La lectura del panel vuelve a verificar el rol, muestra identidad activa y permite cerrar la sesión. La interfaz de cuentas de prueba queda fuera del Worker.
 
-Antes de conectar, verificar en certificación la firma, la cuota, los roles, la revocación y el cierre. Las pruebas actuales simulan las respuestas del puerto. El catálogo conserva su propio origen y el laboratorio de cuentas ficticias queda fuera del Worker.
+Sin sesión, GET `/`, `/admin/login/`, `/admin` y `/admin/` devuelven 303 a `/admin/login` sin conservar parámetros ni abrir sesión. Una navegación pública de nivel superior sin credenciales puede llegar desde otro sitio. Las solicitudes privadas y POST conservan la comprobación de origen. El formulario de acceso responde 200 y nunca devuelve a la raíz. Si hay sesión, visitar el formulario no la cierra. Un nuevo POST de acceso desde ese formulario exige CSRF y cierre local del propietario anterior antes de abrir un flujo en otro objeto.
+
+Tras TOTP, el servidor redirige a `/admin/` y revalida la sesión. Un 401 por reinicio o caducidad en la lectura HTML del panel caduca la cookie y redirige a `/admin/login`. La API conserva 401. Un flujo perdido en el propio formulario puede sustituirse una vez sin repetir el envío de credenciales. Un formulario rechazado con respuesta HTML conserva el estado y `Retry-After` cuando corresponde, caduca el flujo y ofrece volver al inicio. Los rechazos tardíos se descartan si el flujo cambió.
+
+El cierre invalida primero la sesión local. El formulario vuelve a `/admin/login` mediante 303 y el cliente API mantiene 204. Un acuse remoto incierto no restituye la sesión. Las cookies son opacas, Secure, HttpOnly y SameSite Strict. La custodia del cliente Auth es efímera. Sin ella el objeto revoca y exige nuevo acceso.
 
 ## Estado privado local
 
@@ -30,8 +39,8 @@ Antes de conectar, verificar en certificación la firma, la cuota, los roles, la
 
 Cada lectura requiere una nueva identidad verificada por el adaptador. Un reinicio sin proveedor de identidad válido deniega y revoca la sesión. Un resultado tardío se descarta si cambió la revisión o desapareció la fila. La salida elimina la fila antes de iniciar el cierre remoto. El servidor debe enviar de inmediato la respuesta local y tratar `settled` por separado. El cierre tardío solo informa del resultado remoto.
 
-El componente permanece aislado. Una integración futura debe verificar origen y CSRF en las mutaciones, asociar la identidad a la sesión y comprobar la recuperación del proveedor. El almacenamiento por sí solo no recupera una sesión Auth.
+Las mutaciones requieren origen y CSRF. El almacenamiento por sí solo no recupera una sesión Auth.
 
 ## Comprobación
 
-Desde la raíz, `node admin/cloudflare/worker.test.mjs` comprueba la página, las cabeceras, el aislamiento y el ciclo de sesión. Node 20 usa un almacén simulado y Node 22.24 permite repetir los casos con SQLite en memoria. `catalogo-ci` ejecuta también las pruebas del adaptador y la continuidad entre pestañas. Si cambia el estilo, actualizar su huella en la CSP.
+Desde la raíz, `node admin/cloudflare/worker.test.mjs` comprueba la página, las cabeceras, el aislamiento y el ciclo de sesión. Node 20 usa un almacén simulado y Node 22.24 permite repetir los casos con SQLite en memoria. `catalogo-ci` ejecuta también las pruebas del adaptador y la continuidad entre pestañas. Las pruebas de ambos destinos se ejecutan en el paso de Admin de catalogo-ci mediante free.test.mjs. Si cambia el estilo, actualizar su huella en la CSP.

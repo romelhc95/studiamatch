@@ -1,0 +1,25 @@
+{
+  "main_module": "production-pro.mjs",
+  "compatibility_date": "2026-10-19",
+  "compatibility_flags": [
+    "fetch_redirect_error"
+  ],
+  "bindings": [
+    {
+      "type": "durable_object_namespace",
+      "name": "ADMIN_PRO_SESSIONS",
+      "class_name": "AdminSession"
+    },
+    {
+      "type": "service",
+      "name": "ADMIN_PRO_QUOTA",
+      "service": "studiamatch-admin-quota-produccion"
+    }
+  ],
+  "migrations": {
+    "new_tag": "admin-pro-sessions-v1",
+    "new_sqlite_classes": [
+      "AdminSession"
+    ]
+  }
+}

@@ -1,22 +1,26 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
-import { createCertificationAccess } from './free.js';
+import { configured, createCertificationAccess } from './free.js';
+import { certificationTarget, productionTarget } from './targets.mjs';
 import { context } from './admin-session.fixture.mjs';
 import { origin } from './access.mjs';
 import worker from './worker.mjs';
 
-const project = 'aqrldlmlszjtgpqiegaa';
-const free = 'https://' + project + '.supabase.co';
+const free = 'https://' + certificationTarget.project + '.supabase.co';
 const subjects = { a: '11111111-1111-4111-8111-111111111111', b: '22222222-2222-4222-8222-222222222222' };
 const factor = '33333333-3333-4333-8333-333333333333';
 const time = Date.parse('2026-12-25T00:00:00Z');
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const sign = (key, value) => createHmac('sha256', key).update(value).digest('hex');
 const digest = cookie => createHash('sha256').update(cookie.split('=')[1]).digest('hex');
-const get = (server, cookie = '') => server(new Request(origin, { headers: { cookie } }));
+const get = (server, cookie = '') => {
+  const path = cookie.startsWith('__Host-sm-admin=') ? '/admin/' : '/admin/login';
+  return server(new Request((server.origin ?? origin) + path, { headers: { cookie } }));
+};
 const ip = '192.0.2.1';
 function post(server, path, entry, fields, headers = { 'CF-Connecting-IP': ip }, ingress = true) {
+  const origin = server.origin ?? certificationTarget.origin;
   const request = new Request(origin + '/access/' + path, {
     method: 'POST', headers: { origin, cookie: entry.cookie, ...headers },
     body: new URLSearchParams({ csrf: entry.csrf, ...fields }),
@@ -50,17 +54,33 @@ const finish = (server, entry) => post(server, 'totp', entry, { code: '000000' }
 async function login(server, name) {
   const result = await finish(server, await pending(server, name));
   assert.equal(result.status, 303);
+  assert.equal(result.headers.get('location'), '/admin/');
   const cookie = result.headers.getSetCookie()[0];
   assert.match(cookie, /^__Host-sm-admin=[a-f0-9]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=1800$/);
   return cookie.split(';')[0];
 }
 
-function fixture(t) {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+function fixture(t, profile = certificationTarget) {
   const state = { now: time, level: 'aal2', quota: 200, role: 'admin' };
-  t.mock.method(Date, 'now', () => state.now);
-  const external = t.mock.method(globalThis, 'fetch', () => { throw new Error('Externo'); });
-  t.after(() => assert.equal(external.mock.callCount(), 0));
+  if (t) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(Date, 'now', () => state.now);
+    const external = t.mock.method(globalThis, 'fetch', () => { throw new Error('Externo'); });
+    t.after(() => assert.equal(external.mock.callCount(), 0));
+  }
+  const prod = profile === productionTarget;
+  const project = profile.project;
+  const endpoint = 'https://' + project + '.supabase.co';
+  const key = 'sb_publishable_' + (prod ? 'p' : 'f').repeat(32);
+  const keyPin = createHash('sha256').update(key).digest('hex');
+  // The test transport accepts only its synthetic key. The exported profiles remain pinned.
+  const target = Object.freeze({ ...profile, keyPin });
+  const signing = (prod ? 'd' : 'a').repeat(64);
+  const quota = (prod ? 'e' : 'b').repeat(64);
+  const custody = (prod ? '9' : 'c').repeat(64);
+  const keyId = prod ? 'prueba-2' : 'prueba-1';
+  const factorId = prod ? '66666666-6666-4666-8666-666666666666' : factor;
+  const quotaKey = value => sign(quota, (prod ? 'pro:' : '') + value);
   const objects = new Map();
   const counters = [];
   const admissions = [];
@@ -68,15 +88,19 @@ function fixture(t) {
   const sessions = new Map();
   const nonces = new Set();
   const env = {
-    SUPABASE_FREE_URL: free,
-    SUPABASE_FREE_PUBLISHABLE_KEY: 'sb_publishable_' + 'f'.repeat(32),
-    SUPABASE_FREE_PUBLISHABLE_KEY_SHA256: createHash('sha256').update('sb_publishable_' + 'f'.repeat(32)).digest('hex'),
-    ADMIN_RPC_SIGNING_KEY_ID: 'prueba-1',
-    ADMIN_RPC_SIGNING_VALID_UNTIL: '2026-12-26T00:00:00Z',
-    ADMIN_RPC_SIGNING_SECRET: 'a'.repeat(64),
-    ADMIN_QUOTA_SECRET: 'b'.repeat(64),
-    ADMIN_SESSION_SECRET: 'c'.repeat(64),
-    ADMIN_SESSIONS: {
+    [target.enabled]: 'true',
+    [target.originKey]: target.origin,
+    [target.supabase + 'URL']: endpoint,
+    [target.supabase + 'PUBLISHABLE_KEY']: key,
+    [target.supabase + 'PUBLISHABLE_KEY_SHA256']: keyPin,
+    [target.admin + 'RPC_SIGNING_KEY_ID']: keyId,
+    [target.admin + 'RPC_SIGNING_VALID_UNTIL']: '2026-12-26T00:00:00Z',
+    [target.admin + 'RPC_SIGNING_SECRET']: signing,
+    [target.admin + 'QUOTA_SECRET']: quota,
+    [target.admin + 'SESSION_SECRET']: custody,
+    [target.admin + 'MATERIAL_SHA256']: createHash('sha256')
+      .update(JSON.stringify([project, keyId, signing, custody, quota])).digest('hex'),
+    [target.admin + 'SESSIONS']: {
       idFromName: key => key,
       get(key) {
         assert.match(key, /^[a-f0-9]{64}$/);
@@ -84,7 +108,7 @@ function fixture(t) {
         return objects.get(key).restart();
       },
     },
-    ADMIN_QUOTA: {
+    [target.admin + 'QUOTA']: {
       async fetch(request) {
         assert.equal(request.url, 'https://admin-quota.internal/check');
         assert.equal(request.method, 'POST');
@@ -107,7 +131,7 @@ function fixture(t) {
 
   function session(id, aal) {
     // Synthetic SDK response, never sent to a provider.
-    const user = { id, factors: [{ id: factor, factor_type: 'totp', status: 'verified' }] };
+    const user = { id, factors: [{ id: factorId, factor_type: 'totp', status: 'verified' }] };
     const access_token = encode({ test: true }) + '.' + encode({ sub: id, aal }) + '.fixture';
     const data = { user, access_token, refresh_token: 'fixture', token_type: 'bearer', expires_in: 3600 };
     sessions.set('Bearer ' + access_token, data);
@@ -118,14 +142,15 @@ function fixture(t) {
     const url = new URL(request.url);
     const headers = request.headers;
     requests.push(url.pathname);
-    assert.equal(url.origin, free);
+    assert.equal(url.origin, endpoint);
     assert.equal(request.redirect, 'error');
     assert.equal(request.cache, 'no-store');
-    assert.equal(headers.get('apikey'), env.SUPABASE_FREE_PUBLISHABLE_KEY);
+    assert.equal(headers.get('apikey'), key);
     if (url.pathname === '/auth/v1/token') {
       assert.equal(url.search, '?grant_type=password');
-      const { email } = await request.json();
-      return session(subjects[email[0]], 'aal1');
+      const { email, password } = await request.json();
+      if (password === 'contraseña-errónea') return Response.json({ msg: 'Datos inválidos' }, { status: 400 });
+      return session(prod ? '55555555-5555-4555-8555-555555555555' : subjects[email[0]], 'aal1');
     }
     const current = sessions.get(headers.get('authorization'));
     const subject = current.user.id;
@@ -137,15 +162,16 @@ function fixture(t) {
       if (state.exitError) throw new Error('Acuse incierto');
       return new Response(null, { status: 204 });
     }
-    if (url.pathname === '/auth/v1/factors/' + factor + '/challenge') {
+    if (url.pathname === '/auth/v1/factors/' + factorId + '/challenge') {
       return Response.json({ id: 'challenge', type: 'totp' });
     }
-    if (url.pathname === '/auth/v1/factors/' + factor + '/verify') {
+    if (url.pathname === '/auth/v1/factors/' + factorId + '/verify') {
       const data = await request.json();
+      if (data.code === '111111') return Response.json({ msg: 'Código inválido' }, { status: 400 });
       assert.deepEqual(data, { code: '000000', challenge_id: 'challenge' });
       return session(subject, state.level);
     }
-    assert.equal(request.url, free + '/rest/v1/rpc/admin_signed_rpc');
+    assert.equal(request.url, endpoint + '/rest/v1/rpc/admin_signed_rpc');
     assert.equal(request.method, 'POST');
     assert.deepEqual(await request.json(), {
       p_rpc_name: 'admin_current_user_role', p_args: {}, p_signed_payload: '{}',
@@ -155,24 +181,24 @@ function fixture(t) {
     const issued = String(Math.floor(state.now / 1000));
     assert.equal(header('actor'), subject);
     assert.equal(header('issued-at'), issued);
-    assert.equal(header('key-id'), env.ADMIN_RPC_SIGNING_KEY_ID);
+    assert.equal(header('key-id'), keyId);
     assert.match(nonce, /^[a-f0-9-]{14}4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
     assert.equal(nonces.has(nonce), false);
     nonces.add(nonce);
-    const suffix = [subject, issued, nonce, env.ADMIN_RPC_SIGNING_KEY_ID].join('\n');
+    const suffix = [subject, issued, nonce, keyId].join('\n');
     const base = project + '\nPOST\nadmin_signed_rpc\n';
-    assert.equal(header('signature'), sign(env.ADMIN_RPC_SIGNING_SECRET,
+    assert.equal(header('signature'), sign(signing,
       'studiamatch-admin-rpc-v1\n' + base + suffix));
-    assert.equal(header('payload-signature'), sign(env.ADMIN_RPC_SIGNING_SECRET,
+    assert.equal(header('payload-signature'), sign(signing,
       'studiamatch-admin-rpc-payload-v1\n' + base + 'admin_current_user_role\n' + suffix + '\n{}'));
-    assert.equal(counters.at(-1), sign(env.ADMIN_QUOTA_SECRET, 'rpc-read:' + subject));
+    assert.equal(counters.at(-1), quotaKey('rpc-read:' + subject));
     if (state.pause) await state.pause();
     if (state.reject) return Response.json({ error: 'invalid_signature' }, { status: 403 });
     return Response.json(state.role);
   }
 
-  const server = (settings = env) => createCertificationAccess(settings, transport);
-  return { env, server, state, requests, objects, counters, admissions, nonces, transport };
+  const server = (settings = env) => createCertificationAccess(settings, transport, undefined, target);
+  return { target, env, server, state, requests, objects, counters, admissions, nonces, transport };
 }
 
 test('el Worker público sigue cerrado con configuración completa, sin tocar los bindings', async t => {
@@ -515,14 +541,17 @@ test('un contexto cf vacío corta login y MFA antes de cuota y Auth', async t =>
 import { directAccess } from './direct.mjs';
 import { sessionClass } from './admin-session.mjs';
 
-function direct(t) {
-  const f = fixture(t);
-  const edge = directAccess(sessionClass(class {}), f.transport);
-  const env = { ...f.env, ADMIN_CERTIFICATION_ENABLED: 'true', ADMIN_CERTIFICATION_ORIGIN: origin };
+function direct(t, profile) {
+  const f = fixture(t, profile);
+  const edge = directAccess(sessionClass(class {}), f.transport, f.target);
+  const env = { ...f.env };
   const owners = new Map();
   const jobs = [];
-  env.ADMIN_SESSIONS = {
-    idFromName: route => route,
+  env[f.target.admin + 'SESSIONS'] = {
+    idFromName(name) {
+      assert.ok(name.startsWith(f.target.sessionPrefix));
+      return name.slice(f.target.sessionPrefix.length);
+    },
     get(route) {
       assert.match(route, /^[a-f0-9]{32}$/);
       if (!f.objects.has(route)) f.objects.set(route, context());
@@ -540,6 +569,7 @@ function direct(t) {
     }
     return edge.fetch(request, settings);
   };
+  send.origin = f.target.origin;
   return { ...f, env, owners, jobs, send };
 }
 
@@ -547,6 +577,7 @@ async function enter(send, name = 'a') {
   const flow = await pending(send, name);
   const result = await finish(send, flow);
   assert.equal(result.status, 303);
+  assert.equal(result.headers.get('location'), '/admin/');
   const [active, cleared] = result.headers.getSetCookie();
   assert.match(active, /^__Host-sm-admin=[a-f0-9]{32}\.[a-f0-9]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=1800$/);
   assert.match(cleared, /^__Host-sm-flow=; .*Max-Age=0$/);
@@ -610,7 +641,7 @@ test('dos propietarios, CSRF, estado AAL2, cierre durable y acuse remoto inciert
   denied(await get(f.send, b.cookie), 401);
 });
 
-test('cuota antes de contraseña y TOTP, rol editor denegado y retirada del rol en lectura', async t => {
+test('cuota antes de contraseña y TOTP, rol de usuario denegado y retirada del rol en lectura', async t => {
   const f = direct(t);
   f.state.admission = () => Response.json({ allowed: false }, { status: 429, headers: { 'Retry-After': '60' } });
   const entry = await page(await get(f.send));
@@ -668,13 +699,16 @@ test('salida HTML vuelve al acceso sin atribuir acuse remoto y sin repetir salid
   const headers = { 'CF-Connecting-IP': ip, accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
   const reply = await post(f.send, 'logout', view, {}, headers);
   assert.equal(reply.status, 303);
-  assert.equal(reply.headers.get('location'), '/');
+  assert.equal(reply.headers.get('location'), '/admin/login');
   assert.match(reply.headers.get('set-cookie'), /^__Host-sm-admin=; .*Max-Age=0$/);
   assert.match(reply.headers.get('cache-control'), /no-store/);
   assert.equal(reply.body, null);
   assert.equal(f.objects.get(a.route).row().phase, 'closed');
   assert.deepEqual(await Promise.all(f.jobs), [false]);
-  denied(await post(f.send, 'logout', view, {}, headers), 401);
+  const repeated = await post(f.send, 'logout', view, {}, headers);
+  assert.equal(repeated.status, 401);
+  assert.equal(repeated.headers.has('set-cookie'), false);
+  assert.match(await repeated.text(), /Volver al inicio/);
   assert.equal(f.requests.filter(path => path === '/auth/v1/logout').length, 1);
 });
 
@@ -689,4 +723,383 @@ test('AAL2 y cuota de rol se comprueban también después de emitir la sesión',
   f.state.quota = 200;
   denied(await get(f.send, active.cookie), 401);
   assert.equal(f.nonces.size, signed);
+});
+
+test('las entradas quedan cerradas por defecto y rechazan cruces de perfil y materiales', async t => {
+  const freeAdmin = direct(t, certificationTarget);
+  const proAdmin = direct(null, productionTarget);
+  assert.equal(productionTarget.origin, 'https://admin.studiamatch.com');
+  assert.equal(productionTarget.keyPin, '996ae5c19e4e2071e6041e80bce773b1a5c572320d1cb0ce88f96ba0c0607a93');
+  assert.equal(certificationTarget.keyPin, 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8');
+  assert.equal(certificationTarget.origin, 'https://admin-certificacion.studiamatch.com');
+  assert.equal(createHash('sha256').update('https://' + productionTarget.project + '.supabase.co').digest('hex'),
+    'de15fabd5061bc999401c2e91bd7c5a52573c0220732fbe6c45647a817dfda55');
+  for (const [f, other, profile] of [[freeAdmin, proAdmin, certificationTarget],
+    [proAdmin, freeAdmin, productionTarget]]) {
+    const { target, env } = f;
+    assert.ok(Object.isFrozen(profile));
+    assert.equal(await configured(env, profile), false);
+    assert.equal(await configured(env, target), true);
+    const closed = async (settings, host = target.origin) => {
+      const response = await f.send(new Request(host), settings);
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.has('set-cookie'), false);
+      assert.equal(response.headers.has('location'), false);
+      assert.doesNotMatch(await response.text(), /<form|<input/);
+    };
+    await closed({});
+    await closed(other.env);
+    await closed({ ...env, ...other.env });
+    await closed({ ...env, [target.enabled]: 'false' });
+    await closed({ ...env, [target.originKey]: other.target.origin });
+    await closed({ ...env, [target.admin + 'RPC_SIGNING_VALID_UNTIL']: new Date(time).toISOString() });
+    await closed(env, other.target.origin);
+    await closed(env, 'http://' + new URL(target.origin).host);
+    for (const key of Object.keys(env)) await closed({ ...env, [key]: undefined });
+    for (const field of ['URL', 'PUBLISHABLE_KEY', 'PUBLISHABLE_KEY_SHA256']) {
+      await closed({ ...env, [target.supabase + field]: other.env[other.target.supabase + field] });
+    }
+    await closed({ ...env,
+      [target.supabase + 'PUBLISHABLE_KEY']: other.env[other.target.supabase + 'PUBLISHABLE_KEY'],
+      [target.supabase + 'PUBLISHABLE_KEY_SHA256']: other.target.keyPin,
+    });
+    for (const field of ['RPC_SIGNING_KEY_ID', 'RPC_SIGNING_SECRET', 'SESSION_SECRET', 'QUOTA_SECRET', 'MATERIAL_SHA256']) {
+      await closed({ ...env, [target.admin + field]: other.env[other.target.admin + field] });
+    }
+    const bookmark = await f.send(new Request(target.origin + '/?project=' + other.target.project));
+    assert.equal(bookmark.status, 303);
+    assert.equal(bookmark.headers.get('location'), '/admin/login');
+    assert.equal(f.objects.size + f.requests.length + f.admissions.length + f.counters.length, 0);
+  }
+});
+
+test('ambos dominios comparten el formulario y mantienen separadas sesión, firma y cuota', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  const views = [];
+  const form = view => view.html.match(/<form[\s\S]*?<\/form>/)[0].replace(view.csrf, 'CSRF');
+  for (const f of entries) {
+    const first = await page(await get(f.send));
+    assert.match(first.html, /<span>[^<]+<\/span>/);
+    assert.ok(first.html.includes(f.target.label));
+    assert.deepEqual([...first.html.matchAll(/<input name="([^"]+)"/g)].map(match => match[1]), ['email', 'password']);
+    assert.doesNotMatch(first.html, /cloudflareaccess|cdn-cgi|<script|<iframe/);
+    const flow = await page(await post(f.send, 'login', first, { email: 'a@example.invalid', password: 'ficticia' }));
+    assert.deepEqual([...flow.html.matchAll(/<input name="([^"]+)"/g)].map(match => match[1]), ['code']);
+    assert.match(flow.html, /pattern="\[0-9\]\{6\}"/);
+    assert.equal(f.nonces.size, 0);
+    const result = await finish(f.send, flow);
+    assert.equal(result.status, 303);
+    assert.equal(result.headers.get('location'), '/admin/');
+    assert.equal(f.nonces.size, 2);
+    const cookie = result.headers.getSetCookie()[0].split(';')[0];
+    const destination = new URL(result.headers.get('location'), f.target.origin);
+    assert.equal(destination.href, f.target.origin + '/admin/');
+    const view = await page(await f.send(new Request(destination, { headers: { cookie } })), cookie);
+    assert.equal(f.nonces.size, 3);
+    assert.match(view.html, /Panel de administración/);
+    assert.doesNotMatch(view.html, /AAL2|cola|Editor/);
+    assert.match(view.html, /Rol activo · Administrador/);
+    assert.doesNotMatch(view.html, /Editor|example\.invalid|ficticia/);
+    assert.equal(f.requests.filter(path => path.endsWith('/verify')).length, 1);
+    assert.equal(f.counters.length, 3);
+    const quotaSecret = f.env[f.target.admin + 'QUOTA_SECRET'];
+    assert.equal(f.admissions[0][0].digest, sign(quotaSecret, f.target.sessionPrefix + 'login-ip:' + ip));
+    assert.deepEqual(f.admissions.map(group => group[0].kind), ['login-ip', 'mfa']);
+    const row = [...f.objects.values()][0].row();
+    assert.equal(row.phase, 'active');
+    views.push({ forms: [form(first), form(flow), form(view)], view, row });
+  }
+  assert.deepEqual(views[0].forms, views[1].forms);
+  assert.notEqual(views[0].row.binding, views[1].row.binding);
+  assert.notEqual(entries[0].admissions[0][0].digest, entries[1].admissions[0][0].digest);
+  for (const [index, f] of entries.entries()) {
+    const other = entries[1 - index];
+    const { view } = views[index];
+    const foreign = views[1 - index].view;
+    const requests = f.requests.length;
+    denied(await get(f.send, foreign.cookie), 401);
+    denied(await post(f.send, 'logout', view, {}, { origin: other.target.origin }), 403);
+    denied(await post(f.send, 'logout', { ...view, csrf: foreign.csrf }, {}), 403);
+    assert.equal(f.requests.length, requests);
+    const response = await post(f.send, 'logout', view, {}, { accept: 'text/html', 'CF-Connecting-IP': ip });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), '/admin/login');
+    assert.match(response.headers.get('set-cookie'), /^__Host-sm-admin=; .*Max-Age=0$/);
+    assert.deepEqual(await Promise.all(f.jobs), [true]);
+    assert.equal(f.requests.filter(path => path === '/auth/v1/logout').length, 1);
+    denied(await get(f.send, view.cookie), 401);
+    const target = new URL(response.headers.get('location'), f.target.origin);
+    assert.equal(target.href, f.target.origin + '/admin/login');
+    assert.equal(form(await page(await f.send(new Request(target)))), views[index].forms[0]);
+    const back = await f.send(new Request(f.target.origin + '/admin/'));
+    assert.equal(back.status, 303);
+    assert.equal(back.headers.get('location'), '/admin/login');
+    if (index === 0) assert.equal((await get(other.send, foreign.cookie)).status, 200);
+  }
+});
+
+test('cada entrada rechaza retos ajenos, AAL1, rol inactivo, firma inválida y cuota denegada', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  const flows = await Promise.all(entries.map(f => pending(f.send)));
+  for (const [index, f] of entries.entries()) {
+    denied(await finish(f.send, flows[1 - index]), 401);
+    denied(await finish(f.send, { ...flows[index], csrf: flows[1 - index].csrf }), 403);
+    assert.ok(!f.requests.some(path => path.endsWith('/verify')));
+    f.state.level = 'aal1';
+    denied(await finish(f.send, flows[index]), 401);
+    f.state.level = 'aal2';
+    f.state.quota = 429;
+    denied(await finish(f.send, await pending(f.send)), 401);
+    assert.equal(f.nonces.size, 0);
+    f.state.quota = 200;
+    f.state.reject = true;
+    denied(await finish(f.send, await pending(f.send)), 401);
+    f.state.reject = false;
+    f.state.role = 'authenticated';
+    denied(await finish(f.send, await pending(f.send)), 401);
+    assert.equal(f.nonces.size, 2);
+    assert.ok([...f.objects.values()].every(o => o.row()?.phase !== 'active'));
+  }
+});
+
+test('los enlaces de Admin llevan al acceso propio sin iniciar sesión ni conservar parámetros', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  for (const [i, f] of entries.entries()) {
+    const origin = f.target.origin;
+    const other = entries[1 - i].target.origin;
+    for (const path of ['/', '/admin/login/', '/admin', '/admin/']) {
+      for (const query of ['', '?next=https%3A%2F%2Fotro.invalid&project=otro']) {
+        const request = new Request(origin + path + query, { headers: { cookie: 'irrelevante=1' } });
+        const result = await f.send(request);
+        assert.equal(result.status, 303);
+        assert.equal(result.headers.get('location'), '/admin/login');
+        assert.match(result.headers.get('cache-control'), /no-store/);
+        assert.equal(result.headers.has('set-cookie'), false);
+        assert.equal(result.body, null);
+      }
+      assert.equal((await f.send(new Request(origin + path), {})).status, 503);
+      assert.equal((await f.send(new Request(other + path))).status, 503);
+      denied(await f.send(new Request(origin + path, { headers: { origin: other } })), 403);
+      denied(await f.send(new Request(origin + path, { method: 'POST' })), 404);
+      denied(await f.send(new Request(origin + path, { method: 'HEAD' })), 404);
+    }
+    denied(await f.send(new Request(origin + '/admin/login/otro')), 404);
+    denied(await f.send(new Request(origin + '/access/login?next=externo', { method: 'POST' })), 403);
+    assert.equal(f.owners.size + f.objects.size + f.requests.length + f.admissions.length, 0);
+    const login = await page(await get(f.send));
+    assert.match(login.html, /Paso 1 de 2/);
+    assert.equal(f.requests.length, 0);
+  }
+});
+
+test('las pantallas de acceso y Authenticator solo difieren por entorno y CSRF', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  const pages = [];
+  const normalize = (view, label) => view.html.replace(view.csrf, 'CSRF').replace(label, 'ENTORNO');
+  for (const f of entries) {
+    const first = await page(await get(f.send));
+    assert.match(first.html, /<span class="mark" aria-hidden="true">SM<\/span>StudiaMatch/);
+    assert.match(first.html, /Paso 1 de 2/);
+    assert.doesNotMatch(first.html, /Paso 2 de 2|Authenticator|name="code"|progress complete/);
+    const second = await page(await post(f.send, 'login', first, { email: 'a@example.invalid', password: 'ficticia' }));
+    assert.match(second.html, /Paso 2 de 2/);
+    assert.match(second.html, /Authenticator/);
+    assert.match(second.html, /<a href="\/admin\/login">Volver al inicio<\/a>/);
+    assert.equal(second.html.match(/<input name="code"/g).length, 1);
+    assert.doesNotMatch(second.html, /name="email"|name="password"|Paso 1 de 2/);
+    for (const view of [first, second]) {
+      assert.doesNotMatch(view.html, /Panel de administración|Rol activo|Administrador|identidad activa|AAL2|Editor|cola|<nav|<script|<iframe|cloudflareaccess|cdn-cgi|example\.invalid|ficticia/i);
+    }
+    assert.equal(f.nonces.size, 0);
+    assert.ok([...f.objects.values()].every(o => o.row()?.phase !== 'active'));
+    pages.push([normalize(first, f.target.label), normalize(second, f.target.label)]);
+    const back = await page(await get(f.send, second.cookie));
+    assert.match(back.html, /Paso 1 de 2/);
+    assert.notEqual(back.cookie, second.cookie);
+    denied(await finish(f.send, second), 401);
+    assert.equal(f.requests.filter(path => path.endsWith('/logout')).length, 1);
+    assert.ok(!f.requests.some(path => path.endsWith('/verify')));
+  }
+  assert.deepEqual(pages[0], pages[1]);
+});
+
+test('un formulario HTML rechazado ofrece volver al inicio sin filtrar datos ni reintentar', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  const html = { 'CF-Connecting-IP': ip, accept: 'text/html,application/xhtml+xml,*/*;q=0.8' };
+  const fields = { email: 'a@example.invalid', password: 'contraseña-errónea' };
+  for (const f of entries) {
+    for (const [action, status] of [['login', 401], ['totp', 401], ['login', 429], ['totp', 503]]) {
+      const view = action === 'login' ? await page(await get(f.send)) : await pending(f.send);
+      const data = action === 'login' ? fields : { code: '111111' };
+      if (status === 429) f.state.admission = () => new Response(null, { status, headers: { 'Retry-After': '60' } });
+      if (status === 503) f.state.admission = () => new Response(null, { status });
+      const before = f.requests.length;
+      const result = await post(f.send, action, view, data, html);
+      f.state.admission = null;
+      assert.equal(result.status, status);
+      assert.equal(result.headers.get('retry-after'), status === 429 ? '60' : null);
+      assert.match(result.headers.get('cache-control'), /no-store/);
+      assert.match(result.headers.get('content-type'), /text\/html/);
+      assert.equal(result.headers.has('location'), false);
+      assert.deepEqual(result.headers.getSetCookie(), ['__Host-sm-flow=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0']);
+      const error = await result.text();
+      assert.match(error, /No pudimos verificar tu acceso/);
+      assert.match(error, /<a href="\/admin\/login">Volver al inicio<\/a>/);
+      assert.doesNotMatch(error, /example\.invalid|contraseña-errónea|111111|<form|<input|<script|Panel de administración|AAL2|Rol activo|<nav/);
+      assert.ok(!error.includes(view.csrf) && !error.includes(view.cookie));
+      const style = error.match(/<style>([\s\S]+)<\/style>/)[1];
+      assert.ok(result.headers.get('content-security-policy').includes('sha256-' + createHash('sha256').update(style).digest('base64')));
+      const requests = f.requests.slice(before);
+      assert.equal(requests.filter(path => path === '/auth/v1/token').length, action === 'login' && status === 401 ? 1 : 0);
+      assert.equal(requests.filter(path => path.endsWith('/verify')).length, action === 'totp' && status === 401 ? 1 : 0);
+      const count = f.requests.length;
+      const repeated = await post(f.send, action, view, data, html);
+      assert.equal(repeated.status, 401);
+      assert.equal(repeated.headers.has('set-cookie'), false);
+      assert.match(await repeated.text(), /Volver al inicio/);
+      assert.equal(f.requests.length, count);
+      const restart = await page(await get(f.send));
+      assert.match(restart.html, /Paso 1 de 2/);
+      assert.equal(f.requests.length, count);
+      assert.ok([...f.objects.values()].every(o => o.row()?.phase !== 'active'));
+    }
+    const first = await page(await get(f.send));
+    denied(await post(f.send, 'login', { ...first, csrf: 'ajeno' }, fields, html), 403);
+    denied(await post(f.send, 'login', first, fields, { ...html, accept: 'application/json' }), 401);
+    assert.equal(f.nonces.size, 0);
+  }
+});
+
+test('el rechazo HTML tardío de un reto anterior no borra el acceso nuevo', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  for (const f of entries) {
+    const old = await pending(f.send);
+    let release, mark;
+    const started = new Promise(resolve => { mark = resolve; });
+    const pause = new Promise(resolve => { release = resolve; });
+    f.state.role = 'user';
+    f.state.pause = () => { mark(); return pause; };
+    const late = post(f.send, 'totp', old, { code: '000000' }, { 'CF-Connecting-IP': ip, accept: 'text/html' });
+    await started;
+    const fresh = await page(await get(f.send, old.cookie));
+    assert.match(fresh.html, /Paso 1 de 2/);
+    release();
+    denied(await late, 409);
+    f.state.pause = null;
+    f.state.role = 'admin';
+    const flow = await page(await post(f.send, 'login', fresh, { email: 'a@example.invalid', password: 'ficticia' }));
+    assert.match(flow.html, /Paso 2 de 2/);
+    assert.equal((await finish(f.send, flow)).status, 303);
+  }
+});
+
+test('cada host admite la llegada pública al login, sin relajar el origen del panel ni de POST', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  for (const f of entries) {
+    const base = f.target.origin;
+    const navigation = { accept: 'text/html', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    const publicHeaders = { ...navigation, 'sec-fetch-site': 'cross-site' };
+    const start = await f.send(new Request(base + '/?next=https%3A%2F%2Fotro.invalid', { headers: publicHeaders }));
+    assert.equal(start.status, 303);
+    assert.equal(start.headers.get('location'), '/admin/login');
+    assert.equal(start.headers.has('set-cookie'), false);
+    assert.equal(f.objects.size, 0);
+    const path = new URL(start.headers.get('location'), base);
+    assert.equal(path.href, base + '/admin/login');
+    const login = await page(await f.send(new Request(path, { headers: publicHeaders })));
+    assert.match(login.html, /Paso 1 de 2/);
+    assert.doesNotMatch(login.html, /Panel de administración|otro\.invalid/);
+    const marked = await page(await f.send(new Request(base + '/admin/login?next=externo', { headers: publicHeaders })));
+    assert.doesNotMatch(marked.html, /externo/);
+    denied(await f.send(new Request(path, { headers: { ...publicHeaders, 'sec-fetch-mode': 'cors' } })), 403);
+    denied(await f.send(new Request(path, { headers: { ...publicHeaders, cookie: login.cookie } })), 403);
+    denied(await f.send(new Request(path, { headers: { ...navigation, origin: 'null' } })), 403);
+    const credentials = { email: 'a@example.invalid', password: 'ficticia' };
+    denied(await post(f.send, 'login', login, credentials, { ...publicHeaders, 'CF-Connecting-IP': ip }), 403);
+    assert.equal(f.requests.length, 0);
+    const flow = await page(await post(f.send, 'login', login, credentials));
+    const result = await finish(f.send, flow);
+    assert.equal(result.headers.get('location'), '/admin/');
+    const cookie = result.headers.getSetCookie()[0].split(';')[0];
+    const before = f.requests.length;
+    denied(await f.send(new Request(base + '/admin/', { headers: { ...publicHeaders, cookie } })), 403);
+    assert.equal(f.requests.length, before);
+    const view = await page(await f.send(new Request(base + '/admin/', { headers: { ...navigation, cookie } })), cookie);
+    assert.match(view.html, /Panel de administración/);
+    assert.equal(f.nonces.size, 3);
+  }
+});
+
+test('reinicio y caducidad vuelven al formulario sin bucle ni nueva autenticación', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  for (const f of entries) {
+    const visit = (path, cookie) => f.send(new Request(f.target.origin + path, {
+      headers: { accept: 'text/html', 'sec-fetch-site': 'same-origin', cookie },
+    }));
+    for (const cause of ['restart', 'expired']) {
+      entries[0].state.now = time;
+      const active = await enter(f.send);
+      if (cause === 'restart') f.owners.delete(active.route);
+      else entries[0].state.now = time + 1800000;
+      const before = f.requests.length;
+      const rejected = await visit('/admin/', active.cookie);
+      assert.equal(rejected.status, 303);
+      assert.equal(rejected.headers.get('location'), '/admin/login');
+      assert.match(rejected.headers.get('cache-control'), /no-store/);
+      assert.match(rejected.headers.get('set-cookie'), /^__Host-sm-admin=; .*Max-Age=0$/);
+      const restored = await page(await visit(rejected.headers.get('location'), ''));
+      assert.match(restored.html, /Paso 1 de 2/);
+      assert.doesNotMatch(restored.html, /Panel de administración|Rol activo/);
+      assert.equal(f.requests.length, before);
+      assert.equal(f.objects.get(active.route).row().phase, 'closed');
+      denied(await get(f.send, active.cookie), 401);
+    }
+    entries[0].state.now = time;
+    const expired = await enter(f.send);
+    entries[0].state.now = time + 1800000;
+    const expiredPage = await visit('/admin/login', expired.cookie);
+    assert.equal(expiredPage.status, 200);
+    assert.equal(expiredPage.headers.has('location'), false);
+    assert.match(expiredPage.headers.getSetCookie()[1], /^__Host-sm-admin=; .*Max-Age=0$/);
+    assert.match((await page(expiredPage)).html, /Paso 1 de 2/);
+    entries[0].state.now = time;
+    const stale = await pending(f.send);
+    f.owners.delete(stale.cookie.split('=')[1].split('.')[0]);
+    const before = f.requests.length;
+    const protectedPost = await post(f.send, 'totp', stale, { code: '000000' },
+      { 'CF-Connecting-IP': ip, accept: 'text/html' });
+    assert.equal(protectedPost.status, 401);
+    assert.match(await protectedPost.text(), /Volver al inicio/);
+    const restored = await page(await visit('/admin/login', stale.cookie));
+    assert.match(restored.html, /Paso 1 de 2/);
+    assert.notEqual(restored.cookie, stale.cookie);
+    assert.equal(f.requests.length, before);
+  }
+});
+
+test('visitar el login con sesión activa no la cierra y el reemplazo exige POST y CSRF nuevos', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  for (const f of entries) {
+    const active = await enter(f.send);
+    const view = await page(await f.send(new Request(f.target.origin + '/admin/login', {
+      headers: { cookie: active.cookie, accept: 'text/html' },
+    })), active.cookie);
+    assert.match(view.html, /Paso 1 de 2/);
+    assert.equal(f.objects.get(active.route).row().phase, 'active');
+    const credentials = { email: 'a@example.invalid', password: 'ficticia' };
+    const html = { 'CF-Connecting-IP': ip, accept: 'text/html' };
+    denied(await post(f.send, 'login', { ...view, csrf: 'ajeno' }, credentials, html), 403);
+    assert.equal(f.objects.get(active.route).row().phase, 'active');
+    const result = await post(f.send, 'login', view, credentials, html);
+    assert.equal(result.status, 200);
+    const [flow, cleared] = result.headers.getSetCookie();
+    assert.match(cleared, /^__Host-sm-admin=; .*Max-Age=0$/);
+    const second = await page(result, flow.split(';')[0]);
+    assert.match(second.html, /Paso 2 de 2/);
+    assert.equal(f.objects.get(active.route).row().phase, 'closed');
+    denied(await get(f.send, active.cookie), 401);
+    assert.equal(f.requests.filter(path => path === '/auth/v1/logout').length, 1);
+    assert.equal((await finish(f.send, second)).headers.get('location'), '/admin/');
+    assert.notEqual(active.route, second.cookie.split('=')[1].split('.')[0]);
+  }
 });

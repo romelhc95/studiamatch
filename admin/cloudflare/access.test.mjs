@@ -118,7 +118,10 @@ function hold() {
   return { started, release, pause: () => { mark(); return gate; } };
 }
 
-const get = (server, cookie = '') => server(new Request(origin, { headers: { cookie } }));
+const get = (server, cookie = '') => {
+  const path = cookie.startsWith('__Host-sm-admin=') ? '/admin/' : '/admin/login';
+  return server(new Request(origin + path, { headers: { cookie } }));
+};
 const post = (server, name, entry, fields, headers = {}, url = origin + '/access/' + name) =>
   server(new Request(url, {
     method: 'POST',
@@ -165,7 +168,7 @@ async function start(server, credentials = login) {
 async function finish(server, pending) {
   const result = await post(server, 'totp', pending, totp);
   check(result, 303, true);
-  assert.equal(result.headers.get('location'), '/');
+  assert.equal(result.headers.get('location'), '/admin/');
   const [session, cleared] = result.headers.getSetCookie();
   assert.match(session, /^__Host-sm-admin=[a-f0-9]{64}; Path=\/; HttpOnly; Secure; SameSite=Strict; Max-Age=1800$/);
   assert.match(cleared, /^__Host-sm-flow=; .*Max-Age=0$/);
@@ -187,6 +190,8 @@ test('formularios separados, acceso tras MFA y continuidad con otra instancia', 
   check(await post(f.server(), 'totp', pending, totp), 403);
   const page = await readPage(await get(f.server(), session), 'logout', session);
   assert.match(page.html, /Administrador/);
+  assert.match(page.html, /Panel de administración/);
+  assert.match(page.html, /Sesión verificada en el servidor/);
   assert.equal(f.handles.size, 1);
   assert.equal(f.rows.size, 1);
   assert.ok(!JSON.stringify([...f.rows]).includes(login.password));
@@ -301,7 +306,7 @@ test('el proveedor retira el reto vencido sin petición y conserva otro reto vig
   check(await post(f.server(), 'totp', a, totp), 403);
   const session = await finish(f.server(), b);
   const view = await readPage(await get(f.server(), session), 'logout', session);
-  assert.match(view.html, /Editor/);
+  assert.match(view.html, /Usuario/);
 });
 
 test('vencimiento de sesión sin actividad y aislamiento de la sesión posterior', async () => {
@@ -350,7 +355,7 @@ test('un nuevo inicio cancela una confirmación tardía y preserva la sesión po
   gate.release();
   check(await late, 503);
   const view = await readPage(await get(f.server(), fresh), 'logout', fresh);
-  assert.match(view.html, /Editor/);
+  assert.match(view.html, /Usuario/);
   assert.equal(f.handles.size, 1);
   assert.equal(f.rows.size, 1);
 });
@@ -378,7 +383,7 @@ test('revocación entre instancias antes de la salida y lectura anterior descart
   assert.equal(await f.jobs[0], false);
   check(await post(f.server(), 'logout', view, {}), 401);
   const next = await readPage(await get(f.server(), b), 'logout', b);
-  assert.match(next.html, /Editor/);
+  assert.match(next.html, /Usuario/);
   assert.equal(f.handles.size, 1);
 });
 
@@ -535,7 +540,7 @@ test('lectura tardía y salida esperan la revocación sin afectar a la otra sesi
   check(await get(f.server(), a), 401);
   check(await post(f.server(), 'logout', view, {}), 204);
   const current = await readPage(await get(f.server(), b), 'logout', b);
-  assert.match(current.html, /Editor/);
+  assert.match(current.html, /Usuario/);
   assert.equal(f.handles.size, 1);
 });
 
