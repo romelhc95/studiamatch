@@ -11,6 +11,7 @@ type RoleRequest = Readonly<{
   auth: SupabaseClient['auth'];
   subject: string;
   requestId: symbol;
+  current: Current;
 }>;
 
 // The server port owns signing, transport and the per-user quota. Only a verified
@@ -30,7 +31,7 @@ type Session = {
   client: AuthOnly;
   subject: string;
   factorId: string;
-  phase: 'pending' | 'confirming' | 'active';
+  phase: 'pending' | 'admitting' | 'admitted' | 'denied' | 'confirming' | 'active';
   revision: number;
 };
 type Current = () => boolean;
@@ -68,7 +69,7 @@ async function readIdentity(session: Session, current: Current, signedRole: Sign
   const level = await client.auth.mfa.getAuthenticatorAssuranceLevel();
   if (!current() || level?.error !== null || level.data?.currentLevel !== 'aal2') return null;
   const request: RoleRequest = Object.freeze({
-    operation: 'admin_current_user_role', auth: client.auth, subject, requestId: Symbol(),
+    operation: 'admin_current_user_role', auth: client.auth, subject, requestId: Symbol(), current,
   });
   const membership = await signedRole(request);
   if (!current() || !membership || membership.operation !== request.operation
@@ -124,9 +125,32 @@ export function supabaseAdapter(newClient: () => AuthOnly, signedRole: SignedRol
     return null;
   }
 
+  async function admitTotp(
+    handle: Handle,
+    authorize: (subject: string) => Promise<true | Response>,
+    matches: (subject: string) => Promise<boolean>,
+  ) {
+    const session = sessions.get(handle);
+    if (!session || session.phase !== 'pending') throw new Error('Reto inválido');
+    const { subject, revision } = session;
+    session.phase = 'admitting';
+    const current = () => sessions.get(handle) === session && session.phase === 'admitting'
+      && session.subject === subject && session.revision === revision;
+    try {
+      const result = await authorize(subject);
+      if (result !== true) return result;
+      if (!current() || await matches(subject) !== true || !current()) throw new Error('Reto vencido');
+      session.phase = 'admitted';
+      return true;
+    } finally {
+      // A denied handle can only be closed. The caller owns the single sign-out.
+      if (session.phase === 'admitting') session.phase = 'denied';
+    }
+  }
+
   async function confirmTotp(handle: Handle, code: string) {
     const session = sessions.get(handle);
-    if (!session || session.phase !== 'pending') return false;
+    if (!session || (session.phase !== 'pending' && session.phase !== 'admitted')) return false;
     session.phase = 'confirming';
     const { client, subject, factorId } = session;
     const current = () => sessions.get(handle) === session;
@@ -172,5 +196,5 @@ export function supabaseAdapter(newClient: () => AuthOnly, signedRole: SignedRol
     return result.status === 'verified' ? result.identity : null;
   }
 
-  return { open, confirmTotp, verifyIdentity, verifyIdentityResult, close };
+  return { open, admitTotp, confirmTotp, verifyIdentity, verifyIdentityResult, close };
 }

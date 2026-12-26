@@ -45,6 +45,14 @@ test('el contrato rechaza cambios del módulo, fecha, flags, vínculos, migracio
   }
 });
 
+test('certificación conserva la sesión y enlaza exclusivamente el contador privado de certificación', async () => {
+  const previous = JSON.parse(await readFile(new URL('./certification-free.metadata.json', import.meta.url), 'utf8'));
+  const update = JSON.parse(await readFile(new URL('./certification-free-quota.metadata.json', import.meta.url), 'utf8'));
+  checkUpdateDescriptor(previous);
+  assert.deepEqual(update, { ...previous, bindings: [...previous.bindings,
+    { type: 'service', name: 'ADMIN_QUOTA', service: 'studiamatch-admin-quota-certificacion' }] });
+});
+
 function checkClosed(response) {
   assert.equal(response.status, 503);
   assert.equal(response.ok, false);
