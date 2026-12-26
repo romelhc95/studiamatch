@@ -20,6 +20,16 @@ const nextConfig = {
     const commit = env.STUDIAMATCH_BUILD_COMMIT;
     if (env.NODE_ENV !== 'production') return `local-${randomUUID()}`;
 
+    if (target === 'certificacion-ensayo' || env.NEXT_PUBLIC_CATALOGO_ENSAYO) {
+      if (target !== 'certificacion-ensayo' || env.NEXT_PUBLIC_CERTIFICACION !== 'true' ||
+          !env.NEXT_PUBLIC_CATALOGO_ENSAYO || !/^[0-9a-f]{40}$/.test(commit) ||
+          env.NEXT_PUBLIC_SUPABASE_URL || env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || env.NODE_OPTIONS ||
+          env.NEXT_PUBLIC_H3_MOCK_URL || env.NEXT_PUBLIC_H3_ALLOW_MOCK_BUILD || env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES) {
+        throw new Error('Invalid certification trial configuration.');
+      }
+      return `certificacion-ensayo-${commit}-${randomUUID()}`;
+    }
+
     // The isolated catalog run uses a preload instead of the H3 mock switch.
     const catalogTest = env.CI === 'true' &&
       env.NEXT_PUBLIC_SUPABASE_URL === 'http://127.0.0.1:3210' &&
