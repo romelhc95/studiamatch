@@ -104,7 +104,71 @@ const forms = {
 
 const back = '<a href="/admin/login">Volver al inicio</a>';
 
-function render(title, label, content, status = 200) {
+// Static bytes only. The CSP digest is checked against the served HTML in free.test.mjs.
+const checkLogin = `(() => {
+  const form = document.querySelector('form');
+  const csrf = form.querySelector('input[name="csrf"]');
+  const button = form.querySelector('button');
+  const notice = document.getElementById('login-notice');
+  let busy = false;
+  let check;
+  const cancel = () => check?.abort();
+  const warn = message => {
+    notice.textContent = message;
+    notice.hidden = false;
+  };
+  const interrupted = () => {
+    busy = button.disabled = false;
+    warn('La comprobación se interrumpió. Tus datos siguen en el formulario. Pulsa Continuar para volver a intentarlo.');
+  };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });
+  window.addEventListener('pagehide', cancel);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!event.isTrusted || busy || document.hidden) return;
+    notice.hidden = true;
+    busy = button.disabled = true;
+    check = new AbortController();
+    const { signal } = check;
+    const start = performance.now();
+    const wall = Date.now();
+    const timer = setTimeout(cancel, 10000);
+    const invalid = 'No pudimos comprobar el formulario. Si ya iniciaste el acceso en otra pestaña, continúa allí. Para empezar de nuevo, vuelve al inicio.';
+    let proof;
+    try {
+      const result = await fetch('/admin/login', {
+        mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'X-SM-Login-Form': csrf.value }, signal,
+      });
+      if (result.status !== 200 || result.redirected || result.url !== location.origin + '/admin/login'
+          || result.headers.get('Content-Type') !== 'text/plain;charset=UTF-8') return warn(invalid);
+      proof = await result.text();
+    } catch {
+      return interrupted();
+    } finally {
+      clearTimeout(timer);
+      check = null;
+    }
+    const elapsed = Date.now() - wall;
+    if (!/^[0-9a-f]{64}$/.test(proof) || proof.length !== 64 || elapsed < 0
+        || form.action !== location.origin + '/access/login' || form.method !== 'post') return warn(invalid);
+    if (signal.aborted || document.hidden || elapsed >= 10000 || performance.now() - start >= 10000) {
+      return interrupted();
+    }
+    if (!form.reportValidity()) {
+      busy = button.disabled = false;
+      return;
+    }
+    csrf.value = proof;
+    try {
+      HTMLFormElement.prototype.submit.call(form);
+    } catch {
+      warn('No pudimos confirmar el envío. Comprueba el estado de tu acceso antes de volver al inicio.');
+    }
+  });
+})();`;
+
+function render(title, label, content, status = 200, renew = false) {
   const page = `<!doctype html>
 <html lang="es">
 <head>
@@ -121,20 +185,21 @@ function render(title, label, content, status = 200) {
       <span class="environment">${label}</span>
     </header>
     ${content}
-  </main>
+  </main>${renew ? `<script>${checkLogin}</script>` : ''}
 </body>
 </html>`;
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
-    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-pfGAtqV0uR3nq1BshmEwnWg1aniXbcSXJKn9+sinFhY='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-pfGAtqV0uR3nq1BshmEwnWg1aniXbcSXJKn9+sinFhY='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+      + (renew ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'" : ""),
     'X-Robots-Tag': 'noindex, nofollow',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
   } });
 }
 
-export function formPage(action, csrf, role, label, deadline) {
+export function formPage(action, csrf, role, label, deadline, renew = false) {
   const form = forms[action];
   const steps = form.step ? `<div class="steps">
       <span>Paso ${form.step} de 2</span>
@@ -145,7 +210,7 @@ export function formPage(action, csrf, role, label, deadline) {
         <p>Sesión verificada en el servidor</p>
         <p>Rol activo · ${role === 'admin' ? 'Administrador' : 'Usuario'}</p>
       </section>`
-    : `<p>${form.description}</p>${form.fields}`;
+    : `<p>${renew ? 'Usa tu correo y contraseña de StudiaMatch. Después, confirma tu acceso con Authenticator.' : form.description}</p>${form.fields}`;
   return render(form.title, label, `${steps}
     <h1>${form.title}</h1>
     <form method="post" action="/access/${action}">
@@ -154,7 +219,9 @@ export function formPage(action, csrf, role, label, deadline) {
       ${content}
       <button type="submit">${form.button}</button>
     </form>
-    ${action === 'logout' ? '' : back}`);
+    ${renew ? `<noscript>El formulario vence en 5 minutos. Si vence, vuelve al inicio.</noscript>
+    <p id="login-notice" role="alert" hidden></p>` : ''}
+    ${action === 'logout' ? '' : back}`, 200, renew);
 }
 
 export function expiredFlow(label) {

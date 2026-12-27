@@ -364,7 +364,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
           return formPage('login', await hash('login:' + deadline + ':' + session), undefined, label, deadline);
         }
         const next = await beginLogin(flow);
-        return setFlow(formPage('login', next.csrf, undefined, label), next.token);
+        return setFlow(formPage('login', next.csrf, undefined, label, undefined, Boolean(firstForm)), next.token);
       }
       if (request.method === 'GET' && url.pathname === panelPath) {
         if (!session) return redirect(loginPath);
