@@ -1,20 +1,87 @@
 import { certificationTarget } from './targets.mjs';
-import { loginPath, panelPath, redirect } from './access.mjs';
+import { loginPath, missingFlow, panelPath, redirect } from './access.mjs';
 import { accessError } from './access-forms.mjs';
 import { configured, createCertificationAccess, digest, trustedQuotaIp } from './free.js';
 import closed from './worker.mjs';
 
 const cookie = /^(__Host-sm-(?:admin|flow))=([a-f0-9]{32})\.([a-f0-9]{64})$/;
+const checkHeader = 'X-SM-Login-Form';
+const renewal = /^__Host-sm-renew=([a-f0-9]{32})\.([a-f0-9]{64})\.([a-f0-9]{64})$/;
 const getPaths = new Set(['/', loginPath, loginPath + '/', '/admin', panelPath]);
 const expiredSession = '__Host-sm-admin=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0';
 const issued = /^(__Host-sm-(?:admin|flow))=([a-f0-9]{64});/;
 const reject = status => new Response(null, { status, headers: { 'Cache-Control': 'private, no-store' } });
+function checked(proof) {
+  return new Response(proof, { headers: {
+    'Cache-Control': 'private, no-store', 'Content-Type': 'text/plain;charset=UTF-8',
+    'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+  } });
+}
+
+// Only the first anonymous ticket survives eviction. A session row in any
+// phase (including closed) permanently disqualifies the owner for recovery.
+function firstForm(storage) {
+  const sql = storage.sql;
+  sql.exec(`CREATE TABLE IF NOT EXISTS login_form (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    binding TEXT NOT NULL CHECK (length(binding) = 64), expires INTEGER NOT NULL
+  )`);
+  const read = () => sql.exec('SELECT binding, expires FROM login_form WHERE slot = 1').toArray()[0];
+  const occupied = () => sql.exec('SELECT phase FROM session WHERE slot = 1').toArray().length !== 0;
+  const clear = () => sql.exec('DELETE FROM login_form WHERE slot = 1');
+  return {
+    current() {
+      const row = read();
+      if (row && occupied()) throw new Error('Conflicting owner state');
+      if (row && row.expires <= Date.now()) {
+        clear();
+        return null;
+      }
+      return row;
+    },
+    async save(binding, expires, previous) {
+      storage.transactionSync(() => {
+        const row = read();
+        if (occupied() || (row && row.binding !== previous)) throw new Error('Stale form');
+        sql.exec(`INSERT INTO login_form (slot, binding, expires) VALUES (1, ?, ?)
+          ON CONFLICT(slot) DO UPDATE SET binding = excluded.binding, expires = excluded.expires`, binding, expires);
+      });
+      try {
+        await storage.setAlarm(expires);
+      } catch (error) {
+        storage.transactionSync(() => { if (read()?.binding === binding) clear(); });
+        throw error;
+      }
+    },
+    take(binding) {
+      return storage.transactionSync(() => {
+        const row = this.current();
+        if (!row || row.binding !== binding) return null;
+        clear();
+        return row.expires;
+      });
+    },
+    async flush() {
+      await storage.deleteAlarm();
+      await storage.sync();
+    },
+    async expire() {
+      const row = read();
+      if (!row) return false;
+      if (row.expires <= Date.now()) clear();
+      else await storage.setAlarm(row.expires);
+      return true;
+    },
+  };
+}
+
 // Only the owner receives the private credential. The edge routes on a separate,
 // random object name and never creates an SDK client or holds a session.
 export function directAccess(Session, transport, target = certificationTarget) {
   const { origin } = target;
   class AdminSession extends Session {
     #access;
+    #first;
     #env;
     #ctx;
     #credential;
@@ -24,7 +91,12 @@ export function directAccess(Session, transport, target = certificationTarget) {
       super(ctx, env);
       this.#env = env;
       this.#ctx = ctx;
-      this.#access = createCertificationAccess(env, transport, this, target);
+      this.#first = firstForm(ctx.storage);
+      this.#access = createCertificationAccess(env, transport, this, target, this.#first);
+    }
+
+    async alarm() {
+      if (!await this.#first.expire()) await super.alarm();
     }
 
     async serve(request, ip, replacement = false) {
@@ -32,13 +104,38 @@ export function directAccess(Session, transport, target = certificationTarget) {
       const input = request.headers.get('cookie');
       if (replacement && (this.#started || request.method !== 'POST'
           || request.url !== origin + '/access/login' || !input?.startsWith('__Host-sm-admin='))) return reject(403);
-      if (input && !this.#started && !replacement) {
-        // A restarted owner has no Auth handle. Close the durable record before
-        // returning, even if the request is a logout and the remote state is unknown.
-        await this.revoke();
-        return reject(401);
+      const credential = input && await digest(input);
+      const firstPost = request.method === 'POST' && request.url === origin + '/access/login';
+      const anonymous = input?.startsWith('__Host-sm-flow=') &&
+        (firstPost || (request.method === 'GET' && request.url === origin + loginPath));
+      // A probe never enters beginLogin on an existing owner: that would close
+      // pending MFA. Keep a margin larger than the browser's 10 s check budget.
+      if (input && request.headers.has(checkHeader)) {
+        if (!anonymous || firstPost || (this.#started && this.#credential !== credential)) return reject(409);
+        const expected = await digest(input.slice('__Host-sm-flow='.length));
+        const row = this.#first.current();
+        if (row && row.binding !== expected) return reject(409);
+        return reject(row && row.expires > Date.now() + 15000 ? 204 : 410);
       }
-      if (this.#started && (!input || await digest(input) !== this.#credential)) {
+      const binding = anonymous && !this.#started ? await digest(input.slice('__Host-sm-flow='.length)) : null;
+      if (input && !this.#started && !replacement) {
+        const row = this.#first.current();
+        if (row) {
+          if (binding !== row.binding) {
+            return reject(request.method === 'GET' && request.headers.get('accept')?.includes('text/html') ? 409 : 401);
+          }
+          this.#credential = credential;
+        } else if (anonymous && firstPost) {
+          // Already consumed or cleaned up. Never revoke a newer session for a stale POST.
+          return request.headers.get('accept')?.includes('text/html')
+            ? missingFlow(request, 'login', target.label) : reject(403);
+        } else {
+          // A restarted owner cannot reconstruct an Auth handle.
+          await this.revoke();
+          return reject(401);
+        }
+      }
+      if (this.#started && (!input || credential !== this.#credential)) {
         // A token from an earlier flow must not cause the edge to replace a newer cookie.
         if (this.#credential && request.method === 'GET' && request.headers.get('accept')?.includes('text/html')) {
           return reject(409);
@@ -82,12 +179,18 @@ export function directAccess(Session, transport, target = certificationTarget) {
 
       const ip = trustedQuotaIp(request);
       if (post && !ip) return reject(503);
-      const found = (request.headers.get('cookie') ?? '').split(';').map(v => v.trim())
-        .filter(v => /^__Host-sm-(?:admin|flow)=/.test(v));
-      const match = cookie.exec(found[0]);
-      if (found.length > 1 || (found.length && !match) || (post && !match)) return reject(403);
+      const cookies = (request.headers.get('cookie') ?? '').split(';').map(v => v.trim());
+      const found = cookies.filter(v => /^__Host-sm-(?:admin|flow)=/.test(v));
+      let match = cookie.exec(found[0]);
+      if (found.length > 1 || (found.length && !match)) return reject(403);
       const session = match?.[1] === '__Host-sm-admin';
       const site = request.headers.get('sec-fetch-site');
+      const proof = request.headers.get(checkHeader);
+      if (proof !== null) {
+        if (!get || request.url !== origin + loginPath || site !== 'same-origin'
+            || request.headers.has('authorization') || !/^[a-f0-9]{64}$/.test(proof)) return reject(403);
+        if (session || (match && await digest('login:' + match[3]) !== proof)) return reject(409);
+      }
       const navigation = request.headers.get('sec-fetch-mode') === 'navigate'
         && request.headers.get('sec-fetch-dest') === 'document';
       const publicArrival = get && !match && source === null && navigation && !request.headers.has('authorization');
@@ -98,6 +201,22 @@ export function directAccess(Session, transport, target = certificationTarget) {
 
       if (!ip) return reject(503);
       const browser = navigation || request.headers.get('accept')?.split(',').some(v => v.trim() === 'text/html');
+      // A late renewal must never overwrite an MFA or session cookie. Route it
+      // only on login and only while the original anonymous flow still matches
+      // or has expired. The owner checks the new CSRF and consumes it once.
+      let renewed = false;
+      if (post && url.pathname === '/access/login' && !session) {
+        const candidates = cookies.filter(v => v.startsWith('__Host-sm-renew='));
+        const next = renewal.exec(candidates[0]);
+        if (candidates.length > 1 || (candidates.length && !next)) return reject(403);
+        if (next && (!match || await digest('login:' + match[3]) === next[3])) {
+          match = [next[0], '__Host-sm-flow', next[1], next[2]];
+          renewed = true;
+        }
+      }
+      if (post && !match) {
+        return browser ? missingFlow(request, url.pathname.slice('/access/'.length), target.label) : reject(403);
+      }
       const headers = new Headers();
       for (const key of ['origin', 'content-type', 'sec-fetch-site', 'accept']) {
         if (request.headers.has(key)) headers.set(key, request.headers.get(key));
@@ -114,6 +233,26 @@ export function directAccess(Session, transport, target = certificationTarget) {
           : new Request(changeAccount && !replacement ? request.clone() : request, { headers, redirect: 'error' });
         return owner.serve(inner, ip, replacement);
       };
+      if (proof !== null) {
+        if (match) {
+          headers.set(checkHeader, proof);
+          const check = await serve();
+          if (!await configured(env, target)) return reject(503);
+          if (check.status === 204) return checked(proof);
+          if (check.status !== 410) return reject(check.status === 409 ? 409 : 503);
+          headers.delete(checkHeader);
+          headers.delete('cookie');
+          route = crypto.randomUUID().replaceAll('-', '');
+        }
+        const fresh = await serve();
+        const values = fresh.headers.getSetCookie();
+        const next = issued.exec(values[0]);
+        if (fresh.status !== 200 || values.length !== 1 || next?.[1] !== '__Host-sm-flow'
+            || !await configured(env, target)) return reject(503);
+        const result = checked(await digest('login:' + next[2]));
+        result.headers.set('Set-Cookie', values[0].replace(issued, '__Host-sm-renew=' + route + '.$2.' + proof + ';'));
+        return result;
+      }
       let response = await serve();
       if (!await configured(env, target)) return reject(503);
       if (changeAccount && response.status === 204) {
@@ -150,6 +289,9 @@ export function directAccess(Session, transport, target = certificationTarget) {
       for (const value of values) {
         if (!issued.test(value) && !value.endsWith('Max-Age=0')) return reject(503);
         response.headers.append('Set-Cookie', value.replace(issued, '$1=' + route + '.$2;'));
+      }
+      if (renewed && values.length) {
+        response.headers.append('Set-Cookie', '__Host-sm-renew=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0');
       }
       return response;
     } catch {

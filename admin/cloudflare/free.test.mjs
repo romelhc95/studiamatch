@@ -1,3 +1,4 @@
+import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { test } from 'node:test';
@@ -147,6 +148,7 @@ function fixture(t, profile = certificationTarget) {
     assert.equal(request.cache, 'no-store');
     assert.equal(headers.get('apikey'), key);
     if (url.pathname === '/auth/v1/token') {
+      if (state.beforePasswordReply) await state.beforePasswordReply();
       assert.equal(url.search, '?grant_type=password');
       const { email, password } = await request.json();
       if (password === 'contraseña-errónea') return Response.json({ msg: 'Datos inválidos' }, { status: 400 });
@@ -782,7 +784,7 @@ test('ambos dominios comparten el formulario y mantienen separadas sesión, firm
     assert.match(first.html, /<span>[^<]+<\/span>/);
     assert.ok(first.html.includes(f.target.label));
     assert.deepEqual([...first.html.matchAll(/<input name="([^"]+)"/g)].map(match => match[1]), ['email', 'password']);
-    assert.doesNotMatch(first.html, /cloudflareaccess|cdn-cgi|<script|<iframe/);
+    assert.doesNotMatch(first.html, /cloudflareaccess|cdn-cgi|<script [^>]*|<iframe/);
     const flow = await page(await post(f.send, 'login', first, { email: 'a@example.invalid', password: 'ficticia' }));
     assert.deepEqual([...flow.html.matchAll(/<input name="([^"]+)"/g)].map(match => match[1]), ['code']);
     assert.match(flow.html, /pattern="\[0-9\]\{6\}"/);
@@ -900,7 +902,8 @@ test('las pantallas de acceso y Authenticator solo difieren por entorno y CSRF',
     const first = await page(await get(f.send));
     assert.match(first.html, /<span class="mark" aria-hidden="true">SM<\/span>StudiaMatch/);
     assert.match(first.html, /Paso 1 de 2/);
-    assert.doesNotMatch(first.html, /Paso 2 de 2|Authenticator|name="code"|progress complete/);
+    assert.match(first.html, /Usa tu correo y contraseña de StudiaMatch\. Después, confirma tu acceso con Authenticator\./);
+    assert.doesNotMatch(first.html, /Paso 2 de 2|name="code"|progress complete/);
     const second = await page(await post(f.send, 'login', first, { email: 'a@example.invalid', password: 'ficticia' }));
     assert.match(second.html, /Paso 2 de 2/);
     assert.match(second.html, /Authenticator/);
@@ -908,7 +911,7 @@ test('las pantallas de acceso y Authenticator solo difieren por entorno y CSRF',
     assert.equal(second.html.match(/<input name="code"/g).length, 1);
     assert.doesNotMatch(second.html, /name="email"|name="password"|Paso 1 de 2/);
     for (const view of [first, second]) {
-      assert.doesNotMatch(view.html, /Panel de administración|Rol activo|Administrador|identidad activa|AAL2|Editor|cola|<nav|<script|<iframe|cloudflareaccess|cdn-cgi|example\.invalid|ficticia/i);
+      assert.doesNotMatch(view.html, /Panel de administración|Rol activo|Administrador|identidad activa|AAL2|Editor|cola|<nav|<script [^>]*|<iframe|cloudflareaccess|cdn-cgi|example\.invalid|ficticia/i);
     }
     assert.equal(f.nonces.size, 0);
     assert.ok([...f.objects.values()].every(o => o.row()?.phase !== 'active'));
@@ -1090,7 +1093,9 @@ test('visitar el login con sesión activa no la cierra y el reemplazo exige POST
     const html = { 'CF-Connecting-IP': ip, accept: 'text/html' };
     denied(await post(f.send, 'login', { ...view, csrf: 'ajeno' }, credentials, html), 403);
     assert.equal(f.objects.get(active.route).row().phase, 'active');
-    const result = await post(f.send, 'login', view, credentials, html);
+    const deadline = view.html.match(/name="deadline" value="([0-9]+)"/)[1];
+    denied(await post(f.send, 'login', view, { ...credentials, deadline: String(+deadline + 1) }, html), 403);
+    const result = await post(f.send, 'login', view, { ...credentials, deadline }, html);
     assert.equal(result.status, 200);
     const [flow, cleared] = result.headers.getSetCookie();
     assert.match(cleared, /^__Host-sm-admin=; .*Max-Age=0$/);
@@ -1102,4 +1107,467 @@ test('visitar el login con sesión activa no la cierra y el reemplazo exige POST
     assert.equal((await finish(f.send, second)).headers.get('location'), '/admin/');
     assert.notEqual(active.route, second.cookie.split('=')[1].split('.')[0]);
   }
+});
+
+test('Sin JavaScript, Enter en acceso a los 5 minutos, con o sin cookie, ofrece reinicio sin enviar datos', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  const html = { 'CF-Connecting-IP': ip, accept: 'text/html', 'sec-fetch-site': 'same-origin' };
+  const fields = { email: 'a@example.invalid', password: 'ficticia' };
+  for (const f of entries) {
+    const clock = entries[0].state;
+    const first = await page(await get(f.send));
+    const absent = { ...first, cookie: '' };
+    for (const [ms, form] of [[300000, first], [360000, absent]]) {
+      clock.now = time + ms;
+      const result = await post(f.send, 'login', form, fields, html);
+      assert.equal(result.status, 403);
+      assert.match(result.headers.get('content-type') ?? '', /text\/html/);
+      assert.match(result.headers.get('cache-control'), /no-store/);
+      assert.match(result.headers.get('content-security-policy'), /default-src 'none'/);
+      assert.equal(result.headers.has('location') || result.headers.has('set-cookie'), false);
+      const body = await result.text();
+      assert.match(body, /<a href="\/admin\/login">Volver al inicio<\/a>/);
+      assert.doesNotMatch(body, /<form|<script|<input|ficticia|example\.invalid|refresh/i);
+      assert.ok(!body.includes(first.csrf));
+      denied(await post(f.send, 'login', form, fields), 403);
+    }
+    assert.equal(f.requests.length + f.admissions.length, 0);
+    assert.equal(f.owners.size, 1);
+    assert.match(first.html, /<noscript>[^<]*5 minutos[^<]*<\/noscript>/);
+    assert.doesNotMatch(first.html.replace(/<noscript>.*?<\/noscript>/, ''), /5 minutos/);
+    assert.match(first.html, /<form method="post" action="\/access\/login">/);
+    assert.equal(first.html.match(/<button type="submit">/g).length, 1);
+    assert.doesNotMatch(first.html, /formaction/);
+    const fresh = await page(await get(f.send));
+    clock.now += 299999;
+    denied(await post(f.send, 'login', { ...fresh, csrf: first.csrf }, fields, html), 403);
+    denied(await post(f.send, 'login', absent, fields, { ...html, origin: 'null' }), 403);
+    denied(await post(f.send, 'login', absent, fields, { ...html, 'sec-fetch-site': 'cross-site' }), 403);
+    denied(await post(f.send, 'login', fresh, fields, { ...html, cookie: fresh.cookie + '; ' + first.cookie }), 403);
+    denied(await post(f.send, 'logout', absent, {}, html), 403);
+    const duplicate = new Request(f.target.origin + '/access/login', {
+      method: 'POST', headers: { ...html, origin: f.target.origin },
+      body: new URLSearchParams([['csrf', first.csrf], ['csrf', first.csrf], ...Object.entries(fields)]),
+    });
+    Object.defineProperty(duplicate, 'cf', { value: { colo: 'LAB' } });
+    denied(await f.send(duplicate), 403);
+    assert.equal(f.requests.length + f.admissions.length, 0);
+    assert.match((await page(await post(f.send, 'login', fresh, fields, html))).html, /Paso 2 de 2/);
+    clock.now = time;
+  }
+});
+
+const formRow = obj => obj.storage.sql.exec('SELECT binding, expires FROM login_form WHERE slot = 1').toArray()[0];
+const guestRoute = page => page.cookie.split('=')[1].split('.')[0];
+const credentials = { email: 'a@example.invalid', password: 'ficticia' };
+
+test('reinicio del primer formulario a 15 s y al límite conserva el plazo, CSRF y consumo único', async t => {
+  const f = direct(t);
+  for (const ms of [15000, 299999, 300000]) {
+    f.state.now = time;
+    const first = await page(await get(f.send));
+    const route = guestRoute(first);
+    const obj = f.objects.get(route);
+    assert.deepEqual({ ...formRow(obj) }, { binding: createHash('sha256').update(first.cookie.split('.')[1]).digest('hex'),
+      expires: time + 300000 });
+    assert.equal(obj.deadline(), time + 300000);
+    assert.equal(obj.row(), undefined);
+    const before = [f.requests.length, f.admissions.length];
+    f.owners.delete(route);
+    f.state.now += ms;
+    denied(await post(f.send, 'login', { ...first, csrf: '0'.repeat(64) }, credentials), 403);
+    assert.deepEqual([f.requests.length, f.admissions.length], before);
+    assert.equal(Boolean(formRow(obj)), ms < 300000);
+    f.owners.delete(route);
+    const attempts = await Promise.all([0, 1].map(() => post(f.send, 'login', first, credentials)));
+    assert.equal(formRow(obj), undefined);
+    if (ms === 300000) {
+      for (const result of attempts) denied(result, 403);
+      assert.deepEqual([f.requests.length, f.admissions.length], before);
+      continue;
+    }
+    const success = attempts.filter(result => result.status === 200);
+    assert.equal(success.length, 1);
+    assert.ok([401, 403, 409].includes(attempts.find(result => result.status !== 200).status));
+    assert.equal(f.admissions.length - before[1], 1);
+    assert.equal(f.requests.slice(before[0]).filter(path => path === '/auth/v1/token').length, 1);
+    assert.equal(obj.deadline(), undefined);
+    const next = await page(success[0]);
+    assert.match(next.html, /Paso 2 de 2/);
+    const after = f.requests.length;
+    f.owners.delete(route);
+    denied(await post(f.send, 'login', first, credentials), 403);
+    denied(await finish(f.send, next), 401);
+    assert.equal(f.requests.length, after);
+  }
+});
+
+test('el formulario caducado no cierra una sesión activa ni usa un reto vencido', async t => {
+  const f = direct(t, certificationTarget);
+  const html = { 'CF-Connecting-IP': ip, accept: 'text/html' };
+  const active = await enter(f.send);
+  const view = await page(await f.send(new Request(f.target.origin + '/admin/login', {
+    headers: { cookie: active.cookie, accept: 'text/html' },
+  })), active.cookie);
+  const deadline = view.html.match(/name="deadline" value="([0-9]+)"/)[1];
+  const pendingView = await pending(f.send);
+  const before = [f.requests.length, f.admissions.length];
+  f.state.now += 300000;
+  const credentials = { email: 'a@example.invalid', password: 'ficticia', deadline };
+  for (const [action, entry, fields] of [
+    ['login', view, credentials], ['login', { ...view, cookie: '' }, credentials],
+    ['totp', pendingView, { code: '000000' }],
+  ]) {
+    const result = await post(f.send, action, entry, fields, html);
+    assert.equal(result.status, 403);
+    assert.equal(result.headers.has('set-cookie'), false);
+    assert.match(await result.text(), /Volver al inicio/);
+  }
+  assert.deepEqual([f.requests.length, f.admissions.length], before);
+  assert.equal(f.objects.get(active.route).row().phase, 'active');
+  assert.equal((await get(f.send, active.cookie)).status, 200);
+});
+
+test('la referencia sustituida no consume la actual y la alarma elimina solo el primer paso', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const route = guestRoute(first);
+  const obj = f.objects.get(route);
+  f.owners.clear();
+  f.state.now += 5000;
+  const fresh = await page(await get(f.send, first.cookie));
+  assert.equal(guestRoute(fresh), route);
+  assert.notEqual(first.cookie, fresh.cookie);
+  f.owners.clear();
+  denied(await post(f.send, 'login', first, credentials), 401);
+  const owner = f.env.ADMIN_SESSIONS.get(route);
+  f.state.now += 295000;
+  await owner.alarm();
+  assert.equal(formRow(obj).expires, time + 305000);
+  assert.equal(obj.deadline(), time + 305000);
+  f.state.now += 5000;
+  await owner.alarm();
+  assert.equal(formRow(obj), undefined);
+  f.owners.clear();
+  const expired = await post(f.send, 'login', fresh, credentials, { 'CF-Connecting-IP': ip, accept: 'text/html' });
+  assert.equal(expired.status, 403);
+  assert.match(await expired.text(), /Volver al inicio/);
+  assert.equal(f.requests.length + f.admissions.length, 0);
+});
+
+test('pérdida después de iniciar Auth no permite repetir la contraseña ni recuperar MFA', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  let release, entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const pause = new Promise(resolve => { release = resolve; });
+  f.state.beforePasswordReply = () => { entered(); return pause; };
+  const attempt = post(f.send, 'login', first, credentials);
+  await Promise.race([waiting, attempt.then(() => assert.fail('se esperaba Auth'))]);
+  assert.equal(formRow(obj), undefined);
+  f.owners.clear();
+  try {
+    denied(await post(f.send, 'login', first, credentials), 403);
+  } finally {
+    release();
+  }
+  const orphan = await page(await attempt);
+  denied(await finish(f.send, orphan), 401);
+  assert.equal(f.requests.filter(path => path === '/auth/v1/token').length, 1);
+  assert.equal(f.admissions.length, 1);
+  assert.equal(f.nonces.size, 0);
+});
+
+test('el primer paso cierra ante incertidumbre de SQLite y no consume cuota', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  obj.storage.sync = async () => { throw new Error('sin confirmación'); };
+  denied(await post(f.send, 'login', first, credentials), 503);
+  f.owners.clear();
+  denied(await post(f.send, 'login', first, credentials), 403);
+  const other = await page(await get(f.send));
+  const stale = f.objects.get(guestRoute(other));
+  await stale.restart().revoke();
+  f.owners.clear();
+  denied(await post(f.send, 'login', other, credentials), 503);
+  assert.equal(stale.row().phase, 'closed');
+  assert.equal(f.requests.length + f.admissions.length, 0);
+});
+
+test('tras recuperar login, la salida sigue cerrada y ningún formulario se puede reutilizar', async t => {
+  const f = direct(t, productionTarget);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  f.state.now += 15000;
+  f.owners.clear();
+  const next = await page(await post(f.send, 'login', first, credentials));
+  const response = await finish(f.send, next);
+  assert.equal(response.status, 303);
+  const active = response.headers.getSetCookie()[0].split(';')[0];
+  const panel = await page(await get(f.send, active), active);
+  assert.equal(obj.deadline(), f.state.now + 1800000);
+  const switching = await page(await f.send(new Request(f.target.origin + '/admin/login', {
+    headers: { cookie: active, accept: 'text/html' },
+  })), active);
+  assert.equal(formRow(obj), undefined);
+  assert.equal((await post(f.send, 'logout', panel, {})).status, 204);
+  f.owners.clear();
+  denied(await post(f.send, 'login', first, credentials), 403);
+  const deadline = switching.html.match(/name="deadline" value="([0-9]+)"/)[1];
+  const change = await post(f.send, 'login', switching, { ...credentials, deadline },
+    { 'CF-Connecting-IP': ip, accept: 'text/html' });
+  assert.equal(change.status, 401);
+  assert.equal(obj.row().phase, 'closed');
+  assert.equal(f.requests.filter(path => path === '/auth/v1/token').length, 1);
+});
+
+test('si se vence al confirmar el consumo o falla la alarma no comienza la autenticación', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  obj.storage.sync = async () => { f.state.now = time + 300000; };
+  denied(await post(f.send, 'login', first, credentials), 403);
+  assert.equal(formRow(obj), undefined);
+  const second = await page(await get(f.send));
+  const other = f.objects.get(guestRoute(second));
+  other.storage.setAlarm = async () => { throw new Error('alarma'); };
+  denied(await get(f.send, second.cookie), 503);
+  assert.equal(formRow(other), undefined);
+  f.owners.clear();
+  denied(await post(f.send, 'login', second, credentials), 403);
+  assert.equal(f.requests.length + f.admissions.length, 0);
+});
+
+function checkForm(f, entry, headers = {}, path = '/admin/login') {
+  return f.send(new Request(f.target.origin + path, { headers: {
+    'sec-fetch-site': 'same-origin', 'x-sm-login-form': entry.csrf, cookie: entry.cookie, ...headers,
+  } }));
+}
+
+function loginDocument(first, location, fetch, onSend = () => {}) {
+  const scripts = [...first.html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  const source = scripts[0][1];
+  assert.doesNotMatch(source, /email|password|FormData|\.elements|cookie|Storage|reload|setInterval|\.innerHTML/);
+  const csrf = { value: first.csrf };
+  const button = { disabled: false };
+  const notice = { hidden: true };
+  const events = {};
+  const on = (name, listener) => { events[name] = listener; };
+  const sent = [];
+  const form = {
+    method: 'post', action: location.origin + '/access/login', reportValidity: () => true,
+    addEventListener: on,
+    querySelector(selector) {
+      assert.ok(['button', 'input[name="csrf"]'].includes(selector));
+      return selector === 'button' ? button : csrf;
+    },
+  };
+  const document = {
+    querySelector(selector) { assert.equal(selector, 'form'); return form; },
+    getElementById(id) { assert.equal(id, 'login-notice'); return notice; },
+    hidden: false, addEventListener: on,
+  };
+  const clock = { wall: 0, monotonic: 0 };
+  runInNewContext(source, {
+    document, window: { addEventListener: on }, location, fetch, setTimeout, clearTimeout, AbortController,
+    performance: { now: () => clock.monotonic }, Date: { now: () => clock.wall },
+    HTMLFormElement: { prototype: { submit() { assert.equal(this, form); sent.push(csrf.value); onSend(); } } },
+  });
+  const submit = (isTrusted = true) => {
+    let blocked = false;
+    const done = events.submit({ isTrusted, preventDefault() { blocked = true; } });
+    assert.ok(blocked);
+    return done;
+  };
+  return { submit, document, events, sent, clock, notice, button, source };
+}
+
+test('Enter y clic comparten un solo submit nativo incluso al volver de suspensión, ambos destinos', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  for (const f of entries) {
+    const clock = entries[0].state;
+    for (const ms of [15000, 299999, 300000, 720000]) {
+      clock.now = time;
+      const initial = await get(f.send);
+      const csp = initial.headers.get('content-security-policy');
+      const first = await page(initial);
+      const before = [f.requests.length, f.admissions.length];
+      let count = 0;
+      let cookie = ms > 300000 ? '' : first.cookie;
+      const tab = loginDocument(first, f.target, async (path, options) => {
+        count++;
+        assert.equal(path, '/admin/login');
+        assert.equal(options.method ?? 'GET', 'GET');
+        assert.equal(options.body, undefined);
+        assert.equal(options.redirect, 'error');
+        assert.equal(options.mode, 'same-origin');
+        assert.equal(options.credentials, 'same-origin');
+        assert.equal(options.cache, 'no-store');
+        assert.deepEqual(Object.entries(options.headers), [['X-SM-Login-Form', first.csrf]]);
+        const response = await checkForm(f, { ...first, cookie });
+        assert.equal(response.status, 200);
+        assert.match(response.headers.get('cache-control'), /no-store/);
+        if (ms === 15000) assert.equal(response.headers.has('set-cookie'), false);
+        else {
+          const value = response.headers.get('set-cookie');
+          assert.match(value, /^__Host-sm-renew=[a-f0-9]{32}\.[a-f0-9]{64}\.[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=300$/);
+          cookie = [cookie, value.split(';')[0]].filter(Boolean).join('; ');
+        }
+        Object.defineProperty(response, 'url', { value: f.target.origin + path });
+        return response;
+      });
+      const hash = createHash('sha256').update(tab.source).digest('base64');
+      assert.ok(csp.endsWith("script-src 'sha256-" + hash + "'; connect-src 'self'"));
+      assert.doesNotMatch(csp, /unsafe-|https?:/);
+      tab.document.hidden = true;
+      tab.events.visibilitychange();
+      tab.document.hidden = false;
+      tab.events.visibilitychange();
+      clock.now += ms;
+      f.state.now = clock.now;
+      f.owners.clear();
+      await tab.submit(false);
+      assert.equal(count, 0);
+      await Promise.all([tab.submit(), tab.submit()]);
+      assert.equal(count, 1);
+      assert.equal(tab.sent.length, 1);
+      assert.equal(tab.sent[0] === first.csrf, ms === 15000);
+      assert.deepEqual([f.requests.length, f.admissions.length], before);
+      const entry = { cookie, csrf: tab.sent[0] };
+      const result = await post(f.send, 'login', entry, credentials);
+      assert.doesNotMatch(result.headers.get('content-security-policy'), /script-src|connect-src/);
+      if (ms !== 15000) assert.match(result.headers.getSetCookie()[1], /^__Host-sm-renew=; .*Max-Age=0$/);
+      const second = await page(result);
+      assert.match(second.html, /Paso 2 de 2/);
+      assert.doesNotMatch(second.html, /<script/);
+      assert.ok([401,403,409].includes((await post(f.send, 'login', entry, credentials)).status));
+      assert.equal(f.admissions.length, before[1] + 1);
+      assert.equal(f.requests.slice(before[0]).filter(path => path === '/auth/v1/token').length, 1);
+      assert.equal((await finish(f.send, second)).status, 303);
+    }
+  }
+});
+
+test('una comprobación tardía no sustituye otro acceso, reto TOTP ni sesión', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  for (const headers of [{ origin: 'null' }, { 'sec-fetch-site': 'cross-site' }, { 'x-sm-login-form': 'x' },
+    { cookie: first.cookie + '; ' + first.cookie }, { authorization: 'invalid' }]) {
+    denied(await checkForm(f, first, headers), 403);
+  }
+  denied(await checkForm(f, first, {}, '/admin/login?extra'), 403);
+  denied(await post(f.send, 'login', first, credentials, { 'CF-Connecting-IP': ip, 'x-sm-login-form': first.csrf }), 403);
+  assert.equal(f.requests.length + f.admissions.length, 0);
+  const late = await checkForm(f, { ...first, cookie: '' });
+  const extra = late.headers.get('set-cookie').split(';')[0];
+  const other = await page(await get(f.send));
+  denied(await checkForm(f, { ...first, cookie: other.cookie }), 409);
+  const totp = await page(await post(f.send, 'login', other, credentials));
+  denied(await checkForm(f, { ...first, cookie: totp.cookie }), 409);
+  denied(await post(f.send, 'login', { cookie: totp.cookie + '; ' + extra, csrf: await late.text() }, credentials), 403);
+  const active = await finish(f.send, { ...totp, cookie: totp.cookie + '; ' + extra });
+  assert.equal(active.status, 303);
+  const cookie = active.headers.getSetCookie()[0].split(';')[0];
+  denied(await checkForm(f, { ...first, cookie }), 409);
+  const change = await page(await f.send(new Request(f.target.origin + '/admin/login', { headers: { cookie } })), cookie);
+  assert.doesNotMatch(change.html, /<script/);
+  assert.equal((await get(f.send, cookie)).status, 200);
+  assert.equal(f.requests.filter(path => path.endsWith('/logout')).length, 0);
+});
+
+test('respuesta contradictoria o reloj en retroceso bloquean sin POST ni reintento', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  for (const error of ['status', 'url', 'body', 'back', 'redirected', 'mime']) {
+    let calls = 0;
+    const tab = loginDocument(first, f.target, async () => {
+      calls++;
+      if (error === 'back') tab.clock.wall--;
+      const response = new Response(error === 'body' ? 'invalid' : first.csrf, { status: error === 'status' ? 503 : 200 });
+      if (error === 'redirected') Object.defineProperty(response, 'redirected', { value: true });
+      if (error === 'mime') response.headers.set('content-type', 'text/html');
+      Object.defineProperty(response, 'url', { value: error === 'url' ? 'https://example.invalid/admin/login' : f.target.origin + '/admin/login' });
+      return response;
+    });
+    await tab.submit();
+    await tab.submit();
+    assert.equal(calls, 1);
+    assert.equal(tab.notice.hidden, false);
+    assert.equal(tab.sent.length, 0);
+  }
+  assert.equal(f.admissions.length + f.requests.length, 0);
+});
+
+test('GET interrumpido permite otro Enter en el mismo documento y un solo POST', async t => {
+  const f = direct(t);
+  for (const problem of ['network', 'hidden', 'exit', 'timeout']) {
+    const first = await page(await get(f.send));
+    const before = f.requests.length;
+    let calls = 0, release, cookie;
+    const pending = new Promise(resolve => { release = resolve; });
+    const tab = loginDocument(first, f.target, async (path, options) => {
+      calls++;
+      assert.equal(options.headers['X-SM-Login-Form'], first.csrf);
+      if (calls === 1) {
+        await pending;
+        if (problem === 'network') throw new TypeError();
+        if (problem === 'timeout') tab.clock.monotonic += 10000;
+      }
+      const result = await checkForm(f, { ...first, cookie: '' });
+      cookie = result.headers.get('set-cookie').split(';')[0];
+      Object.defineProperty(result, 'url', { value: f.target.origin + path });
+      return result;
+    });
+    const interrupted = tab.submit();
+    if (problem === 'hidden') {
+      tab.document.hidden = true;
+      tab.events.visibilitychange();
+      tab.document.hidden = false;
+    }
+    if (problem === 'exit') tab.events.pagehide();
+    await tab.submit();
+    assert.ok(tab.button.disabled);
+    assert.equal(calls, 1);
+    release();
+    await interrupted;
+    assert.equal(tab.button.disabled, false);
+    assert.equal(tab.notice.hidden, false);
+    assert.match(tab.notice.textContent, /Continuar/);
+    assert.equal(calls, 1);
+    assert.equal(tab.sent.length, 0);
+    assert.equal(f.requests.length, before);
+    f.state.now += 301000;
+    const retry = tab.submit();
+    assert.equal(tab.notice.hidden, true);
+    assert.ok(tab.button.disabled);
+    await Promise.all([retry, tab.submit()]);
+    await tab.submit();
+    assert.equal(calls, 2);
+    assert.equal(tab.sent.length, 1);
+    const result = await post(f.send, 'login', { cookie, csrf: tab.sent[0] }, credentials);
+    assert.match((await page(result)).html, /Paso 2 de 2/);
+    assert.equal(f.requests.slice(before).filter(path => path === '/auth/v1/token').length, 1);
+  }
+});
+
+test('la incertidumbre al iniciar el envío nativo nunca habilita un segundo POST', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  let calls = 0;
+  const tab = loginDocument(first, f.target, async path => {
+    calls++;
+    const response = await checkForm(f, first);
+    Object.defineProperty(response, 'url', { value: f.target.origin + path });
+    return response;
+  }, () => { throw new Error('resultado desconocido'); });
+  await tab.submit();
+  await tab.submit();
+  assert.equal(calls, 1);
+  assert.ok(tab.button.disabled);
+  assert.equal(tab.sent.length, 1);
+  assert.equal(tab.notice.hidden, false);
+  assert.doesNotMatch(tab.notice.textContent, /Continuar/);
 });
