@@ -147,6 +147,7 @@ function fixture(t, profile = certificationTarget) {
     assert.equal(request.cache, 'no-store');
     assert.equal(headers.get('apikey'), key);
     if (url.pathname === '/auth/v1/token') {
+      if (state.beforePasswordReply) await state.beforePasswordReply();
       assert.equal(url.search, '?grant_type=password');
       const { email, password } = await request.json();
       if (password === 'contraseña-errónea') return Response.json({ msg: 'Datos inválidos' }, { status: 400 });
@@ -1090,7 +1091,9 @@ test('visitar el login con sesión activa no la cierra y el reemplazo exige POST
     const html = { 'CF-Connecting-IP': ip, accept: 'text/html' };
     denied(await post(f.send, 'login', { ...view, csrf: 'ajeno' }, credentials, html), 403);
     assert.equal(f.objects.get(active.route).row().phase, 'active');
-    const result = await post(f.send, 'login', view, credentials, html);
+    const deadline = view.html.match(/name="deadline" value="([0-9]+)"/)[1];
+    denied(await post(f.send, 'login', view, { ...credentials, deadline: String(+deadline + 1) }, html), 403);
+    const result = await post(f.send, 'login', view, { ...credentials, deadline }, html);
     assert.equal(result.status, 200);
     const [flow, cleared] = result.headers.getSetCookie();
     assert.match(cleared, /^__Host-sm-admin=; .*Max-Age=0$/);
@@ -1102,4 +1105,234 @@ test('visitar el login con sesión activa no la cierra y el reemplazo exige POST
     assert.equal((await finish(f.send, second)).headers.get('location'), '/admin/');
     assert.notEqual(active.route, second.cookie.split('=')[1].split('.')[0]);
   }
+});
+
+test('Enter en acceso a los 5 minutos, con o sin cookie, ofrece reinicio sin enviar datos', async t => {
+  const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
+  const html = { 'CF-Connecting-IP': ip, accept: 'text/html', 'sec-fetch-site': 'same-origin' };
+  const fields = { email: 'a@example.invalid', password: 'ficticia' };
+  for (const f of entries) {
+    const clock = entries[0].state;
+    const first = await page(await get(f.send));
+    const absent = { ...first, cookie: '' };
+    for (const [ms, form] of [[300000, first], [360000, absent]]) {
+      clock.now = time + ms;
+      const result = await post(f.send, 'login', form, fields, html);
+      assert.equal(result.status, 403);
+      assert.match(result.headers.get('content-type') ?? '', /text\/html/);
+      assert.match(result.headers.get('cache-control'), /no-store/);
+      assert.match(result.headers.get('content-security-policy'), /default-src 'none'/);
+      assert.equal(result.headers.has('location') || result.headers.has('set-cookie'), false);
+      const body = await result.text();
+      assert.match(body, /<a href="\/admin\/login">Volver al inicio<\/a>/);
+      assert.doesNotMatch(body, /<form|<script|<input|ficticia|example\.invalid|refresh/i);
+      assert.ok(!body.includes(first.csrf));
+      denied(await post(f.send, 'login', form, fields), 403);
+    }
+    assert.equal(f.requests.length + f.admissions.length, 0);
+    assert.equal(f.owners.size, 1);
+    assert.match(first.html, /5 minutos/);
+    assert.match(first.html, /<form method="post" action="\/access\/login">/);
+    assert.equal(first.html.match(/<button type="submit">/g).length, 1);
+    assert.doesNotMatch(first.html, /<script|formaction/);
+    const fresh = await page(await get(f.send));
+    clock.now += 299999;
+    denied(await post(f.send, 'login', { ...fresh, csrf: first.csrf }, fields, html), 403);
+    denied(await post(f.send, 'login', absent, fields, { ...html, origin: 'null' }), 403);
+    denied(await post(f.send, 'login', absent, fields, { ...html, 'sec-fetch-site': 'cross-site' }), 403);
+    denied(await post(f.send, 'login', fresh, fields, { ...html, cookie: fresh.cookie + '; ' + first.cookie }), 403);
+    denied(await post(f.send, 'logout', absent, {}, html), 403);
+    const duplicate = new Request(f.target.origin + '/access/login', {
+      method: 'POST', headers: { ...html, origin: f.target.origin },
+      body: new URLSearchParams([['csrf', first.csrf], ['csrf', first.csrf], ...Object.entries(fields)]),
+    });
+    Object.defineProperty(duplicate, 'cf', { value: { colo: 'LAB' } });
+    denied(await f.send(duplicate), 403);
+    assert.equal(f.requests.length + f.admissions.length, 0);
+    assert.match((await page(await post(f.send, 'login', fresh, fields, html))).html, /Paso 2 de 2/);
+    clock.now = time;
+  }
+});
+
+const formRow = obj => obj.storage.sql.exec('SELECT binding, expires FROM login_form WHERE slot = 1').toArray()[0];
+const guestRoute = page => page.cookie.split('=')[1].split('.')[0];
+const credentials = { email: 'a@example.invalid', password: 'ficticia' };
+
+test('reinicio del primer formulario a 15 s y al límite conserva el plazo, CSRF y consumo único', async t => {
+  const f = direct(t);
+  for (const ms of [15000, 299999, 300000]) {
+    f.state.now = time;
+    const first = await page(await get(f.send));
+    const route = guestRoute(first);
+    const obj = f.objects.get(route);
+    assert.deepEqual({ ...formRow(obj) }, { binding: createHash('sha256').update(first.cookie.split('.')[1]).digest('hex'),
+      expires: time + 300000 });
+    assert.equal(obj.deadline(), time + 300000);
+    assert.equal(obj.row(), undefined);
+    const before = [f.requests.length, f.admissions.length];
+    f.owners.delete(route);
+    f.state.now += ms;
+    denied(await post(f.send, 'login', { ...first, csrf: '0'.repeat(64) }, credentials), 403);
+    assert.deepEqual([f.requests.length, f.admissions.length], before);
+    assert.equal(Boolean(formRow(obj)), ms < 300000);
+    f.owners.delete(route);
+    const attempts = await Promise.all([0, 1].map(() => post(f.send, 'login', first, credentials)));
+    assert.equal(formRow(obj), undefined);
+    if (ms === 300000) {
+      for (const result of attempts) denied(result, 403);
+      assert.deepEqual([f.requests.length, f.admissions.length], before);
+      continue;
+    }
+    const success = attempts.filter(result => result.status === 200);
+    assert.equal(success.length, 1);
+    assert.ok([401, 403, 409].includes(attempts.find(result => result.status !== 200).status));
+    assert.equal(f.admissions.length - before[1], 1);
+    assert.equal(f.requests.slice(before[0]).filter(path => path === '/auth/v1/token').length, 1);
+    assert.equal(obj.deadline(), undefined);
+    const next = await page(success[0]);
+    assert.match(next.html, /Paso 2 de 2/);
+    const after = f.requests.length;
+    f.owners.delete(route);
+    denied(await post(f.send, 'login', first, credentials), 403);
+    denied(await finish(f.send, next), 401);
+    assert.equal(f.requests.length, after);
+  }
+});
+
+test('el formulario caducado no cierra una sesión activa ni usa un reto vencido', async t => {
+  const f = direct(t, certificationTarget);
+  const html = { 'CF-Connecting-IP': ip, accept: 'text/html' };
+  const active = await enter(f.send);
+  const view = await page(await f.send(new Request(f.target.origin + '/admin/login', {
+    headers: { cookie: active.cookie, accept: 'text/html' },
+  })), active.cookie);
+  const deadline = view.html.match(/name="deadline" value="([0-9]+)"/)[1];
+  const pendingView = await pending(f.send);
+  const before = [f.requests.length, f.admissions.length];
+  f.state.now += 300000;
+  const credentials = { email: 'a@example.invalid', password: 'ficticia', deadline };
+  for (const [action, entry, fields] of [
+    ['login', view, credentials], ['login', { ...view, cookie: '' }, credentials],
+    ['totp', pendingView, { code: '000000' }],
+  ]) {
+    const result = await post(f.send, action, entry, fields, html);
+    assert.equal(result.status, 403);
+    assert.equal(result.headers.has('set-cookie'), false);
+    assert.match(await result.text(), /Volver al inicio/);
+  }
+  assert.deepEqual([f.requests.length, f.admissions.length], before);
+  assert.equal(f.objects.get(active.route).row().phase, 'active');
+  assert.equal((await get(f.send, active.cookie)).status, 200);
+});
+
+test('la referencia sustituida no consume la actual y la alarma elimina solo el primer paso', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const route = guestRoute(first);
+  const obj = f.objects.get(route);
+  f.owners.clear();
+  f.state.now += 5000;
+  const fresh = await page(await get(f.send, first.cookie));
+  assert.equal(guestRoute(fresh), route);
+  assert.notEqual(first.cookie, fresh.cookie);
+  f.owners.clear();
+  denied(await post(f.send, 'login', first, credentials), 401);
+  const owner = f.env.ADMIN_SESSIONS.get(route);
+  f.state.now += 295000;
+  await owner.alarm();
+  assert.equal(formRow(obj).expires, time + 305000);
+  assert.equal(obj.deadline(), time + 305000);
+  f.state.now += 5000;
+  await owner.alarm();
+  assert.equal(formRow(obj), undefined);
+  f.owners.clear();
+  const expired = await post(f.send, 'login', fresh, credentials, { 'CF-Connecting-IP': ip, accept: 'text/html' });
+  assert.equal(expired.status, 403);
+  assert.match(await expired.text(), /Volver al inicio/);
+  assert.equal(f.requests.length + f.admissions.length, 0);
+});
+
+test('pérdida después de iniciar Auth no permite repetir la contraseña ni recuperar MFA', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  let release, entered;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const pause = new Promise(resolve => { release = resolve; });
+  f.state.beforePasswordReply = () => { entered(); return pause; };
+  const attempt = post(f.send, 'login', first, credentials);
+  await Promise.race([waiting, attempt.then(() => assert.fail('se esperaba Auth'))]);
+  assert.equal(formRow(obj), undefined);
+  f.owners.clear();
+  try {
+    denied(await post(f.send, 'login', first, credentials), 403);
+  } finally {
+    release();
+  }
+  const orphan = await page(await attempt);
+  denied(await finish(f.send, orphan), 401);
+  assert.equal(f.requests.filter(path => path === '/auth/v1/token').length, 1);
+  assert.equal(f.admissions.length, 1);
+  assert.equal(f.nonces.size, 0);
+});
+
+test('el primer paso cierra ante incertidumbre de SQLite y no consume cuota', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  obj.storage.sync = async () => { throw new Error('sin confirmación'); };
+  denied(await post(f.send, 'login', first, credentials), 503);
+  f.owners.clear();
+  denied(await post(f.send, 'login', first, credentials), 403);
+  const other = await page(await get(f.send));
+  const stale = f.objects.get(guestRoute(other));
+  await stale.restart().revoke();
+  f.owners.clear();
+  denied(await post(f.send, 'login', other, credentials), 503);
+  assert.equal(stale.row().phase, 'closed');
+  assert.equal(f.requests.length + f.admissions.length, 0);
+});
+
+test('tras recuperar login, la salida sigue cerrada y ningún formulario se puede reutilizar', async t => {
+  const f = direct(t, productionTarget);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  f.state.now += 15000;
+  f.owners.clear();
+  const next = await page(await post(f.send, 'login', first, credentials));
+  const response = await finish(f.send, next);
+  assert.equal(response.status, 303);
+  const active = response.headers.getSetCookie()[0].split(';')[0];
+  const panel = await page(await get(f.send, active), active);
+  assert.equal(obj.deadline(), f.state.now + 1800000);
+  const switching = await page(await f.send(new Request(f.target.origin + '/admin/login', {
+    headers: { cookie: active, accept: 'text/html' },
+  })), active);
+  assert.equal(formRow(obj), undefined);
+  assert.equal((await post(f.send, 'logout', panel, {})).status, 204);
+  f.owners.clear();
+  denied(await post(f.send, 'login', first, credentials), 403);
+  const deadline = switching.html.match(/name="deadline" value="([0-9]+)"/)[1];
+  const change = await post(f.send, 'login', switching, { ...credentials, deadline },
+    { 'CF-Connecting-IP': ip, accept: 'text/html' });
+  assert.equal(change.status, 401);
+  assert.equal(obj.row().phase, 'closed');
+  assert.equal(f.requests.filter(path => path === '/auth/v1/token').length, 1);
+});
+
+test('si se vence al confirmar el consumo o falla la alarma no comienza la autenticación', async t => {
+  const f = direct(t);
+  const first = await page(await get(f.send));
+  const obj = f.objects.get(guestRoute(first));
+  obj.storage.sync = async () => { f.state.now = time + 300000; };
+  denied(await post(f.send, 'login', first, credentials), 403);
+  assert.equal(formRow(obj), undefined);
+  const second = await page(await get(f.send));
+  const other = f.objects.get(guestRoute(second));
+  other.storage.setAlarm = async () => { throw new Error('alarma'); };
+  denied(await get(f.send, second.cookie), 503);
+  assert.equal(formRow(other), undefined);
+  f.owners.clear();
+  denied(await post(f.send, 'login', second, credentials), 403);
+  assert.equal(f.requests.length + f.admissions.length, 0);
 });

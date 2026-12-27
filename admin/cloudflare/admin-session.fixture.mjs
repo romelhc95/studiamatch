@@ -33,11 +33,22 @@ function sqliteStorage() {
 }
 
 function memoryStorage() {
-  let row;
+  let row, first;
   return {
     sql: {
       exec(sql, ...args) {
         if (sql.startsWith('CREATE TABLE')) return;
+        if (sql.startsWith('SELECT binding, expires FROM login_form')) {
+          return { toArray: () => first ? [{ ...first }] : [] };
+        }
+        if (sql.startsWith('INSERT INTO login_form')) {
+          first = { binding: args[0], expires: args[1] };
+          return;
+        }
+        if (sql.startsWith('DELETE FROM login_form')) {
+          first = undefined;
+          return;
+        }
         if (sql.startsWith('SELECT')) {
           const data = row ? { ...row } : null;
           if (data && sql.startsWith('SELECT phase')) delete data.slot;
@@ -58,13 +69,14 @@ function memoryStorage() {
       },
     },
     transactionSync(work) {
-      const previous = row;
+      const previous = row, priorForm = first;
       try {
         const result = work();
         assert.ok(!(result instanceof Promise));
         return result;
       } catch (error) {
         row = previous;
+        first = priorForm;
         throw error;
       }
     },
@@ -74,6 +86,7 @@ function memoryStorage() {
 export function context() {
   let deadline;
   const storage = sqlite ? sqliteStorage() : memoryStorage();
+  storage.sync = async () => {};
   storage.setAlarm = async time => { deadline = time; };
   storage.deleteAlarm = async () => { deadline = undefined; };
   const restart = () => new AdminSession({ storage });

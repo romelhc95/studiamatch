@@ -1,4 +1,4 @@
-import { accessError, formPage } from './access-forms.mjs';
+import { accessError, expiredFlow, formPage } from './access-forms.mjs';
 import { certificationTarget } from './targets.mjs';
 import { durableSessions, privateSessions } from './session.mjs';
 
@@ -9,6 +9,7 @@ const defaultLabel = certificationTarget.label;
 const flowName = '__Host-sm-flow';
 const sessionName = '__Host-sm-admin';
 const fiveMinutes = 300000;
+const unavailable = Symbol('unavailable');
 export const loginPath = '/admin/login';
 export const panelPath = '/admin/';
 
@@ -51,7 +52,7 @@ function setFlow(response, token) {
   return response;
 }
 
-async function parseForm(request, expected) {
+async function parseForm(request, expected, missingCookie = false) {
   const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (type !== 'application/x-www-form-urlencoded' || !request.body) return null;
   const reader = request.body.getReader();
@@ -69,15 +70,24 @@ async function parseForm(request, expected) {
     text += decoder.decode(value, { stream: true });
   }
   const form = new URLSearchParams(text + decoder.decode());
+  if (missingCookie && expected === fields.login && form.has('deadline')) expected = [...expected, 'deadline'];
   if (form.size !== expected.length || !expected.every(key => form.has(key))) return null;
   return form;
+}
+
+// No cookie can authorize this POST. Only explain a well-formed browser
+// submission after the edge has checked route, origin, site and ingress.
+export async function missingFlow(request, action, label) {
+  if (action !== 'login' && action !== 'totp') return empty(403);
+  const form = await parseForm(request, fields[action], true).catch(() => null);
+  return /^[a-f0-9]{64}$/.test(form?.get('csrf')) ? expiredFlow(label) : empty(403);
 }
 
 // The provider owns the private handles. put(key, handle, expiresAt) must enforce
 // the absolute deadline in epoch milliseconds, even without another request.
 // expire(time) must remove every expired reference and return true on success.
 // get/take must never return expired handles. Expiration is local to the provider.
-export function createAccess({ transaction, adapter, provider, sessionPort, quota, now = Date.now, waitUntil,
+export function createAccess({ transaction, adapter, provider, sessionPort, firstForm, quota, now = Date.now, waitUntil,
   expectedOrigin = origin, label = defaultLabel } = {}) {
   const ready = typeof transaction === 'function'
     && (quota === undefined || (typeof quota?.login === 'function' && typeof quota?.mfa === 'function'))
@@ -113,10 +123,10 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
   function claim(key, action) {
     return transaction(tx => {
       const row = tx.get(key);
-      if (!row) return null;
+      if (!row) return unavailable;
       if (row.expires <= now()) {
         tx.remove(key);
-        return null;
+        return unavailable;
       }
       if (row.revision !== 0) return null;
       if (action === 'login' ? row.binding !== 'login' : !row.binding.startsWith('totp:')) return null;
@@ -153,25 +163,52 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
     else await settled;
   }
 
-  async function beginLogin(flow) {
+  async function beginLogin(flow, deadline) {
     const next = await ticket('login');
     const old = flow && 'flow:' + await hash(flow);
+    const time = now();
+    const initial = firstForm && deadline === undefined;
     transaction(tx => {
-      const time = now();
       if (old) tx.remove(old);
       tx.expire(time);
-      tx.insert(next.key, { binding: 'login', expires: time + fiveMinutes, revision: 0 });
+      if (!initial) tx.insert(next.key, { binding: 'login', expires: deadline ?? time + fiveMinutes, revision: 0 });
     });
+    if (initial) {
+      const offset = 'flow:'.length;
+      await firstForm.save(next.key.slice(offset), time + fiveMinutes, old && old.slice(offset));
+    }
     if (old) await close(old).catch(() => false);
     return next;
   }
 
-  async function login(key, form, request) {
+  async function login(key, form, request, initial) {
     const email = form.get('email').trim();
     const password = form.get('password');
     form.delete('password');
-    const claimed = email && email.length <= 254 && password && claim(key, 'login');
+    if (!email || email.length > 254 || !password) return empty(403);
+    if (initial) {
+      // Consume once after CSRF, before any external call. Only an in-flight
+      // claim may exist in memory from this point, never a resumable login.
+      const expires = firstForm.take(key.slice('flow:'.length));
+      if (expires === null) return unavailable;
+      if (!Number.isSafeInteger(expires) || expires > now() + fiveMinutes) return empty(503);
+      transaction(tx => tx.insert(key, { binding: 'login', expires, revision: 0 }));
+    }
+    const claimed = claim(key, 'login');
+    if (claimed === unavailable) return unavailable;
     if (!claimed) return empty(403);
+    if (initial) {
+      try {
+        await firstForm.flush();
+      } catch {
+        retire(key, claimed);
+        return empty(503);
+      }
+      if (!transaction(tx => current(tx, key, claimed))) {
+        retire(key, claimed);
+        return unavailable;
+      }
+    }
     if (quota) {
       let admission;
       try {
@@ -222,6 +259,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
     const code = form.get('code');
     form.delete('code');
     const claimed = /^[0-9]{6}$/.test(code) && claim(key, 'totp');
+    if (claimed === unavailable) return unavailable;
     if (!claimed) return empty(403);
     const handle = await provider.take(key);
     if (!handle) {
@@ -321,7 +359,9 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
             await sessions.revoke(header);
             return empty(401);
           }
-          return formPage('login', await hash('login:' + session), undefined, label);
+          // Bind the shorter form lifetime to the CSRF proof, not the session TTL.
+          const deadline = now() + fiveMinutes;
+          return formPage('login', await hash('login:' + deadline + ':' + session), undefined, label, deadline);
         }
         const next = await beginLogin(flow);
         return setFlow(formPage('login', next.csrf, undefined, label), next.token);
@@ -339,10 +379,14 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
       const action = url.pathname.slice('/access/'.length);
       if (!Object.hasOwn(fields, action) || url.pathname !== '/access/' + action) return empty(404);
       const token = action === 'logout' ? session : action === 'login' ? flow ?? session : flow;
-      if (!token) return empty(403);
-      const form = await parseForm(request, fields[action]);
-      if (!form || form.get('csrf') !== await hash(action + ':' + token)) return empty(403);
       const html = request.headers.get('accept')?.split(',').some(value => value.trim() === 'text/html');
+      if (!token) return html && !session && !flow ? missingFlow(request, action, label) : empty(403);
+      const switching = action === 'login' && session;
+      const form = await parseForm(request, switching ? [...fields.login, 'deadline'] : fields[action]);
+      if (!form) return empty(403);
+      const deadline = form.get('deadline');
+      const proof = switching ? 'login:' + deadline + ':' + token : action + ':' + token;
+      if (form.get('csrf') !== await hash(proof)) return empty(403);
       if (action === 'logout') {
         const { response, settled } = await sessions.revoke(header);
         if (settled && waitUntil) waitUntil(settled);
@@ -355,17 +399,19 @@ export function createAccess({ transaction, adapter, provider, sessionPort, quot
         return response;
       }
       let key = 'flow:' + await hash(token);
-      if (action === 'login' && session) {
+      if (switching) {
         if (!html || !form.get('email').trim() || form.get('email').length > 254 || !form.get('password')) return empty(403);
+        if (!Number.isSafeInteger(Number(deadline)) || Number(deadline) <= now()) return expiredFlow(label);
         // The old owner must close before a new owner can process the credentials.
         if (!replacement) {
           const { response, settled } = await sessions.revoke(header);
           if (settled && waitUntil) waitUntil(settled);
           return response.status === 204 && response.headers.has('Set-Cookie') ? response : empty(401);
         }
-        key = (await beginLogin(null)).key;
+        key = (await beginLogin(null, Number(deadline))).key;
       }
-      const result = action === 'login' ? await login(key, form, request) : await confirm(key, token, form);
+      const result = action === 'login' ? await login(key, form, request, firstForm && !switching) : await confirm(key, token, form);
+      if (result === unavailable) return html ? expiredFlow(label) : empty(403);
       // Only a validated form submission may clear the failed flow. Keep stale and
       // malformed requests from changing a newer session or its cookies.
       if (html && [401, 429, 503].includes(result.status)) return setFlow(accessError(result, label), '');

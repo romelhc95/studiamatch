@@ -80,7 +80,7 @@ const forms = {
   login: {
     step: 1,
     title: 'Inicia sesión',
-    description: 'Usa tu correo y contraseña de StudiaMatch.',
+    description: 'Usa tu correo y contraseña de StudiaMatch. El formulario vence en 5 minutos. Si vence, vuelve al inicio.',
     fields: `<label>Correo electrónico
       <input name="email" type="email" autocomplete="username" maxlength="254" required>
     </label>
@@ -134,7 +134,7 @@ function render(title, label, content, status = 200) {
   } });
 }
 
-export function formPage(action, csrf, role, label) {
+export function formPage(action, csrf, role, label, deadline) {
   const form = forms[action];
   const steps = form.step ? `<div class="steps">
       <span>Paso ${form.step} de 2</span>
@@ -150,10 +150,18 @@ export function formPage(action, csrf, role, label) {
     <h1>${form.title}</h1>
     <form method="post" action="/access/${action}">
       <input type="hidden" name="csrf" value="${csrf}">
+      ${deadline ? `<input type="hidden" name="deadline" value="${deadline}">` : ''}
       ${content}
       <button type="submit">${form.button}</button>
     </form>
-    ${action === 'totp' ? back : ''}`);
+    ${action === 'logout' ? '' : back}`);
+}
+
+export function expiredFlow(label) {
+  const title = 'Reinicia el acceso';
+  return render(title, label, `<h1>${title}</h1>
+    <p role="alert">Este formulario ya no está disponible. Vuelve al inicio para abrir uno nuevo.</p>
+    ${back}`, 403);
 }
 
 export function accessError(response, label) {

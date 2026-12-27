@@ -217,7 +217,7 @@ function authClient(settings: Config, transport: Transport): Pick<SupabaseClient
 
 type Flow = { binding: string; expires: number; revision: number };
 
-// Only pending tickets use this synchronous transaction. Active sessions always use SQLite.
+// Volatile claims and MFA only. The direct owner supplies a durable first form and SQLite sessions.
 function flowStore() {
   let rows = new Map<string, Flow>();
   return (work: (tx: {
@@ -289,7 +289,13 @@ function custody(secret: string) {
 
 // The access factory and its Auth clients are private to one owner.
 type Owner = { issue: (binding: string, expires: number) => Promise<boolean> };
-export function createCertificationAccess(env: Settings, transport: Transport = request => fetch(request), owner?: Owner, target: Target = certificationTarget) {
+type FirstForm = {
+  save(binding: string, expires: number, previous: string | null): Promise<void>;
+  take(binding: string): number | null;
+  flush(): Promise<void>;
+};
+export function createCertificationAccess(env: Settings, transport: Transport = request => fetch(request), owner?: Owner,
+  target: Target = certificationTarget, firstForm?: FirstForm) {
   const settings = config(env, target);
   if (!settings || typeof transport !== 'function') {
     return async (_request: Request) => new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
@@ -310,7 +316,7 @@ export function createCertificationAccess(env: Settings, transport: Transport = 
   });
   const ports = {
     now: Date.now, expectedOrigin: target.origin, label: target.label,
-    transaction: flowStore(), provider: custody(settings.session), adapter,
+    transaction: flowStore(), firstForm, provider: custody(settings.session), adapter,
     sessionPort: owner ? () => owner : adminSessionPort(settings.namespace),
   };
   return async (request: Request, context?: { waitUntil: (job: Promise<boolean>) => void }, trustedIp?: string, replacement = false) => {
