@@ -26,7 +26,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col">
         {certification && <p className="bg-amber-50 px-3 py-1 text-center text-xs font-medium text-amber-950">{process.env.NEXT_PUBLIC_CATALOGO_ENSAYO ? 'Simulación · datos ficticios' : process.env.NEXT_PUBLIC_CATALOGO_FREE ? 'Certificación · Free' : 'Entorno de pruebas'}</p>}
         <Header />
-        {process.env.SM_CATALOG_EDITIONS === "1" &&
+        {process.env.SM_CATALOG_EDITIONS === "1" && !certification &&
           <p className="bg-amber-100 p-2 text-center text-xs">Laboratorio local · Datos ficticios</p>}
         <div className="flex-1">
           {children}

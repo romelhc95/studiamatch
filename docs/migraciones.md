@@ -32,10 +32,11 @@ Antes de cualquier uso real faltan un adaptador privado revisado, custodia indep
 
 ## Pruebas
 
-Desde la raíz con Node 20.20.2 y PG17 en una sesión aislada, sin privilegios y sin red.
+Con las dependencias fijadas de web ya instaladas, desde la raíz con Node 20.20.2 y PG17 en una sesión aislada, sin privilegios y sin red.
 
 ```bash
 node --test tests/catalogo/migraciones.test.mjs
+bash tests/pg17/compile-queue.sh tests/compiled
 bash tests/pg17/run.sh
 ```
 

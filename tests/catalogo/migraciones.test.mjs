@@ -184,7 +184,7 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
       assert.equal(out.changes.kind,kind);
       assert.equal(out.added,Number(added));
       if (native) {
-        assert.equal(out.changes.files.certificacion,2);
+        assert.equal(out.changes.files.certificacion,3);
         assert.equal(out.changes.files.antecedentes,4);
         assert.equal(out.changes.files.propuesta,3);
       }
@@ -283,6 +283,10 @@ test('versión: GET limitado, dos coincidencias consecutivas, espera y cierre si
   const profiles={text:'[{"version":"20261228031406"}]'};
   assert.equal(await run([old,old]),4);
   assert.equal(await run([old,profiles]),4);
+  const flow={text:'[{"version":"20261228045454"}]'};
+  assert.equal(await run([old,profiles,flow]),5);
+  await assert.rejects(run([flow,profiles]));
+  await assert.rejects(run(Array(6).fill(flow)));
   await assert.rejects(run([profiles,old]));
   await assert.rejects(run([{},profiles]));
   await assert.rejects(run(Array(6).fill(profiles)));

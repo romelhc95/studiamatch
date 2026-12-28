@@ -145,8 +145,9 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
         if (fresh && (Object.keys(ref) as (keyof Reference)[]).every(key => ref[key] === fresh[key])) {
           const display = current.reference ? current.view : summary(fresh);
           const draft = previous.draft && {
-            mode: previous.draft.mode, values: previous.draft.values,
-            version: previous.draft.version, institution: previous.draft.institution,
+            mode: previous.draft.mode, values: previous.draft.values, changes:previous.draft.changes,
+            lastDecision:previous.draft.lastDecision,
+            version: previous.draft.version, revision:previous.draft.revision, institution: previous.draft.institution,
           };
           return { state: { ...previous, decision: fresh },
             view: { draft, decision: { ...display, ...decision } } };

@@ -1,0 +1,72 @@
+// Operación administrativa privada. Solo admite 006 durante la transición de membresías.
+import { readFileSync } from 'node:fs';
+import { guard,inventorySQL } from './perfiles.mjs';
+const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
+const {version,name,sha256}=JSON.parse(read('manifiesto.json')).native.migrations[2];
+const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
+const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
+  .replace(/'\]\s*$/, "', '"+version+':'+name+':1:'+sha256+"']");
+export const serviceScope = `(SELECT count(*)=5 AND bool_and(
+  NOT (r.rolsuper OR r.rolbypassrls OR r.rolcanlogin OR r.rolinherit OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication)
+  AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=r.oid)
+  AND NOT EXISTS(SELECT FROM pg_auth_members m JOIN pg_roles u ON m.member=u.oid WHERE m.roleid=r.oid
+    AND NOT (u.rolname='postgres' AND m.admin_option AND NOT m.inherit_option AND NOT m.set_option)
+    AND NOT (u.rolname=r.rolname||'_client' AND m.grantor='postgres'::regrole AND NOT m.admin_option
+      AND NOT m.inherit_option AND m.set_option AND u.rolcanlogin AND NOT u.rolinherit
+      AND NOT (u.rolsuper OR u.rolbypassrls OR u.rolcreaterole OR u.rolcreatedb OR u.rolreplication)
+      AND NOT EXISTS(SELECT FROM pg_auth_members WHERE roleid=u.oid OR (member=u.oid AND roleid<>r.oid))))
+  AND NOT has_schema_privilege(r.oid,'catalogo_privado','CREATE')
+  AND NOT has_schema_privilege(r.oid,'admin_privado','USAGE,CREATE')
+  AND NOT EXISTS(SELECT FROM pg_class t WHERE t.relkind='r' AND t.relnamespace IN
+    (to_regnamespace('admin_privado'),to_regnamespace('catalogo_privado')) AND
+      has_any_column_privilege(r.oid,t.oid,'SELECT,UPDATE,INSERT,REFERENCES')))
+ FROM pg_roles r WHERE r.rolname IN ('sm_cert_site','sm_cert_panel','sm_cert_flow','sm_cert_approve','sm_cert_enrol'))`;
+export const pilotGuard = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${version}')`;
+export const membershipGuard = `(${guard} OR ${pilotGuard})`;
+export const pairSQL = `DO $pair$
+DECLARE prior pg_auth_members[];
+BEGIN
+  SET LOCAL search_path=pg_catalog;
+  SET LOCAL lock_timeout='2s';
+  IF session_user<>'postgres' OR current_user<>session_user OR current_setting('role')<>'none'
+    OR current_setting('transaction_isolation')<>'read committed'
+    OR current_setting('server_version_num')::int/10000<>17
+    OR NOT EXISTS(SELECT FROM pg_roles WHERE rolname=current_user AND NOT rolsuper AND rolcreaterole AND rolbypassrls)
+  THEN RAISE EXCEPTION 'Operador privado requerido'; END IF;
+  PERFORM pg_advisory_xact_lock(28031406);
+  LOCK TABLE supabase_migrations.schema_migrations IN SHARE MODE;
+  SELECT array_agg(m ORDER BY oid) INTO prior FROM pg_auth_members m;
+  IF ${pilotGuard} IS NOT TRUE THEN RAISE EXCEPTION 'Esquema no acreditado'; END IF;
+  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+  SET LOCAL ROLE sm_catalog_owner;
+  LOCK TABLE catalogo_privado.institutions,catalogo_privado.institution_profiles,catalogo_privado.pair_event IN ACCESS EXCLUSIVE MODE;
+  SET LOCAL ROLE NONE;
+  REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;
+  IF ${pilotGuard} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva tras bloqueo'; END IF;
+  ${read('operar.sql')}
+  IF (SELECT array_agg(m ORDER BY oid) FROM pg_auth_members m) IS DISTINCT FROM prior
+    OR ${pilotGuard} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva final'; END IF;
+END $pair$;`;
+
+// Solo custodio. La dirección y su huella se cotejan independientemente fuera de
+// PG. Se recibe una reserva de un uso por parámetros locales a la transacción.
+const ownerCommand=action=>`DO $first$
+BEGIN
+ SET LOCAL search_path=pg_catalog;
+ IF session_user<>'postgres' OR current_user<>session_user OR current_setting('role')<>'none'
+   OR current_setting('transaction_isolation')<>'read committed' OR ${pilotGuard} IS NOT TRUE
+   OR current_setting('sm.expected_target',true) IS DISTINCT FROM encode(sha256(convert_to(concat_ws('|',
+     'studiamatch-cert-v2',current_setting('cluster_name'),current_database(),
+     'admin_privado.signing_keys'::regclass::oid::text),'UTF8')),'hex')
+ THEN RAISE EXCEPTION 'Destino no verificado'; END IF;
+ GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+ SET LOCAL ROLE sm_admin_reader;
+ PERFORM set_config('sm.reservation',catalogo_privado.enrol('${action}',current_setting('sm.owner_request')::jsonb)::text,true);
+ SET LOCAL ROLE NONE;
+ REVOKE sm_admin_reader FROM postgres GRANTED BY postgres;
+ IF ${pilotGuard} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva tras reserva'; END IF;
+END $first$;`;
+export const firstReservationSQL=ownerCommand('first');
+// Solo si ya existe una única membresía de transición en 006.
+export const identifyOwnerSQL=ownerCommand('identify');

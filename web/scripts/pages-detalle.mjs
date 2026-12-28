@@ -5,7 +5,7 @@ const headers = {
   'Cache-Control': 'private, no-store',
   'X-Robots-Tag': 'noindex, nofollow',
   'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
+  'Referrer-Policy': 'same-origin',
   'Content-Security-Policy': "connect-src 'self'; form-action 'self'; frame-ancestors 'none'",
 };
 
@@ -152,6 +152,23 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
         const { assets, lease } = manifest;
         if (manifest.mode !== 'free' || !lease || env.CERT_NUEVA_PERMISO_SHA256 !== lease.pin ||
             env.CERT_NUEVA_VERSION !== lease.version) return unavailable();
+        const scope=manifest.scope;
+        if(scope){
+          if(url.host!=='certificacion.studiamatch.com' || scope!==env.CERT_NUEVA_EDICIONES_SHA256 ||
+            !(lease.from<=clock() && clock()<Math.min(lease.until,lease.deadline)))return unavailable();
+          if(url.pathname==='/catalog/editions'){
+            if(request.method!=='GET' || request.headers.has('authorization') || request.headers.has('cookie') ||
+               !/^\?offset=(0|[1-9]\d{0,3})$/.test(url.search))return reply(403,null,'text/plain');
+            const data=await env.INFORMATION.page(Number(url.search.slice(8)),scope);
+            if(data.until>lease.deadline || clock()>=data.until || clock()>=lease.until)return unavailable();
+            return reply(200,JSON.stringify(data),'application/json');
+          }
+          if(contact)return requestInformation(request,env,reference=>clock()<lease.deadline?
+            {scope,reference,deadline:lease.deadline}:null,fetch,clock,ctx);
+        }
+        const live = async () => !manifest.live || (await env.INFORMATION?.available(
+          Object.keys(manifest.offers),lease.pin))===true;
+        if (!await live()) return unavailable();
         if (contact) {
           return requestInformation(request, env, reference => {
             const now = clock();
@@ -162,7 +179,7 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
             return { ...offer, reference, deadline: Math.min(lease.deadline,lease.until,offer.until) };
           }, fetch, clock, ctx);
         }
-        const path = url.pathname.replace(/%5B/gi, '[').replace(/%5D/gi, ']')
+        const path = scope && /^\/courses\/[a-z0-9-]+\/[a-z0-9-]+\/?$/.test(url.pathname)?'/':url.pathname.replace(/%5B/gi, '[').replace(/%5D/gi, ']')
           .replace(/\/index\.html$/, '/')
           .replace(/^\/(compare|courses|terminos|privacidad|404|_not-found)$/, '/$1/')
           .replace(/^\/courses\/([a-z0-9-]+)\/([a-z0-9-]+)$/, '/courses/$1/$2/');
@@ -185,7 +202,7 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
         if (response.status !== 200 || response.redirected || response.headers.has('Content-Range') ||
             response.headers.has('Set-Cookie')) return unavailable();
         const bytes = await response.arrayBuffer();
-        if (bytes.byteLength !== asset.length || await hash(bytes) !== asset.sha256 || current() !== 200) return unavailable();
+        if (bytes.byteLength !== asset.length || await hash(bytes) !== asset.sha256 || !await live() || current() !== 200) return unavailable();
         return reply(200, head ? null : bytes, asset.type);
       } catch {
         return unavailable();

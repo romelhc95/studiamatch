@@ -16,7 +16,12 @@ const catalogoFree = process.env.NEXT_PUBLIC_CATALOGO_FREE
 export const catalogoPro = process.env.NEXT_PUBLIC_CATALOGO_PRO
   ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_PRO) as StaticCatalog : null;
 
-export const catalogoEstatico = catalogoFree ?? catalogoPro;
+const live = process.env.SM_CERT_LIVE === '1';
+if(live && (!editions || process.env.NEXT_PUBLIC_CERTIFICACION!=='true' || !catalogoFree || catalogoPro ||
+    catalogoFree.courses.length || catalogoFree.institutions.length || catalogoFree.categories.length)) {
+  throw new Error('El lector necesita una salida vacía exclusiva');
+}
+export const catalogoEstatico = live ? null : catalogoFree ?? catalogoPro;
 if (catalogoEstatico && ((catalogoFree && catalogoPro) ||
     (catalogoFree && process.env.NEXT_PUBLIC_CERTIFICACION !== 'true') ||
     (catalogoPro && (process.env.NEXT_PUBLIC_CERTIFICACION || process.env.NODE_ENV !== 'production' || !catalogoPro.courses.length)) ||

@@ -7,11 +7,14 @@ const manifest = prefix + 'manifiesto.json';
 export const nativeRoot = 'db/certificacion/supabase/';
 export const priorVersion = '20261228023127';
 export const profileVersion = '20261228031406';
-export const certificationVersion = '20261228045454';
+export const flowVersion = '20261228045454';
+export const certificationVersion = '20261228144341';
+const layout007 = '4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5';
+const pin006 = 'bbbaf81bfe88850458a83089f282cbed7ee5aec24c85f0d7f2fc320e5df06d91';
 const recorded004 = 'c4143a8046dae23a5eda134ff438b3de0458dfc5ed30ca747670700121444c55';
 const pin31 = '886d5b7c0339029fe4242acd257e42bcc87c78b55505d78e8b6ed4cda8e7dd19';
 const pin32 = '80593aacf4553f4ff960703422e4bc38954a338f21776d39dda02e887802d597';
-const pin = 'bbbaf81bfe88850458a83089f282cbed7ee5aec24c85f0d7f2fc320e5df06d91';
+const pin = '38f0c44aef48eb7c5aee82e7bde01a054f454140c0b4327c80df8f41d7932453';
 const previousPin = '1a8ba01b717e3a35804eea0a78a1d9436fe7cbd5a86e91af690dd025043626b0';
 // Pares ordenados [nombre, format_type] y pg_get_viewdef(oid,false) con search_path pg_catalog.
 const views = {
@@ -79,12 +82,16 @@ const admin006 = {
   ],
 };
 
+// Todas las políticas y sus expresiones exactas (orden C, PG17).
+const rpc007='229e065b5be22aa8ad51447028d74dac6527a952ab91648f4bedbc7ac7a90ab4';
+const policy007='b23ac1bcef58837def221bfb0715ca665dc1b28ca9754d6753da09f79995bf2b';
 function verifyLayout(total, layout) {
   const names = total ? ['catalogo_privado.categories','catalogo_privado.courses','catalogo_privado.institutions'] : [];
   if (total >= 3) names.unshift('admin_privado.memberships','admin_privado.signing_keys','admin_privado.used_nonces');
   if (total>=5) {
     names.push('catalogo_privado.institution_profiles');
-    if (total===6) {
+    if (total>=6) {
+      if(total===7) names.push('catalogo_privado.pair_event','admin_privado.invitations');
       names.push('admin_privado.access_audit','admin_privado.information_requests','admin_privado.notification_outbox');
       for (const table of ['course_state','decision','edition','editorial_log','fg1_institution_candidate','flow_attempt',
         'flow_batch','flow_control','flow_receipt','intake','observation','revision','source_proposal','stage_result']) {
@@ -92,20 +99,21 @@ function verifyLayout(total, layout) {
       }
     }
     names.sort();
-    requireMatch(layout.inventory===(total===5
+    requireMatch(layout.inventory===(total===7 ? layout007 : total===5
       ? 'be5849e56f64d5116fc9dd9dd59a9ff0076201bc4d7d312d056494ebc992e04f'
       : 'a6b1dedbc60756dcfc0929c8661a0cb80b9b76c5b5d57749fbfc6591e60bf161'));
   }
   const tables = names.length;
+  if (total===7) requireMatch(layout.serviceScope===true && digest(JSON.stringify(layout.admin.policies))===policy007);
   requireMatch(layout && JSON.stringify(layout.names) === JSON.stringify(names) && layout.tables === tables && layout.forced === tables &&
-    isDeepStrictEqual(layout.admin,total === 6 ? admin006 : total >= 3 ? admin002 : null) &&
+    isDeepStrictEqual(layout.admin,total === 7 ? {...admin006,functions:[...admin006.functions.slice(0,3),[admin006.functions[3][0],rpc007,...admin006.functions[3].slice(2)]],policies:layout.admin.policies} : total === 6 ? admin006 : total >= 3 ? admin002 : null) &&
     layout.adminRpc === (total >= 3) && layout.privateAccess === false &&
     layout.views && Object.keys(layout.views).length === (total >= 4 ? 4 : total ? 3 : 0));
   if (total >= 4) {
     const marker = layout.views.studiamatch_version_certificacion;
     requireMatch(marker?.columns === 1 && marker.invoker === true && marker.barrier === true &&
       marker.contract === digest('[["version","text"]]') &&
-      marker.definition === digest(` SELECT '${total===4 ? priorVersion : total===5 ? profileVersion : certificationVersion}'::text AS version;`) &&
+      marker.definition === digest(` SELECT '${total===4 ? priorVersion : total===5 ? profileVersion : total===6 ? flowVersion : certificationVersion}'::text AS version;`) &&
       layout.anonMarker === true);
   }
   if (!total) return;
@@ -137,7 +145,8 @@ export function inspectBundle(paths, read, initial = false) {
   }
   const pr31 = initial && !legacy && digest(read(manifest))===pin31;
   const pr32 = initial && !legacy && digest(read(manifest))===pin32;
-  const data = JSON.parse(take(manifest, legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
+  const old006=initial && !legacy && digest(read(manifest))===pin006;
+  const data = JSON.parse(take(manifest, old006 ? pin006 : legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
   if (!legacy && !pr31) take(prefix+'perfiles.mjs',data.privateSha256);
   if (!legacy && !pr31 && !pr32) take(prefix+'membresia.mjs',data.operatorSha256);
   const entries = [...data.installed];
@@ -146,8 +155,12 @@ export function inspectBundle(paths, read, initial = false) {
     take(nativeRoot+'config.toml',configSha256);
     if (pr31 || pr32) entries.push(marker);
     else {
-      requireMatch(marker.migrations.length===2 && marker.migrations[0].version===profileVersion &&
-        marker.migrations[1].version===certificationVersion);
+      if (!old006) {
+        for (const [file,sha] of Object.entries(data.operations)) take(prefix+file,sha);
+        requireMatch(marker.migrations[2].version===certificationVersion);
+      }
+      requireMatch(marker.migrations.length===(old006?2:3) && marker.migrations[0].version===profileVersion &&
+        marker.migrations[1].version===flowVersion);
       entries.push(...marker.migrations);
     }
   }

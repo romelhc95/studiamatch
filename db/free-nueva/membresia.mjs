@@ -1,7 +1,7 @@
 // Puerto privado sin transporte. No se instala en PostgREST ni recibe entradas HTTP.
 // El custodio autentica al operador y verifica por canales independientes la orden,
 // su aprobación y el destino. Solo se parametrizan huellas, versión y plazo.
-import { guard } from './perfiles.mjs';
+import { membershipGuard as guard } from './contrato.mjs';
 
 export const rowReceipt = `encode(sha256(convert_to(concat_ws('|','membership-v1',
   user_id::text,tableoid::text,xmin::text,ctid::text,active::text,account_status,role),'UTF8')),'hex')`;
@@ -57,6 +57,7 @@ BEGIN
       AND NOT EXISTS (SELECT FROM unnest(ARRAY['id','target','operator','subject'] || proof) k
           WHERE (jsonb_typeof(req->k)='string' AND req->>k ~ '^[0-9a-f]{64}$') IS NOT TRUE))
     IS NOT TRUE THEN RAISE EXCEPTION 'Orden no acreditada'; END IF;
+  PERFORM pg_advisory_xact_lock_shared(28031406);
   IF (${guard}) IS NOT TRUE THEN RAISE EXCEPTION 'Destino incompatible'; END IF;
   GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
   SET LOCAL ROLE sm_admin_reader;
@@ -120,6 +121,7 @@ BEGIN
       EXIT;
     END IF;
     -- La unicidad de orden y aprobación se exige al insertar el evento, en la misma transacción.
+    IF act='alta' AND (SELECT version FROM public.studiamatch_version_certificacion)='20261228144341' THEN RAISE EXCEPTION 'Se exige invitación'; END IF;
     IF act='alta' AND EXISTS(SELECT FROM admin_privado.memberships WHERE user_id=who)
       THEN RAISE EXCEPTION 'Orden consumida o membresía previa'; END IF;
     GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;

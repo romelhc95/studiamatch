@@ -134,7 +134,7 @@ function fixture(t, profile = certificationTarget) {
 
   function session(id, aal) {
     // Synthetic SDK response, never sent to a provider.
-    const user = { id, factors: [{ id: factorId, factor_type: 'totp', status: 'verified' }] };
+    const user = { id, email: 'a@example.invalid', factors: [{ id: factorId, factor_type: 'totp', status: 'verified' }] };
     const access_token = encode({ test: true }) + '.' + encode({ sub: id, aal }) + '.fixture';
     const data = { user, access_token, refresh_token: 'fixture', token_type: 'bearer', expires_in: 3600 };
     sessions.set('Bearer ' + access_token, data);
@@ -576,7 +576,7 @@ import { sessionClass } from './admin-session.mjs';
 
 function direct(t, profile, drafts = false, decisions = async () => ({ available:false })) {
   const f = fixture(t, profile);
-  const edge = directAccess(sessionClass(class {}), f.transport, f.target, drafts ? {
+  const edge = directAccess(sessionClass(class {}), f.transport, f.target, typeof drafts === 'object' ? drafts : drafts ? {
     decisions, privateDetail: (_display, controls) => new Response(controls, { headers: { 'Cache-Control': 'no-store, private' } }),
   } : undefined);
   const env = { ...f.env };
@@ -1642,7 +1642,7 @@ function onboarding(t) {
     if (route === '/verify') {
       assert.equal(request.headers.has('authorization'), false);
       if (state.used || state.expired || body.token_hash !== invitation.token_hash) return deny('otp_expired');
-      assert.deepEqual(body, { type:'invite', token_hash:invitation.token_hash });
+      assert.deepEqual(body, { type:state.recovery?'recovery':'invite', token_hash:invitation.token_hash });
       state.used = true;
       return Response.json({ user, access_token: jwt('aal1'), refresh_token: 'never-return' });
     }
@@ -2128,4 +2128,156 @@ test('un puerto editorial nunca habilita la entrada de producción y sin puerto 
     denied(await f.send(request),404);
     assert.ok(f.state.calls.every(operation => operation === roleRpc));
   }
+});
+
+import { boundPanel } from './panel.mjs';
+test('007 servicio del panel tras AAL2, firma por operación y bandeja privada solo en certificación', async t=>{
+  assert.equal(boundPanel({}),undefined);
+  const db=dataset(), ops=[], proofs=new Set();
+  const service=boundPanel({CERT_PANEL_VERSION:'20261228144341',CERT_PANEL:{
+    render:async()=>{throw Error('No se pidió previa');},
+    async command(body,signature){
+      const q=JSON.parse(body);
+      assert.equal(q.project,certificationTarget.project);
+      assert.equal(q.actor,subjects.a);
+      assert.match(q.roleProof,/^[0-9a-f]{64}$/);
+      assert(!proofs.has(q.roleProof));
+      proofs.add(q.roleProof);
+      assert.equal(signature,sign('a'.repeat(64),'studiamatch-panel-v1\n'+body));
+      ops.push(q.operation);
+      if(q.operation==='identity')return {alias:'Alba Norte · SM-1234567890'};
+      if(q.operation==='contacts') return [{course:'Ficha en consulta',email:'prueba@example.invalid'}];
+      if(q.operation===pendingRpc) return db.courses.slice(0,21);
+      return answer(db,q.operation,q.args)[0];
+    },
+  }});
+  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
+  const {cookie}=await enter(f.send);
+  assert.deepEqual(ops,[]);
+  const view=await page(await get(f.send,cookie),cookie);
+  assert.deepEqual(ops,['identity',facets,pendingRpc,count,'contacts']);
+  assert.match(view.html,/Ficha en consulta/);
+  assert.match(view.html,/Curso de ensayo 1/);
+  assert.doesNotMatch(view.html,/roleProof|actor_label|manual_overrides/);
+  f.state.role=null;
+  assert.notEqual((await get(f.send,cookie)).status,200);
+  assert.equal(ops.length,5);
+});
+
+test('007 recuperación conserva el TOTP, sin sesión, alta, cambio de factor ni repetición',async t=>{
+  const f=onboarding(t);
+  const url=origin+'/admin/login?recuperar=1';
+  const send=data=>f.send(data,{url});
+  denied(await send(invitation),503);
+  f.env.CERT_PANEL_VERSION='20261228144341';
+  f.state.recovery=f.state.existing=true;
+  const html=await (await send()).text();
+  assert.match(html,/type=recovery/);
+  assert.doesNotMatch(html,/type=invite/);
+  const first=await (await send(invitation)).json();
+  assert.equal(first.step,'totp');
+  assert.equal(first.qr,undefined);
+  denied(await send({...first,step:'password',password:newPassword}),409);
+  denied(await f.send({...first,code:'012345'}),503);
+  const next=await (await send({...first,code:'012345'})).json();
+  assert.equal(next.step,'password');
+  assert(!f.calls.includes('PUT /user'));
+  const payload={...next,password:newPassword};
+  const final=await send(payload);
+  assert(!final.headers.has('set-cookie'));
+  assert.deepEqual(await final.json(),{step:'done'});
+  denied(await send(payload),409);
+  assert.equal(f.calls.filter(x=>x==='PUT /user').length,1);
+  assert(!f.calls.includes('POST /factors'));
+});
+test('007 la recuperación falla sin factor previo', async t=>{
+  const f=onboarding(t);f.state.recovery=true;f.env.CERT_PANEL_VERSION='20261228144341';
+  denied(await f.send(invitation,{url:origin+'/admin/login?recuperar=1'}),403);
+  assert(!f.calls.includes('PUT /user'));
+});
+test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async t=>{
+  const db=dataset(),ops=[];
+  const service=boundPanel({CERT_PANEL_VERSION:'20261228144341',CERT_PANEL:{
+    render:async()=>assert.fail(),
+    async command(body){
+      const q=JSON.parse(body);ops.push(q.operation);
+      if(q.operation==='identity')return {alias:'Alba Norte · SM-1234567890'};
+      if(q.operation===pendingRpc)return db.courses.slice(0,21);
+      return answer(db,q.operation,q.args)[0];
+    }
+  }});
+  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
+  f.state.role='user';
+  const {cookie}=await enter(f.send);
+  const view=await page(await get(f.send,cookie),cookie);
+  assert.deepEqual(ops,['identity',facets,pendingRpc,count]);
+  assert.match(view.html,/Curso de ensayo 1/);
+  assert.match(view.html,/Rol activo · Usuario/);
+  assert.match(view.html,/Alba Norte · SM-1234567890.*a@example.invalid/s);
+  assert.doesNotMatch(view.html,/Administrar portal|control:open|Solicitudes de información|Revisar retiro/);
+});
+
+import {formPage} from './access-forms.mjs';
+test('007 enlace de ficha al inicio, cambios y decisión separados, sin enlaces no verificados',async()=>{
+  const source='https://ensayo.invalid/ficha/';
+  const draft={mode:'edit',institution:'Ensayo',values:{name:'Título'},version:4,revision:3,
+    changes:[{field:'name',before:'Texto previo',after:'Texto nuevo',author:'SM-123',role:'user',revision:3,at:'fecha',recent:true}],
+    lastDecision:{author:'SM-321',action:'approve',revision:2,role:'admin',reason:'Razón diferente',at:'anterior'}};
+  const view=source=>formPage('logout','a'.repeat(64),'user','Certificación',null,false,
+    {draft:{...draft,source},csrf:'b'.repeat(64),memberRole:'user',email:'ensayo@example.invalid'}).text();
+  const html=await view(source);
+  assert.match(html,/target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https:\/\/ensayo.invalid\/ficha\/"/);
+  assert.ok(html.includes('Fuente original · '+source+'</a>'));
+  assert(html.indexOf('Fuente original')<html.indexOf('name="name"'));
+  assert.match(html,/Revisión 3/);
+  assert.match(html,/Texto previo → Texto nuevo.*SM-123 · user/s);
+  assert.match(html,/SM-321 · admin.*Razón diferente/s);
+  assert.doesNotMatch(html,/control:quality/);
+  for(const invalid of [null,42,source+'?x',source+'#x','javascript:void(0)','https://ensayo.invalid/']){
+    assert.match(await view(invalid),/Fuente original sin verificar/);
+  }
+});
+
+test('007 administración con CSRF rota la vista, reserva antes de enviar y no reintenta una entrega dudosa',async t=>{
+  const db=dataset(),log=[];
+  const event=crypto.randomUUID();
+  const service=boundPanel({CERT_PANEL_VERSION:'20261228144341',CERT_INVITE_TTL:'90',
+    CERT_ENROL:{deadline:ttl=>({expires:Math.floor(Date.now()/1000)+ttl,authority:'c'.repeat(64)}),async send(ticket,address){
+      assert.equal(ticket,event);assert.equal(address,'alta@example.invalid');log.push('envío');return false;
+    }},CERT_PANEL:{
+      render:async()=>assert.fail(),
+      async command(body){
+        const q=JSON.parse(body);
+        if(q.operation==='identity')return {alias:'Alba Norte · SM-1234567890'};
+        if(q.operation===pendingRpc)return db.courses.slice(0,21);
+        if(q.operation==='contacts')return [];
+        if(q.operation==='manage'){
+          if(q.args.action==='overview')return {members:[],audit:[],pending:[],flows:[]};
+          assert.equal(q.args.workName,'Luz Sierra');assert.equal(q.args.authority,'c'.repeat(64));
+          assert.equal(q.args.action,'invite');assert.equal(q.args.role,'user');
+          assert(!body.includes('alta@example.invalid'));
+          assert.equal(q.args.recipient,createHash('sha256').update('alta@example.invalid').digest('hex'));
+          log.push('reserva');return {committed:true,event};
+        }
+        return answer(db,q.operation,q.args)[0];
+      }
+    }});
+  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
+  const {cookie}=await enter(f.send);
+  function post(html,move,fields={}){
+    const view=html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+    const request=new Request(origin+'/admin/',{method:'POST',headers:{origin,cookie,'CF-Connecting-IP':ip},
+      body:new URLSearchParams({view,move:'control:'+move,...fields})});
+    Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
+    return f.send(request);
+  }
+  const queue=await page(await get(f.send,cookie),cookie);
+  const controls=await page(await post(queue.html,'open'),cookie);
+  assert.match(controls.html,/Enviar invitación/);
+  const send=()=>post(controls.html,'invite',{role:'user',workName:'Luz Sierra',reason:'Colaboración de laboratorio',address:'alta@example.invalid'});
+  const after=await page(await send(),cookie);
+  assert.match(after.html,/No se confirmó la operación/);
+  assert.doesNotMatch(after.html,/alta@example.invalid|Operación confirmada/);
+  assert.equal((await send()).status,409);
+  assert.deepEqual(log,['reserva','envío']);
 });

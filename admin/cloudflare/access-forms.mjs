@@ -1,3 +1,4 @@
+import { settingsPage } from './management.mjs';
 import { draftFields } from './draft-fields.mjs';
 export const style = `
   :root {
@@ -231,6 +232,32 @@ export function stalePage(label) {
 const states = { pending_review: 'Pendiente de revisión', draft: 'Borrador', published: 'Publicado' };
 const grades = { pending: 'Pendiente', complete: 'Completa', blocked: 'Bloqueada' };
 
+function original(source) {
+  try {
+    if(typeof source!=="string")throw Error();
+    const url=new URL(source);
+    if (url.protocol==='https:' && !url.username && !url.password && !url.hash && !url.search
+        && url.href===source && url.pathname!=='/' && !/["'<>\s]/.test(source)) {
+      return '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="'+source.replaceAll('&','&amp;')+'">Fuente original · '+source.replaceAll('&','&amp;')+'</a>';
+    }
+  } catch {}
+  return '<p>Fuente original sin verificar</p>';
+}
+
+function timeline(draft,escape) {
+  const changes=draft?.changes;
+  if(!Array.isArray(changes))return '';
+  const show=v=>v==null?'Sin dato':escape(String(v));
+  const rows=list=>list.length?'<ol>'+list.map(c=>`<li><strong>${show(draftFields[c.field])}</strong>
+    · ${show(c.before)} → ${show(c.after)}<br><small>${show(c.author)} · ${show(c.role)} ·
+    ${show(c.at)} · revisión ${show(c.revision)}</small></li>`).join('')+'</ol>':'<p>Sin cambios.</p>';
+  const last=draft.lastDecision;
+  return `<section aria-label="Trazabilidad de la edición"><h3>Cambios desde la última publicación</h3>
+    ${rows(changes.filter(c=>c.recent))}<details><summary>Historial completo de campos</summary>${rows(changes)}</details>
+    ${last?`<p>Última decisión · ${last.action==='approve'?'Publicación':'Retiro'} · revisión ${show(last.revision)}
+      · ${show(last.author)} · ${show(last.role)} · ${show(last.at)} · ${show(last.reason)}</p>`:''}</section>`;
+}
+
 function draftPanel(queue, escape, button) {
   const { mode, version, values, institution, saved, invalid } = queue.draft;
   if (mode === 'conflict') return `<h2>La revisión cambió</h2>
@@ -246,8 +273,9 @@ function draftPanel(queue, escape, button) {
   }).join('');
   const title = mode === 'preview' ? 'Vista previa del borrador' : 'Editar borrador';
   return `<section class="draft" aria-label="Borrador editorial">
+    ${mode==='edit'?original(queue.draft.source):''}
     <h2>${title}</h2>
-    <p>${escape(institution)} · Revisión ${version}</p>
+    <p>${escape(institution)} · Revisión ${escape(String(queue.draft.revision??version))}</p>
     ${saved && mode === 'saved' ? `<p role="status" tabindex="-1" autofocus><strong>Borrador guardado</strong> · Guardado por ti · ${escape(saved.replace('T',' ').replace('Z',' UTC'))}</p>` : ''}
     <p>Guardar no publica. El inicio en texto no cambia la fecha verificada.</p>
     ${invalid ? '<p role="alert" tabindex="-1" autofocus>No se guardaron los cambios. Revisa el motivo y modifica al menos un campo sin vaciarlo. Usa un precio no negativo con punto decimal.</p>' : ''}
@@ -258,10 +286,18 @@ function draftPanel(queue, escape, button) {
     </form>` : mode === 'preview' ? (queue.decision?.display ? '' : `<dl>${fields}</dl>`) : ''}
     <form method="post" action="/admin/">
       ${hidden}<input type="hidden" name="editorial"><input type="hidden" name="quality"><input type="hidden" name="institution">
-      ${mode === 'saved' ? button('preview','Vista previa') : ''}
+      ${mode === 'saved' || (mode==='edit' && queue.draft.pending) ? button('preview','Vista previa') : ''}
+      ${mode==='edit' && queue.draft.pending?'<small>Se verá la última revisión guardada. Guarda antes de salir del editor.</small>':''}
       ${mode !== 'edit' ? button('edit','Volver a editar') : ''}
       ${button('list',mode === 'edit' ? 'Volver a la cola sin guardar' : 'Volver a la cola')}
     </form>
+    ${queue.memberRole==='admin' && mode==='edit'?`<details><summary>Calidad y archivo</summary>
+      <form action="/admin/" method="post">${hidden}
+      <label>Estado<select name="value"><option value="pending">Pendiente</option><option value="blocked">Bloqueada</option>
+      <option value="complete">Completa</option><option value="archive">Archivar después de retirar</option></select></label>
+      <label>Motivo<textarea name="reason" minlength="8" maxlength="1000" required></textarea></label>
+      ${button('control:quality','Confirmar estado')}</form></details>`:''}
+    ${timeline(queue.draft,escape)}
     ${mode === 'saved' ? `<div class="fields">${fields}</div>` : ''}
   </section>`;
 }
@@ -291,7 +327,7 @@ function decisionPanel(queue, escape, button) {
     <form method="post" action="/admin/" autocomplete="off">
       <input type="hidden" name="view" value="${queue.csrf}">
       ${item.invalid ? '<p role="alert" tabindex="-1" autofocus>Revisa el motivo. Escribe de 8 a 1000 caracteres sin contar los espacios de los extremos.</p>' : ''}
-      <label>Motivo de la decisión (8 a 1000 caracteres)<textarea name="reason" required minlength="8" maxlength="1000">\n${item.invalid ? escape(item.inputReason) : ''}</textarea></label>
+      <label>${publish?'Justificación de publicación':'Motivo del retiro'} (8 a 1000 caracteres)<textarea name="reason" required minlength="8" maxlength="1000">\n${item.invalid ? escape(item.inputReason) : ''}</textarea></label>
       ${button(item.action, publish ? 'Aprobar y publicar esta edición' : 'Confirmar retiro de esta edición')}
     </form>${back}
   </section>`;
@@ -302,6 +338,7 @@ function pendingReview(queue) {
   if (!queue) return '<p role="alert">No se pudo verificar la cola.</p><a href="/admin/">Volver al principio</a>';
   const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const button = (action, label) => `<button type="submit" name="move" value="${action}">${label}</button>`;
+  if (queue.controls && queue.memberRole==='admin') return settingsPage(queue,escape,button);
   if (queue.decision) return (queue.draft ? draftPanel(queue, escape, button) : '') + decisionPanel(queue, escape, button);
   if (queue.draft) return draftPanel(queue, escape, button);
   const navigation = `<nav aria-label="Páginas">
@@ -336,20 +373,30 @@ function pendingReview(queue) {
       `<li><strong>${escape(item.name)}</strong><br>${escape(item.institution)}<br>
       <small>${states[item.editorial]} · Calidad ${grades[item.quality].toLowerCase()}</small>
       ${queue.canDraft ? button('open:' + i, 'Abrir curso') : ''}${button('history:' + i, 'Ver historial')}
-      ${queue.canDecide && item.editorial === 'published' ? button('retire:' + i, 'Revisar retiro') : ''}</li>`).join('')}</ol>`
+      ${queue.memberRole!=='user' && queue.canDecide && item.editorial === 'published' ? button('retire:' + i, 'Revisar retiro') : ''}</li>`).join('')}</ol>`
       : `<p>${queue.filters.editorial === 'pending_review' ? 'No hay cursos pendientes de revisión' : 'No hay cursos'} con estos filtros.</p>`}`;
   return `<section aria-label="Cola editorial">
     <form method="post" action="/admin/">
       <input type="hidden" name="view" value="${queue.csrf}">
       ${content}${navigation}
     </form>
-  </section>${queue.inbox ?? ''}`;
+  </section>${queue.memberRole==='admin'?`<form method="post" action="/admin/"><input type="hidden" name="view" value="${queue.csrf}">${button('control:open','Administrar portal')}</form>`:''}${queue.inbox ?? ''}`;
+}
+
+function identityBlock(role,queue){
+  const line=value=>typeof value==='string'
+    ? '<p>'+value.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')+'</p>' : '';
+  return `<section aria-label="Identidad activa">
+        <p>Sesión verificada en el servidor</p>
+        ${line(queue?.workName)}${line(queue?.email)}
+        <p>Rol activo · ${role === 'admin' ? 'Administrador' : 'Usuario'}</p>
+      </section>`;
 }
 
 export function formPage(action, csrf, role, label, deadline, renew = false, queue, uncertain = false, privateDetail) {
-  if (action === 'logout' && role === 'admin' && queue?.draft?.mode === 'preview'
+  if (action === 'logout' && (role === 'admin' || (role==='user' && queue?.memberRole==='user')) && queue?.draft?.mode === 'preview'
       && queue.decision?.action === 'publish' && queue.decision.display && !uncertain) {
-    const controls = pendingReview(queue) + `<form method="post" action="/access/logout">
+    const controls = identityBlock(role,queue) + pendingReview(queue) + `<form method="post" action="/access/logout">
       <input type="hidden" name="csrf" value="${csrf}"><button type="submit">Cerrar sesión</button></form>`;
     return privateDetail(queue.decision.display, controls);
   }
@@ -359,10 +406,7 @@ export function formPage(action, csrf, role, label, deadline, renew = false, que
       <div class="progress${form.step === 2 ? ' complete' : ''}" aria-hidden="true"><span></span><span></span></div>
     </div>` : '';
   const content = action === 'logout'
-    ? `<section aria-label="Identidad activa">
-        <p>Sesión verificada en el servidor</p>
-        <p>Rol activo · ${role === 'admin' ? 'Administrador' : 'Usuario'}</p>
-      </section>`
+    ? identityBlock(role,queue)
     : `<p>${renew ? 'Usa tu correo y contraseña de StudiaMatch. Después, confirma tu acceso con Authenticator.' : form.description}</p>${form.fields}`;
   return render(form.title, label, `${steps}
     <h1>${form.title}</h1>
@@ -375,7 +419,7 @@ export function formPage(action, csrf, role, label, deadline, renew = false, que
     ${renew ? `<noscript>El formulario vence en 5 minutos. Si vence, vuelve al inicio.</noscript>
     <p id="login-notice" role="alert" hidden></p>` : ''}
     ${uncertain === 'decision' ? '<p role="alert">No se pudo confirmar la decisión. Consulta el historial antes de continuar.</p>' : uncertain ? '<p role="alert">No se pudo confirmar el guardado. Comprueba la versión y el historial antes de editar de nuevo.</p>' : ''}
-    ${action === 'logout' && role === 'admin' ? pendingReview(queue) : ''}
+    ${action === 'logout' && (role === 'admin' || (role==='user' && queue?.memberRole==='user')) ? pendingReview(queue) : ''}
     ${action === 'logout' ? '' : back}`, queue === null ? 503 : queue?.draft?.mode === 'conflict' || queue?.notice === 'conflict' ? 409 : queue?.draft?.invalid ? 422 : 200, renew);
 }
 

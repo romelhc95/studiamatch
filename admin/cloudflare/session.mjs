@@ -114,7 +114,7 @@ export function durableSessions({ sessionPort, provider, adapter, now = Date.now
     const previous = navigation?.current;
     if (form && (!previous || previous.consumed || previous.csrf !== form.get('view'))) return reply(409);
     // Reserve once before yielding. An uncertain receipt must never trigger a retry.
-    if (form && ['save','publish','withdraw'].includes(form.get('move'))) previous.consumed = true;
+    if (form && (form.get('move')?.startsWith('control:') || ['save','publish','withdraw'].includes(form.get('move')))) previous.consumed = true;
     const stub = sessionPort(key);
     const revision = await stub.begin(reference.binding);
     if (!Number.isSafeInteger(revision) || revision < 1) {
@@ -131,7 +131,7 @@ export function durableSessions({ sessionPort, provider, adapter, now = Date.now
       return reply(401);
     }
     let queue;
-    if (identity.role === 'admin' && typeof result.readQueue === 'function') {
+    if (typeof result.readQueue === 'function') {
       const page = await result.readQueue(() => now() < reference.expires && navigation.current === previous,
         { previous: form ? previous.state : undefined, form });
       if (page.status === 'stale') return reply(409);

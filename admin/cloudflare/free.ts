@@ -1,3 +1,5 @@
+import { controlPage } from './management.mjs';
+import { panelResult } from './panel.mjs';
 import { AuthClient, type SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdapter, type SignedRolePort } from '../supabase-adapter.js';
 import { createAccess } from './access.mjs';
@@ -147,7 +149,7 @@ type Current = () => boolean;
 
 // Names and arguments come exclusively from the role and queue readers.
 async function signedOperation(settings: Config, transport: Transport, auth: Auth,
-  subject: string, current: Current, operation: typeof roleName | QueueOperation | 'admin_update_course', args: object = {}) {
+  subject: string, current: Current, operation: typeof roleName | QueueOperation | 'admin_update_course', args: object = {}, proof?: (hash: string) => void) {
   if (!current()) return null;
   if (!subjectId.test(subject) || Date.now() >= settings.expires) return null;
   const { data, error } = await auth.getSession();
@@ -193,14 +195,17 @@ async function signedOperation(settings: Config, transport: Transport, auth: Aut
   }));
   if (response.status !== 200 || response.redirected) return null;
   const body: unknown = await response.json();
+  if (proof && operation === roleName && (body === 'admin'||body==='user')) {
+    proof(await digest(['studiamatch-admin-rpc-payload-v1', ...endpoint, operation, ...actor, payload].join('\n')));
+  }
   return current() && Date.now() < settings.expires && Date.now() < session.expires_at * 1000 ? body : null;
 }
 
-function signedRole(settings: Config, transport: Transport): SignedRolePort {
+function signedRole(settings: Config, transport: Transport,allowUser=false): SignedRolePort {
   return async ({ auth, subject, requestId, current }) => {
     const operation = roleName;
     const role = await signedOperation(settings, transport, auth, subject, current, operation);
-    if (role !== 'admin' || !current() || Date.now() >= settings.expires) return null;
+    if ((role !== 'admin' && !(allowUser && role==='user')) || !current() || Date.now() >= settings.expires) return null;
     return { operation, subject, requestId, signature: 'verified',
       quota: { subject, status: 'consumed' }, role };
   };
@@ -311,8 +316,13 @@ type FirstForm = {
   flush(): Promise<void>;
 };
 type Editorial = {
-  decisions: DecisionPort;
-  privateDetail: (display: unknown, controls: string) => Response;
+  send?: (ticket:string,address:string)=>Promise<boolean>;
+  seal?: (provider:string,model:string,key:string)=>Promise<object>;
+  ttl?:number;
+  deadline?: (ttl:number)=>Promise<{authority:string;expires:number}>;
+  decisions?: DecisionPort;
+  command?: (body: string, signature: string) => Promise<unknown>;
+  privateDetail: (display: unknown, controls: string) => Response | Promise<Response>;
   pendingContacts?: (project: string, subject: string) => Promise<unknown>;
 };
 export function createCertificationAccess(env: Settings, injected?: Transport, owner?: Owner,
@@ -324,10 +334,34 @@ export function createCertificationAccess(env: Settings, injected?: Transport, o
   if (!settings || typeof transport !== 'function') {
     return async (_request: Request) => new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
-  const adapter = supabaseAdapter(() => authClient(settings, transport), signedRole(settings, transport),
-    editor ? async (auth, subject, current, request: QueueRequest) => {
-      const result = await readQueue((operation, args) => signedOperation(settings, transport, auth, subject, current, operation, args),
-        // Both deployed entry points leave drafts disabled. No request or environment flag opts in.
+  const adapter = supabaseAdapter(() => authClient(settings, transport), signedRole(settings, transport,!!editor?.command),
+    editor ? async (auth, subject, current, request: QueueRequest,memberRole) => {
+      const execute = async (operation: string, args: object, write = false) => {
+        if (!editor.command || !current()) return null;
+        if (write && await checkQuota(settings,{kind:'rpc-write',subject}) !== true) return null;
+        let roleProof: string | undefined;
+        const role = await signedOperation(settings, transport, auth, subject, current, roleName, {},
+          hash => { roleProof = hash; });
+        if (role!==memberRole || (role==='user' && (['contacts','manage','settings','quality'].includes(operation)
+          || (operation==='decision' && ((args as {inspect?:string}).inspect==='withdraw'
+            || (args as {confirm?:{action?:string}}).confirm?.action==='withdraw')))) || !roleProof || !current()) return null;
+        const body = JSON.stringify({project:target.project, actor:subject, keyId:settings.keyId,
+          id:crypto.randomUUID(), roleProof, operation, args});
+        const signature = await hmac(settings.signing,'studiamatch-panel-v1\n'+body);
+        if (!current() || Date.now() >= settings.expires) return null;
+        const data = await editor.command(body,signature);
+        return current() && Date.now() < settings.expires ? data : null;
+      };
+      const own = editor.command ? await execute('identity',{}) as {alias?:unknown}|null : null;
+      if(editor.command && typeof own?.alias!=='string') return null;
+      const control=request.form?.get('move')?.startsWith('control:');
+      if(control && (!editor.command || memberRole!=='admin')) return null;
+      const result = control ? await controlPage(request,execute,editor,digest) : editor.command ? await readQueue(
+        async (op,args) => panelResult(op,args,await execute(op,args)),request,
+        async args => panelResult('admin_update_course',args,await execute('admin_update_course',args,true)),
+        command => execute('decision',command,'confirm' in command),
+      ) : await readQueue((operation, args) => signedOperation(settings, transport, auth, subject, current, operation, args),
+        // Adaptador local anterior. Ninguna petición puede elegir el puerto.
         request, args => signedOperation(settings, transport, auth, subject, current, 'admin_update_course', args),
         // A course-only RPC cannot check edition and revision atomically.
         // No deployed handler supplies this private transaction port.
@@ -336,18 +370,25 @@ export function createCertificationAccess(env: Settings, injected?: Transport, o
           if (!current() || await checkQuota(settings, { kind, subject }) !== true || !current()) return null;
           if (await signedOperation(settings, transport, auth, subject, current, roleName) !== 'admin'
               || !current() || Date.now() >= settings.expires) return null;
-          const result = await editor.decisions(target.project, subject, command);
+          const result = await editor.decisions!(target.project, subject, command);
           return current() && Date.now() < settings.expires ? result : null;
         });
+      if(editor.command && result){
+        const check=await auth.getUser();
+        if(check.error || check.data.user?.id!==subject || !check.data.user.email || !current())return null;
+        const view={...result.view,memberRole,workName:own?.alias,email:check.data.user.email};
+        if(memberRole==='user') return {...result,view};
+        Object.assign(result.view,view);
+      }
       // Only the initial panel read, never the state retained for the next form.
-      const contacts = editor.pendingContacts;
+      const contacts = editor.command ? () => execute('contacts',{}) : editor.pendingContacts;
       if (!contacts || request.form || !result) return result;
       const authorize = async () =>
         await signedOperation(settings, transport, auth, subject, current, roleName) === 'admin' && current()
           ? { role: 'admin', aal: 'aal2', subject, session: auth } : null;
       const inbox = await informationQueue(authorize, () => contacts(target.project, subject));
       return { ...result, view: { ...result.view, inbox } };
-    } : undefined);
+    } : undefined,!!editor?.command);
   const admission = (trustedIp?: string) => ({
     login(request: Request, email: string) {
       const ip = owner ? trustedIp : trustedQuotaIp(request);
