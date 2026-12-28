@@ -14,7 +14,10 @@ export const serviceScope = `(SELECT count(*)=5 AND bool_and(
     AND NOT (u.rolname=r.rolname||'_client' AND m.grantor='postgres'::regrole AND NOT m.admin_option
       AND NOT m.inherit_option AND m.set_option AND u.rolcanlogin AND NOT u.rolinherit
       AND NOT (u.rolsuper OR u.rolbypassrls OR u.rolcreaterole OR u.rolcreatedb OR u.rolreplication)
-      AND NOT EXISTS(SELECT FROM pg_auth_members WHERE roleid=u.oid OR (member=u.oid AND roleid<>r.oid))))
+      AND NOT EXISTS(SELECT FROM pg_auth_members WHERE member=u.oid AND roleid<>r.oid)
+      AND (SELECT count(*)=1 AND bool_and(a.grantor=10 AND a.member='postgres'::regrole
+            AND a.admin_option AND NOT a.inherit_option AND NOT a.set_option)
+           FROM pg_auth_members a WHERE a.roleid=u.oid)))
   AND NOT has_schema_privilege(r.oid,'catalogo_privado','CREATE')
   AND NOT has_schema_privilege(r.oid,'admin_privado','USAGE,CREATE')
   AND NOT EXISTS(SELECT FROM pg_class t WHERE t.relkind='r' AND t.relnamespace IN
