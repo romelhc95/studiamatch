@@ -12,6 +12,14 @@ const exact = (object, keys) => !!object && Object.keys(object).length === keys.
 const deny = status => new Response(null, { status, headers: privateHeaders });
 const requireValid = ok => { if (!ok) throw new Error(); };
 
+const version='20261228144341';
+function enabledFor(env,recovery){
+  if(env.CERT_PANEL_VERSION!==version)return false;
+  if(recovery)return true;
+  return ['ready','command','render'].every(name=>typeof env.CERT_PANEL?.[name]==='function')
+    && ['ready','deadline','send','complete'].every(name=>typeof env.CERT_ENROL?.[name]==='function');
+}
+
 async function input(request) {
   const reader = request.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -93,6 +101,7 @@ export function withInvitation(normal, transport = request => fetch(request), ta
 
     async invitation(value, route, ip, recovery = false) {
       const env = this.#env;
+      if(!enabledFor(env,recovery))return deny(503);
       const first = value.step === 'invite';
       const state = first ? { recovery, until: Math.min(Date.now() + 300000, Date.parse(env.ADMIN_RPC_SIGNING_VALID_UNTIL)) }
         : this.#pending;
@@ -113,6 +122,11 @@ export function withInvitation(normal, transport = request => fetch(request), ta
         const quota = await inviteQuota(env, target, ip, state.id);
         if (quota !== true) return deny(quota.status);
         if (first) {
+          // Un binding RPC puede parecer presente aunque el destino no responda.
+          if (!recovery) {
+            const ready=await Promise.all([env.CERT_PANEL.ready(),env.CERT_ENROL.ready()]).catch(()=>[]);
+            if(ready.length!==2 || ready.some(v=>v!==version) || !current())return deny(503);
+          }
           const result = await call('POST', '/verify', null, { type: recovery?'recovery':'invite', token_hash: value.token_hash });
           requireValid(typeof result.access_token === 'string' && result.access_token);
           const user = identity(await call('GET', '/user', result.access_token), identity(result.user));
@@ -164,10 +178,9 @@ export function withInvitation(normal, transport = request => fetch(request), ta
           state.until=Math.min(state.until,jwt.exp*1000);
           return await advance('password');
         }
-        if(env.CERT_PANEL_VERSION==='20261228144341'){
-          requireValid(typeof env.CERT_ENROL?.complete==='function' && current());
-          requireValid(await env.CERT_ENROL.complete(result.access_token,state.id,state.factor,state.session)===true);
-        }
+        requireValid(enabledFor(env,false) && current());
+        // El servicio solo confirma tras el COMMIT de la membresía y su auditoría.
+        requireValid(await env.CERT_ENROL.complete(result.access_token,state.id,state.factor,state.session)===true && current());
         // Discard both tokens. Do not logout: the short-lived AMR evidence
         // must remain observable for the separate membership review.
         return Response.json({ step: 'done' }, { headers: privateHeaders });
@@ -187,8 +200,7 @@ export function withInvitation(normal, transport = request => fetch(request), ta
       if (url.pathname !== '/admin/login' || (!url.searchParams.has('alta') && !recovery)) return normal.fetch(request, env);
       if (request.url !== origin + (recovery?'/admin/login?recuperar=1':path) || target.origin !== origin || target.project !== project
           || request.headers.has('authorization')) return deny(403);
-      const enabled = await configured(env, target) && (!recovery || env.CERT_PANEL_VERSION==='20261228144341')
-        && (recovery || env.CERT_PANEL_VERSION!=='20261228144341' || typeof env.CERT_ENROL?.complete==='function');
+      const enabled = await configured(env, target) && enabledFor(env,recovery);
       if (request.method === 'GET') return invitationPage(enabled,recovery);
       if (!enabled) return deny(503);
       if (request.method !== 'POST' || request.headers.get('origin') !== origin

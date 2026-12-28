@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { CatalogGuide } from '@/components/CatalogGuide';
 import { notifyComparison } from '@/components/courses/ComparisonNotice';
 import { EditionBar } from '@/components/courses/EditionBar';
 import CoursePublicRenderer, { type CoursePublicTab } from '@/components/courses/CoursePublicRenderer';
@@ -43,7 +44,7 @@ export default function EditionCatalog() {
   if (state === 'error') return <div className="catalog-message" role="alert">No se pudo confirmar el catálogo.
     <button onClick={() => retry(attempt+1)}>Reintentar</button></div>;
   if(process.env.SM_CERT_LIVE==='1' && !state.rows.length && location.pathname==='/')
-    return <p className="catalog-message" role="status">No hay programas disponibles</p>;
+    return <main><p className="catalog-message" role="status">No hay programas disponibles</p><CatalogGuide /></main>;
   return <Confirmed key={state.digest} snapshot={state}/>;
 }
 

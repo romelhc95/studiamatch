@@ -1,0 +1,21 @@
+// Una autorización externa fija todos los bytes, incluyendo clasificación o evidencia.
+// La admisión PG de un job es de uso único, incluso si falla el GET posterior.
+import {createHash} from 'node:crypto';
+export function instruction(env,raw,kind){
+  function check(v){if(!v)throw Error('Orden fuera de alcance');}
+  check(typeof raw==='string' && raw.length<=32768 && createHash('sha256').update(raw).digest('hex')===env.CERT_ORDER_SHA256);
+  const item=JSON.parse(raw), {since,until,order}=item, now=Date.now();
+  check(JSON.stringify(item)===raw && item.kind===kind && Number.isSafeInteger(since)
+    && Number.isSafeInteger(until) && since<=now && now<until && until-since<=300000);
+  const host=new URL(env.CERT_ORIGIN);
+  check(host.origin===env.CERT_ORIGIN && host.protocol==='https:' && !host.port &&
+    /^[a-z0-9.-]+\.[a-z]{2,}$/.test(host.hostname) && order.institution===env.CERT_INSTITUTION
+    && order.pair===env.CERT_PAIR && order.scheduled===undefined);
+  if(kind==='origin')check(order.origin===host.origin);
+  else{
+    const u=new URL(order.url);
+    check(u.href===order.url && u.origin===host.origin && !u.username && !u.password && !u.hash && !u.search
+      && ['FG1','FG2','FG3'].includes(order.station));
+  }
+  return item;
+}

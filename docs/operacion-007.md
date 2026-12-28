@@ -1,5 +1,7 @@
 # Certificación · Operación privada tras 006
 
+Para empaquetar los adaptadores privados y comprobar su cierre consultar [Servicios de certificación](servicios-007.md).
+
 ## Alcance de instalación
 
 Solo la integración nativa de certificación para develop puede aplicar la sentencia de 007. Mantener desactivados previews, planificadores, tráfico y correo hasta revisar cada servicio. No ejecutar el banco contra una instancia de servicio. No hay cambios en Pro.
