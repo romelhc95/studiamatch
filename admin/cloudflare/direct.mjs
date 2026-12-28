@@ -77,7 +77,11 @@ function firstForm(storage) {
 
 // Only the owner receives the private credential. The edge routes on a separate,
 // random object name and never creates an SDK client or holds a session.
-export function directAccess(Session, transport, target = certificationTarget) {
+export function directAccess(Session, transport, target = certificationTarget, editorial) {
+  // No deployed entry supplies this private server port.
+  const editor = target.origin === certificationTarget.origin && target.project === certificationTarget.project
+    && typeof transport === 'function' &&
+    typeof editorial?.decisions === 'function' && typeof editorial?.privateDetail === 'function' ? editorial : undefined;
   const { origin } = target;
   class AdminSession extends Session {
     #access;
@@ -92,7 +96,7 @@ export function directAccess(Session, transport, target = certificationTarget) {
       this.#env = env;
       this.#ctx = ctx;
       this.#first = firstForm(ctx.storage);
-      this.#access = createCertificationAccess(env, transport, this, target, this.#first);
+      this.#access = createCertificationAccess(env, transport, this, target, this.#first, editor);
     }
 
     async alarm() {
@@ -159,7 +163,7 @@ export function directAccess(Session, transport, target = certificationTarget) {
       if (request.url === origin + '/access/logout' && (response.status === 204 || response.status === 303)) {
         this.#credential = undefined;
       }
-      if (request.method === 'GET' && input?.startsWith('__Host-sm-admin=') && response.status === 200
+      if ((request.method === 'GET' || request.url === origin + panelPath) && input?.startsWith('__Host-sm-admin=') && response.status === 200
           && await digest(input) !== this.#credential) return reject(409);
       return await configured(this.#env, target) ? response : reject(503);
     }
@@ -173,7 +177,8 @@ export function directAccess(Session, transport, target = certificationTarget) {
       const source = request.headers.get('origin');
       if (source !== null && source !== origin) return reject(403);
       const get = request.method === 'GET' && getPaths.has(url.pathname);
-      const post = request.method === 'POST' && ['/access/login', '/access/totp', '/access/logout'].includes(url.pathname);
+      const panelForm = editor && url.pathname === panelPath && request.headers.has('cookie');
+      const post = request.method === 'POST' && (panelForm || ['/access/login', '/access/totp', '/access/logout'].includes(url.pathname));
       if (!get && !post) return reject(404);
       if (post && (url.search || source !== origin)) return reject(403);
 
@@ -195,6 +200,7 @@ export function directAccess(Session, transport, target = certificationTarget) {
         && request.headers.get('sec-fetch-dest') === 'document';
       const publicArrival = get && !match && source === null && navigation && !request.headers.has('authorization');
       if (site && site !== 'same-origin' && site !== 'none' && !publicArrival) return reject(403);
+      if (post && panelForm && !session) return navigation ? redirect(loginPath) : reject(403);
       if (get && url.pathname === loginPath + '/') return redirect(loginPath);
       if (get && url.pathname !== loginPath && !session) return redirect(loginPath);
       if (get && session && (url.pathname === '/' || url.pathname === '/admin')) return redirect(panelPath);
@@ -269,7 +275,7 @@ export function directAccess(Session, transport, target = certificationTarget) {
           && !response.headers.has('set-cookie')) {
         // Expired sessions return to the public entry. A stale flow on the login
         // page can be replaced once, without replaying a credential submission.
-        if (get && session && url.pathname === panelPath) {
+        if (session && url.pathname === panelPath) {
           const next = redirect(loginPath);
           next.headers.append('Set-Cookie', expiredSession);
           return next;

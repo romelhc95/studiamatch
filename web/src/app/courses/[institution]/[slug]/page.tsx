@@ -4,6 +4,7 @@ import type { Metadata } from "next";
 import CourseDetailClientWrapper from "./CourseDetailClientWrapper";
 
 export async function generateMetadata({ params }: { params: Promise<{ institution: string, slug: string }> }): Promise<Metadata> {
+  if (process.env.SM_CATALOG_EDITIONS === '1') return { title: 'Detalle de programa | StudIAMatch' };
   const { institution, slug } = await params;
   const course = await loadCourseDetail(institution, slug);
 
@@ -29,9 +30,9 @@ export async function generateMetadata({ params }: { params: Promise<{ instituti
   };
 }
 
-export const dynamicParams = false;
-
 export async function generateStaticParams() {
+  // Static exports still receive the exact approved paths. Only local Next serves dynamic details.
+  if (process.env.SM_CATALOG_EDITIONS === '1') return [];
   const catalog = await loadCatalog();
   if (!catalog.length) throw new Error('Catálogo vacío confirmado: exportación bloqueada');
   return catalog.map(entry => entry.route);
@@ -73,6 +74,10 @@ export default async function CourseDetailPage({
   params: Promise<{ institution: string; slug: string }> 
 }) {
   const { institution, slug } = await params;
+  if (process.env.SM_CATALOG_EDITIONS === '1') {
+    const { default: EditionCatalog } = await import('../../../EditionCatalog');
+    return <EditionCatalog />;
+  }
   const courseMeta = await loadCourseDetail(institution, slug);
 
   return (

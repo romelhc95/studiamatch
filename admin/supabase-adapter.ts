@@ -85,7 +85,8 @@ async function readIdentity(session: Session, current: Current, signedRole: Sign
 
 // Inactive until the signed gateway and quota are verified. The caller must supply
 // a fresh, server-only client with no persistent session, auto-refresh or URL detection.
-export function supabaseAdapter(newClient: () => AuthOnly, signedRole: SignedRolePort) {
+export function supabaseAdapter<Navigation = undefined>(newClient: () => AuthOnly, signedRole: SignedRolePort,
+  pendingReview?: (auth: AuthOnly['auth'], subject: string, current: Current, request: Navigation) => Promise<unknown>) {
   const sessions = new WeakMap<Handle, Session>();
 
   async function close(handle: Handle) {
@@ -188,7 +189,21 @@ export function supabaseAdapter(newClient: () => AuthOnly, signedRole: SignedRol
       await close(handle);
       return { status: 'denied' } as const;
     }
-    return { status: 'verified', identity } as const;
+    // Only the owner can invoke this read, once, after matching the cookie binding.
+    if (!pendingReview || identity.role !== 'admin') return { status: 'verified', identity } as const;
+    let used = false;
+    async function readQueue(live: Current, request: Navigation) {
+      const valid = () => current() && live();
+      if (used || !valid() || !session || !pendingReview) return { status: 'stale' } as const;
+      used = true;
+      const queue = await pendingReview(session.client.auth, session.subject, valid, request).catch(() => null);
+      if (!valid()) return { status: 'stale' } as const;
+      const after = await readIdentity(session, valid, signedRole).catch(() => null);
+      if (!valid()) return { status: 'stale' } as const;
+      if (after?.role !== 'admin' || after.id !== session.subject) return { status: 'denied' } as const;
+      return { status: 'checked', queue } as const;
+    }
+    return { status: 'verified', identity, readQueue } as const;
   }
 
   async function verifyIdentity(handle: Handle) {

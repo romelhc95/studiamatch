@@ -9,7 +9,7 @@ export default function PrivacidadPage() {
   return (
     <div className="section-spacing max-w-3xl mx-auto px-6">
       <h1 className="text-3xl font-bold text-slate-800 mb-6">Política de Privacidad</h1>
-      <p className="text-slate-600 mb-4">Última actualización: mayo 2026</p>
+      <p className="text-slate-600 mb-4">Si solicitas información, guardamos tu correo, el programa elegido y tu consentimiento en una cola privada para que un asesor te contacte. Usamos Resend para enviarte el acuse. El aviso al administrador no incluye tu correo.</p>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold text-slate-700 mb-3">1. Información que recopilamos</h2>
@@ -23,7 +23,7 @@ export default function PrivacidadPage() {
       <section className="mb-8">
         <h2 className="text-xl font-semibold text-slate-700 mb-3">2. Uso de la información</h2>
         <p className="text-slate-600 leading-relaxed">
-          Los datos recopilados se utilizan exclusivamente para mantener y mejorar la plataforma,
+          Los datos públicos recopilados se utilizan para mantener y mejorar la plataforma,
           generar comparativas educativas y ofrecer información relevante a los usuarios.
         </p>
       </section>

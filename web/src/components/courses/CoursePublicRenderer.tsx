@@ -2,6 +2,7 @@
 "use client";
 
 import { useMemo, type ReactNode } from "react";
+import { InformationRequest } from "./InformationRequest";
 import Link from "next/link";
 import {
   Award,
@@ -58,6 +59,8 @@ interface CoursePublicRendererProps {
   activeTab: CoursePublicTab;
   onActiveTabChange?: (tab: CoursePublicTab) => void;
   activeField?: string | null;
+  informationReference?: string;
+  nativeTabs?: boolean;
   isPreview?: boolean;
   compareList?: CompareItem[];
   onToggleCompare?: () => void;
@@ -255,6 +258,8 @@ export default function CoursePublicRenderer({
   activeTab,
   onActiveTabChange,
   activeField,
+  informationReference,
+  nativeTabs = false,
   isPreview = false,
   compareList,
   onToggleCompare,
@@ -272,13 +277,13 @@ export default function CoursePublicRenderer({
       "text-brand-slate dark:text-white font-sans selection:bg-brand-mint/30",
       isPreview ? "bg-white" : "min-h-screen bg-white pb-20 dark:bg-brand-slate",
     )}>
-      <main className={cn("mx-auto max-w-6xl", isPreview ? "px-0 py-0" : "px-6 py-10")}>
-        <nav className="mb-10 flex items-center gap-2 text-[11px] font-medium text-slate-400">
+      <main className={cn("mx-auto max-w-6xl [overflow-wrap:anywhere]", isPreview ? "px-0 py-0" : "px-6 py-10")}>
+        <nav className="mb-10 flex flex-wrap items-center gap-2 text-[11px] font-medium text-slate-400">
           <Link href="/" className="transition-colors hover:text-brand-blue">Home</Link>
           {course.category && <><span className="text-slate-300">/</span><span className="text-slate-600">{course.category}</span></>}
           {course.institution_name && <><span className="text-slate-300">/</span><span className="text-slate-600">{course.institution_name}</span></>}
           <span className="text-slate-300">/</span>
-          <span className="max-w-[200px] truncate font-semibold text-brand-slate dark:text-white">{course.name}</span>
+          <span className="min-w-0 font-semibold text-brand-slate dark:text-white">{course.name}</span>
         </nav>
 
         <div className="grid grid-cols-1 gap-16 lg:grid-cols-3">
@@ -298,7 +303,7 @@ export default function CoursePublicRenderer({
                 </div>
 
                 <ImpactBlock field="name" activeField={activeField}>
-                  <h1 className="text-4xl font-black uppercase leading-[1.1] tracking-tighter text-brand-slate md:text-5xl">{course.name}</h1>
+                  <h1 className="[overflow-wrap:anywhere] text-4xl font-black uppercase leading-[1.1] tracking-tighter text-brand-slate md:text-5xl">{course.name}</h1>
                 </ImpactBlock>
 
                 <div className="flex flex-wrap items-center gap-2 pt-2">
@@ -327,7 +332,7 @@ export default function CoursePublicRenderer({
 
               <div className="grid grid-cols-2 gap-8 border-y border-brand-gray/50 py-8 md:grid-cols-4">
                 <ImpactBlock field="start_date_text" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inicio</p><p className="mt-1 text-xs font-black uppercase text-brand-blue">{course.start_date_text || "Sin confirmar"}</p></ImpactBlock>
-                <ImpactBlock field="price_pen" activeField={activeField} activeFields={["price_status"]} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inversión</p><p className="mt-1 truncate text-xs font-black uppercase text-brand-slate">{formatPrice(course)}</p></ImpactBlock>
+                <ImpactBlock field="price_pen" activeField={activeField} activeFields={["price_status"]} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inversión</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{formatPrice(course)}</p></ImpactBlock>
                 <ImpactBlock field="duration" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Duración</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{course.duration || "N/A"}</p></ImpactBlock>
                 <ImpactBlock field="mode" activeField={activeField} anchor={false} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Modalidad</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{course.mode || "Consultar"}</p></ImpactBlock>
               </div>
@@ -335,13 +340,24 @@ export default function CoursePublicRenderer({
 
             <section className="space-y-8">
               <div className="flex w-full items-center gap-4 overflow-x-auto rounded-2xl bg-slate-100 p-2 whitespace-nowrap [scrollbar-width:none] md:w-fit [&::-webkit-scrollbar]:hidden">
-                <button type="button" onClick={() => onActiveTabChange?.("info")} className={cn("flex-shrink-0 rounded-xl px-6 py-2.5 text-[10px] font-black uppercase tracking-widest transition-all md:text-xs", activeTab === "info" ? "bg-white text-brand-blue shadow-sm" : "text-slate-500 hover:text-slate-700")}>GENERAL</button>
-                <button type="button" onClick={() => onActiveTabChange?.("requisitos")} className={cn("flex-shrink-0 rounded-xl px-6 py-2.5 text-[10px] font-black uppercase tracking-widest transition-all md:text-xs", activeTab === "requisitos" ? "bg-white text-brand-blue shadow-sm" : "text-slate-500 hover:text-slate-700")}>REQUISITOS</button>
+                {(['info','requisitos'] as const).map(tab => {
+                  const label = tab === 'info' ? 'GENERAL' : 'REQUISITOS';
+                  const shape = 'flex-shrink-0 rounded-xl px-6 py-2.5 text-[10px] font-black uppercase tracking-widest transition-all md:text-xs';
+                  if (nativeTabs) return <label key={tab} className={cn(shape,
+                    'cursor-pointer text-slate-500 hover:text-slate-700 has-checked:bg-white has-checked:text-brand-blue has-checked:shadow-sm')}>
+                    <input className="sr-only" name="panel" type="radio" value={tab} defaultChecked={tab === 'info'} />
+                    {label}
+                  </label>;
+                  return <button key={tab} type="button" onClick={() => onActiveTabChange?.(tab)}
+                    className={cn(shape, activeTab === tab ? 'bg-white text-brand-blue shadow-sm' : 'text-slate-500 hover:text-slate-700')}>
+                    {label}
+                  </button>;
+                })}
               </div>
 
               <div className="min-h-[200px] animate-in fade-in slide-in-from-bottom-2 duration-500">
-                {activeTab === "info" && (
-                  <div className="space-y-12">
+                {(nativeTabs || activeTab === "info") && (
+                  <div className="space-y-12" data-panel="info">
                     <ImpactBlock field="description_long" activeField={activeField} className="space-y-4"><h2 className="flex items-center gap-2 text-2xl font-bold"><ShieldCheck className="size-6 text-brand-blue" /> Visión del Programa</h2><div className="prose max-w-none leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(overview || (isPreview ? undefined : "Este programa representa una oportunidad estratégica de especialización."))}</div></ImpactBlock>
                     {showBenefits && <ImpactBlock field="benefits" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><ShieldCheck className="size-6 text-brand-blue" /> Qué Incluye</h2><div className="prose max-w-none leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.benefits)}</div></ImpactBlock>}
                     {showObjectives && <ImpactBlock field="objectives" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><GraduationCap className="size-6 text-brand-blue" /> Qué Aprenderás (Objetivos)</h2><div className="prose max-w-none leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.objectives)}</div></ImpactBlock>}
@@ -349,8 +365,8 @@ export default function CoursePublicRenderer({
                   </div>
                 )}
 
-                {activeTab === "requisitos" && (
-                  <div className="space-y-12">
+                {(nativeTabs || activeTab === "requisitos") && (
+                  <div className="space-y-12" data-panel="requisitos">
                     {showTargetAudience && <ImpactBlock field="target_audience" activeField={activeField} className="space-y-4"><h2 className="flex items-center gap-2 text-2xl font-bold"><CheckCircle className="size-6 text-brand-blue" /> Perfil del Estudiante</h2><h4 className="text-xs font-black uppercase tracking-widest text-brand-blue">Dirigido a:</h4><div className="prose max-w-none text-lg italic leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.target_audience)}</div></ImpactBlock>}
                     {showRequirements && <ImpactBlock field="requirements" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><CheckCircle className="size-6 text-brand-blue" /> Requisitos Previos (Obligatorios)</h2><div className="prose max-w-none text-lg leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.requirements, "No existen prerrequisitos técnicos estrictos reportados para este programa.")}</div></ImpactBlock>}
                     {!isPreview && !course.target_audience && !course.requirements && <div className="py-10 italic text-slate-400">No existen prerrequisitos técnicos estrictos reportados para este programa.</div>}
@@ -361,9 +377,9 @@ export default function CoursePublicRenderer({
           </div>
 
           <div className="lg:col-span-1">
-            <Card className="sticky top-24 overflow-hidden rounded-[2rem] border-0 border-brand-gray/50 bg-white p-10 shadow-2xl">
-              <div className="mb-10 text-center lg:text-left"><h3 className="mb-2 text-2xl font-black uppercase tracking-tight">Solicitar Asesoría</h3><p className="text-[11px] font-bold uppercase leading-relaxed tracking-wider text-slate-400">Recibe el plan detallado y asesoría imparcial sobre este programa.</p></div>
-              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5"><p className="text-[11px] font-black uppercase tracking-widest text-amber-900">Canal cerrado temporalmente</p><p className="mt-3 text-[12px] font-semibold leading-6 text-amber-800/80">StudIAMatch no está capturando datos personales ni enviando solicitudes comerciales mientras se completa la validación editorial H2.</p></div>
+            <Card className="lg:sticky lg:top-24 rounded-[2rem] border-0 border-brand-gray/50 bg-white p-6 shadow-2xl xl:p-9">
+              <InformationRequest key={informationReference ?? course.id} course={course.id}
+                reference={informationReference} preview={nativeTabs || isPreview} />
               <ComparePanel course={course} compareList={compareList} onToggleCompare={onToggleCompare} isPreview={isPreview} />
             </Card>
           </div>

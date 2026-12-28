@@ -1,3 +1,4 @@
+import { requestInformation } from './informacion.mjs';
 const hosts = new Set(['certificacion.studiamatch.com', 'studiamatch-certificacion-git.pages.dev']);
 const cleanup = 'try{localStorage.removeItem("StudIAMatch_courses_cache");localStorage.removeItem("StudIAMatch_compare_list")}catch{}';
 const headers = {
@@ -137,19 +138,30 @@ export function expireCatalog(until, approved, keep = () => {}) {
 
 export function createDetailWorker(manifest, pin, clock = Date.now) {
   return {
-    async fetch(request, env) {
+    async fetch(request, env, ctx) {
       const head = request.method === 'HEAD';
       const unavailable = () => reply(503, head ? null : 'No disponible', 'text/plain');
       try {
         const url = new URL(request.url);
+        const contact = request.method === 'POST' && url.pathname === '/api/informacion' && !url.search;
         if (url.protocol !== 'https:' || (!hosts.has(url.host) && url.host !== manifest.host) ||
             url.username || url.password ||
-            (!head && request.method !== 'GET')) return reply(403, null, 'text/plain');
+            (!head && !contact && request.method !== 'GET')) return reply(403, null, 'text/plain');
         if (await hash(new TextEncoder().encode(JSON.stringify(manifest))) !== pin ||
             env?.CERT_PERIMETRO !== 'verificado' || env.CERTIFICACION_MODO !== manifest.mode) return unavailable();
         const { assets, lease } = manifest;
         if (manifest.mode !== 'free' || !lease || env.CERT_NUEVA_PERMISO_SHA256 !== lease.pin ||
             env.CERT_NUEVA_VERSION !== lease.version) return unavailable();
+        if (contact) {
+          return requestInformation(request, env, reference => {
+            const now = clock();
+            const offer = manifest.offers?.[reference];
+            if (manifest.empty || !offer || !Number.isSafeInteger(now) ||
+                !(lease.from <= now && now < Math.min(lease.deadline,lease.until,offer.until)) ||
+                !validStart(offer.start,offer.zone,now)) return null;
+            return { ...offer, reference, deadline: Math.min(lease.deadline,lease.until,offer.until) };
+          }, fetch, clock, ctx);
+        }
         const path = url.pathname.replace(/%5B/gi, '[').replace(/%5D/gi, ']')
           .replace(/\/index\.html$/, '/')
           .replace(/^\/(compare|courses|terminos|privacidad|404|_not-found)$/, '/$1/')

@@ -63,7 +63,7 @@ export function durableSessions({ sessionPort, provider, adapter, now = Date.now
       key = await digest(token);
       const expires = now() + lifetime;
       if (await sessionPort(key).issue(identity.binding, expires) !== true) return reply(503);
-      const reference = Object.freeze({ handle, binding: identity.binding });
+      const reference = Object.freeze({ handle, binding: identity.binding, expires, navigation: {} });
       if (await provider.put(key, reference, expires) !== true || expires <= now() || !commit()) {
         return reply(503);
       }
@@ -100,7 +100,7 @@ export function durableSessions({ sessionPort, provider, adapter, now = Date.now
     return { settled, hasHandle };
   }
 
-  async function read(cookieHeader) {
+  async function read(cookieHeader, form) {
     const token = readCookie(cookieHeader);
     if (!token) return reply(401);
     const key = await digest(token);
@@ -109,12 +109,19 @@ export function durableSessions({ sessionPort, provider, adapter, now = Date.now
       await retire(key, false);
       return reply(401);
     }
+    // Ephemeral per-owner state. Only a successful confirm can rotate this form.
+    const navigation = reference.navigation;
+    const previous = navigation?.current;
+    if (form && (!previous || previous.consumed || previous.csrf !== form.get('view'))) return reply(409);
+    // Reserve once before yielding. An uncertain receipt must never trigger a retry.
+    if (form && ['save','publish','withdraw'].includes(form.get('move'))) previous.consumed = true;
     const stub = sessionPort(key);
     const revision = await stub.begin(reference.binding);
     if (!Number.isSafeInteger(revision) || revision < 1) {
       await retire(key, false);
       return reply(401);
     }
+    if (previous && revision <= previous.revision) return reply(409);
     const result = await adapter.verifyIdentityResult(reference.handle);
     if (result?.status === 'superseded') return reply(409);
     const identity = result?.status === 'verified' ? await checkIdentity(result.identity, token) : null;
@@ -123,8 +130,25 @@ export function durableSessions({ sessionPort, provider, adapter, now = Date.now
       await retire(key, !identity);
       return reply(401);
     }
+    let queue;
+    if (identity.role === 'admin' && typeof result.readQueue === 'function') {
+      const page = await result.readQueue(() => now() < reference.expires && navigation.current === previous,
+        { previous: form ? previous.state : undefined, form });
+      if (page.status === 'stale') return reply(409);
+      if (page.status !== 'checked') {
+        await retire(key);
+        return reply(401);
+      }
+      queue = page.queue;
+    }
     if (await stub.confirm(identity.binding, revision) !== true) return reply(409);
-    return reply(200, { role: identity.role });
+    if (queue !== undefined) {
+      if (now() >= reference.expires || navigation.current !== previous) return reply(409);
+      const csrf = hex(crypto.getRandomValues(new Uint8Array(32)));
+      navigation.current = queue ? { state: queue.state, csrf, revision } : null;
+      queue = queue ? { ...queue.view, csrf } : null;
+    }
+    return reply(200, { role: identity.role, queue });
   }
 
   async function revoke(cookieHeader) {

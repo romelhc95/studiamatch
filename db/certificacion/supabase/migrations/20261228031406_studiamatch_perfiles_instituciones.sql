@@ -60,9 +60,6 @@ BEGIN
   -- El estado se impone localmente. No se importa ningún indicador de actividad.
   ALTER TABLE catalogo_privado.institutions
     ADD COLUMN website_url text NOT NULL,
-    ADD COLUMN official_website text CHECK (official_website IS NULL),
-    ADD COLUMN type varchar NOT NULL,
-    ADD COLUMN region text,
     ADD COLUMN is_active boolean NOT NULL DEFAULT false CHECK (NOT is_active),
     ADD CHECK (slug <> 'h3req1-test-fixture-20261026');
   CREATE TABLE catalogo_privado.institution_profiles (
@@ -87,13 +84,10 @@ BEGIN
     duration_regex text,
     max_courses_per_run int4 NOT NULL,
     allowed_url_patterns jsonb CHECK (jsonb_typeof(allowed_url_patterns)='array'),
-    max_consecutive_errors int4 NOT NULL,
     noise_patterns jsonb CHECK (jsonb_typeof(noise_patterns)='array'),
     field_selectors jsonb CHECK (jsonb_typeof(field_selectors)='object'),
     label_selectors jsonb CHECK (jsonb_typeof(label_selectors)='object'),
     url_type_rules jsonb CHECK (jsonb_typeof(url_type_rules)='array'),
-    extraction_transforms jsonb CHECK (jsonb_typeof(extraction_transforms)='object'),
-    extraction_confidence jsonb CHECK (jsonb_typeof(extraction_confidence)='object'),
     is_active boolean NOT NULL DEFAULT false CHECK (NOT is_active)
   );
   ALTER TABLE catalogo_privado.institution_profiles ENABLE ROW LEVEL SECURITY;

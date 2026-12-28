@@ -1,3 +1,4 @@
+import { answer, dataset, audit, facets, count, detail, update, sample } from './queue.fixture.mjs';
 import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
@@ -62,7 +63,7 @@ async function login(server, name) {
 }
 
 function fixture(t, profile = certificationTarget) {
-  const state = { now: time, level: 'aal2', quota: 200, role: 'admin' };
+  const state = { now: time, level: 'aal2', quota: 200, role: 'admin', calls: [] };
   if (t) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     t.mock.method(Date, 'now', () => state.now);
@@ -115,15 +116,16 @@ function fixture(t, profile = certificationTarget) {
         assert.equal(request.method, 'POST');
         assert.equal(request.headers.has('authorization'), false);
         const { counters: incoming } = await request.json();
-        if (incoming[0].kind !== 'rpc-read') {
+        if (!['rpc-read','rpc-write'].includes(incoming[0].kind)) {
           admissions.push(incoming);
           if (state.admission) return state.admission();
           return Response.json({ allowed: true });
         }
         assert.equal(incoming.length, 1);
         assert.deepEqual(Object.keys(incoming[0]).sort(), ['digest', 'kind']);
-        assert.equal(incoming[0].kind, 'rpc-read');
+        if (incoming[0].kind === 'rpc-write' && state.onWrite) await state.onWrite();
         counters.push(incoming[0].digest);
+        if (state.denyAt === counters.length) return Response.json({ allowed: false }, { status: 429 });
         if (state.quota === 'error') throw new Error('Cuota');
         return Response.json({ allowed: state.quota === 200 }, { status: state.quota });
       },
@@ -175,9 +177,12 @@ function fixture(t, profile = certificationTarget) {
     }
     assert.equal(request.url, endpoint + '/rest/v1/rpc/admin_signed_rpc');
     assert.equal(request.method, 'POST');
-    assert.deepEqual(await request.json(), {
-      p_rpc_name: 'admin_current_user_role', p_args: {}, p_signed_payload: '{}',
-    });
+    const body = await request.json();
+    const operation = body.p_rpc_name;
+    assert.ok([roleRpc, pendingRpc, facets, count, audit, detail, update].includes(operation));
+    const args = operation === roleRpc || operation === facets ? {} : body.p_args;
+    const payload = JSON.stringify(args);
+    assert.deepEqual(body, { p_rpc_name: operation, p_args: args, p_signed_payload: payload });
     const header = suffix => headers.get('x-studiamatch-admin-rpc-' + suffix);
     const nonce = header('nonce');
     const issued = String(Math.floor(state.now / 1000));
@@ -192,8 +197,17 @@ function fixture(t, profile = certificationTarget) {
     assert.equal(header('signature'), sign(signing,
       'studiamatch-admin-rpc-v1\n' + base + suffix));
     assert.equal(header('payload-signature'), sign(signing,
-      'studiamatch-admin-rpc-payload-v1\n' + base + 'admin_current_user_role\n' + suffix + '\n{}'));
-    assert.equal(counters.at(-1), quotaKey('rpc-read:' + subject));
+      'studiamatch-admin-rpc-payload-v1\n' + base + operation + '\n' + suffix + '\n' + payload));
+    assert.equal(counters.at(operation === update ? -2 : -1), quotaKey((operation === update ? 'rpc-write:' : 'rpc-read:') + subject));
+    state.calls.push(operation);
+    if (operation !== roleRpc && state.db) {
+      if (operation === update) {
+        assert.ok(counters.slice(-2).includes(quotaKey('rpc-write:' + subject)));
+        if (state.beforeSave) state.beforeSave();
+      }
+      const result = answer(state.db, operation, args);
+      return Response.json(await state.change?.(operation, args, result) ?? result);
+    }
     if (state.pause) await state.pause();
     if (state.reject) return Response.json({ error: 'invalid_signature' }, { status: 403 });
     return Response.json(state.role);
@@ -408,6 +422,20 @@ test('firma rechazada o rol no vigente nunca generan una sesión', async t => {
   assert.equal(f.nonces.size, 5);
 });
 
+test('rol nulo con Auth favorable cierra solo la sesión de la membresía suspendida', async t => {
+  const f = fixture(t);
+  const server = f.server();
+  const a = await login(server);
+  const b = await login(server, 'b');
+  assert.equal((await get(server, a)).status, 200);
+  f.state.role = null;
+  denied(await get(server, a), 401);
+  assert.equal(f.objects.get(digest(a)).row().phase, 'closed');
+  f.state.role = 'admin';
+  denied(await get(server, a), 401);
+  assert.equal((await get(server, b)).status, 200);
+});
+
 test('el retiro de rol y el vencimiento de la firma revocan la sesión', async t => {
   const f = fixture(t);
   const server = f.server();
@@ -546,9 +574,11 @@ test('un contexto cf vacío corta login y MFA antes de cuota y Auth', async t =>
 import { directAccess } from './direct.mjs';
 import { sessionClass } from './admin-session.mjs';
 
-function direct(t, profile) {
+function direct(t, profile, drafts = false, decisions = async () => ({ available:false })) {
   const f = fixture(t, profile);
-  const edge = directAccess(sessionClass(class {}), f.transport, f.target);
+  const edge = directAccess(sessionClass(class {}), f.transport, f.target, drafts ? {
+    decisions, privateDetail: (_display, controls) => new Response(controls, { headers: { 'Cache-Control': 'no-store, private' } }),
+  } : undefined);
   const env = { ...f.env };
   const owners = new Map();
   const jobs = [];
@@ -1878,4 +1908,224 @@ test('alta en la misma pestaña descarta los dos enlaces y cualquier respuesta t
     assert.equal(posts,phase==='pending' ? 1 : 0);
   }
   assert.equal(f.calls.length,0);
+});
+
+const pendingRpc = 'admin_get_course_queue_filtered';
+const roleRpc = 'admin_current_user_role';
+function navigate(f, panel, move, fields = {}, source = f.target.origin) {
+  const view = panel.html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+  const body = new URLSearchParams({ view, move, editorial: 'pending_review', quality: '', institution: '', ...fields });
+  const request = new Request(f.target.origin + '/admin/', {
+    method: 'POST', headers: { origin: source, cookie: panel.cookie, 'CF-Connecting-IP': ip }, body,
+  });
+  Object.defineProperty(request, 'cf', { value: { colo: 'LAB' } });
+  return f.send(request);
+}
+
+async function startQueue(f) {
+  f.state.db = dataset();
+  const { cookie } = await enter(f.send);
+  const first = await page(await get(f.send, cookie), cookie);
+  assert.deepEqual(f.state.calls, [roleRpc, roleRpc, roleRpc, facets, pendingRpc, count, roleRpc]);
+  assert.equal(f.counters.length, 7);
+  assert.match(first.html, /Total · 21.*Página 1 de 2/);
+  assert.equal(first.html.match(/<li>/g).length, 20);
+  return first;
+}
+
+const editableKeys = ['name','price_pen','price_status','mode','duration','description_long','syllabus',
+  'target_audience','requirements','certification','benefits','objectives','start_date_text'];
+async function editor(f) {
+  const first = await startQueue(f);
+  const panel = await page(await navigate(f,first,'open:0'),first.cookie);
+  assert.match(panel.html,/Editar borrador/);
+  assert.deepEqual([...panel.html.matchAll(/<textarea\s+name="([^"]+)"/g)].map(m=>m[1]),[...editableKeys,'reason']);
+  assert.doesNotMatch(panel.html,/privado|aaaa-4aaa|roi_months|actor_label/);
+  return panel;
+}
+function save(f,panel,fields={}) {
+  const view = panel.html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+  const initial = sample(f.state.db.courses[0]).current_values;
+  const values = Object.fromEntries(editableKeys.map(k=>[k,initial[k]??'']));
+  const body = new URLSearchParams({view,move:'save',...values,reason:'Motivo reservado de prueba',...fields});
+  const request = new Request(f.target.origin+'/admin/',{method:'POST',headers:{
+    origin:f.target.origin,cookie:panel.cookie,'CF-Connecting-IP':ip,
+  },body});
+  Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
+  return f.send(request);
+}
+
+test('sin reenvío tras acuse perdido, cuota denegada o retirada del rol durante la espera',async t=>{
+  for(const scenario of ['lost','quota','role','audit','definition']) {
+    const f=direct(scenario==='lost'?t:null,certificationTarget,true);
+    const panel=await editor(f);
+    f.state.onWrite=async()=>{
+      if(scenario==='role') f.state.role='user';
+      if(scenario==='quota') f.state.denyAt=f.counters.length+1;
+    };
+    f.state.change=(op,args,result)=>{
+      if(scenario==='lost' && op===update) throw new Error('acuse perdido');
+      if(scenario==='audit' && op===audit) result[0].events[0].new_values.version=0;
+      if(scenario==='definition' && op===detail) result[0].field_definitions[0].is_editable=false;
+    };
+    const response=await save(f,panel,{name:'Cambio de prueba'});
+    assert.equal(response.status,scenario==='role'?401:503);
+    assert.doesNotMatch(await response.text(),/Guardado por ti|Cambio de prueba|acuse perdido|privado/);
+    denied(await save(f,panel,{name:'Repetición'}),scenario==='role'?401:409);
+    assert.equal(f.state.calls.filter(op=>op===update).length,['lost','audit'].includes(scenario)?1:0);
+  }
+});
+
+test('reabrir un borrador guardado y recibir 422 conserva la edición sin éxito anterior', async t => {
+  const f = direct(t, certificationTarget, true);
+  const panel = await editor(f);
+  const saved = await page(await save(f, panel, {name:'Versión confirmada'}), panel.cookie);
+  assert.match(saved.html, /Guardado por ti/);
+  const edit = await page(await navigate(f, saved, 'edit'), panel.cookie);
+  const changes = {name:'Nueva propuesta', duration:'55 horas', price_pen:'-2', reason:'Corrección del precio'};
+  const invalid = await save(f, edit, changes);
+  assert.equal(invalid.status, 422);
+  const html = await invalid.text();
+  assert.match(html, /No se guardaron los cambios/);
+  for (const value of Object.values(changes)) assert.ok(html.includes(value + '</textarea>'));
+  const writes = () => f.state.calls.filter(op => op === update).length;
+  assert.equal(writes(), 1);
+  assert.equal(f.state.db.course.version, 4);
+  assert.equal(f.state.db.course.current_values.name, 'Versión confirmada');
+  assert.deepEqual({edit:edit.html.includes('Guardado por ti'), invalid:html.includes('Guardado por ti')},
+    {edit:false, invalid:false});
+  const corrected = await save(f, {html, cookie:panel.cookie}, {...changes, price_pen:'90'});
+  const confirmed = await page(corrected, panel.cookie);
+  assert.equal(writes(), 2);
+  assert.match(confirmed.html, /Guardado por ti/);
+  assert.match(confirmed.html, /Revisión 5/);
+  const preview = await page(await navigate(f, confirmed, 'preview'), panel.cookie);
+  assert.doesNotMatch(preview.html, /Guardado por ti|Borrador guardado/);
+  assert.match(preview.html, /Vista previa del borrador/);
+  assert.match(preview.html, /Revisión 5/);
+  assert.match(preview.html, /Nueva propuesta/);
+  assert.equal(writes(), 2);
+});
+
+function decide(f, panel, move = 'publish', override = {}) {
+  const view = panel.html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+  const request = new Request(f.target.origin + '/admin/', {
+    method: 'POST', headers: { origin:f.target.origin, cookie:panel.cookie, 'CF-Connecting-IP':ip },
+    body: new URLSearchParams({ view, move, reason:'Decisión de ensayo', ...override }),
+  });
+  Object.defineProperty(request, 'cf', { value:{colo:'LAB'} });
+  return f.send(request);
+}
+
+async function reviewEdition(t, target, scenario = '') {
+  const calls = [];
+  const f = direct(t,target,true,async (project,actor,command) => {
+    assert.equal(project,target.project);
+    assert.equal(actor,target === productionTarget ? '55555555-5555-4555-8555-555555555555' : subjects.a);
+    const db = f.state.db;
+    const row = db.course;
+    if (command.inspect) {
+      assert.equal(command.course,row.course_id);
+      if (scenario === 'missing') return { available:false };
+      const first = {
+        action:command.inspect, course:row.course_id, version:row.version, revision:4, edition:'41',
+        proof:'a'.repeat(64), date:'2027-03-04', name:row.current_values.name,
+        institution:row.institution_name, values:row.current_values,
+        display:{category:'Datos',course_type:null,seniority_level:null,brochure_url:null},
+      };
+      if (scenario === 'both' && command.inspect === 'withdraw') {
+        return [first, {...first,edition:'42',date:'2027-09-04',revision:5,proof:'b'.repeat(64)}];
+      }
+      return first;
+    }
+    const ref = command.confirm;
+    if (scenario === 'both' && ref.action === 'withdraw') {
+      assert.equal(ref.edition,'42');
+      assert.equal(ref.proof,'b'.repeat(64));
+    }
+    calls.push(ref.action);
+    assert.equal(command.reason,'Decisión de ensayo');
+    if (scenario === 'stale') return { conflict:true, committed:false };
+    row.version++;
+    row.editorial_status = ref.action === 'publish' ? 'published' : 'pending_review';
+    db.courses[0].editorial_status = row.editorial_status;
+    if (scenario === 'lost') throw new Error('Acuse perdido');
+    return { reference:scenario === 'wrong' ? {...ref,edition:'42'} : ref,
+      committed:true, version:row.version, at:'2026-12-25T01:00:00Z' };
+  });
+  const edit = await editor(f);
+  f.state.db.course.current_values.start_date = '2027-03-04';
+  // Refresh the private baseline with the now dated course.
+  const list = await page(await get(f.send,edit.cookie),edit.cookie);
+  const fresh = await page(await navigate(f,list,'open:0'),edit.cookie);
+  const saved = await page(await save(f,fresh,{name:'Ensayo vigente'}),edit.cookie);
+  assert.doesNotMatch(saved.html,/value="publish"/);
+  const preview = await page(await navigate(f,saved,'preview'),edit.cookie);
+  assert.deepEqual(calls,[]);
+  assert.doesNotMatch(preview.html,/a{64}|aaaa-4aaa|Decisión de ensayo/);
+  return {f,preview,calls};
+}
+
+{
+  const target = certificationTarget;
+  test(target.admin+'decisión explícita de edición solo tras previa, retiro y reserva única', async t => {
+    const {f,preview,calls} = await reviewEdition(t,target);
+    assert.match(preview.html,/Aprobar y publicar esta edición/);
+    denied(await decide(f,preview,'publish',{edition:'42'}),403);
+    const receipt = await page(await decide(f,preview),preview.cookie);
+    assert.match(receipt.html,/Publicación confirmada/);
+    denied(await decide(f,preview),409);
+    const list = await page(await get(f.send,preview.cookie),preview.cookie);
+    const published = await page(await navigate(f,list,'filter',{editorial:'published'}),list.cookie);
+    assert.match(published.html,/Revisar retiro/);
+    const retire = await page(await navigate(f,published,'retire:0',{editorial:'published'}),list.cookie);
+    assert.match(retire.html,/Confirmar retiro de esta edición/);
+    assert.match(retire.html,/2027-03-04 · Revisión 4/);
+    const out = await page(await decide(f,retire,'withdraw'),list.cookie);
+    assert.match(out.html,/Retiro confirmado/);
+    denied(await decide(f,retire,'withdraw'),409);
+    assert.deepEqual(calls,['publish','withdraw']);
+  });
+}
+
+test('decisión sin acuse, discordante, en conflicto o sin autorización nunca reenvía',async t => {
+  for (const scenario of ['lost','wrong','stale','quota','role','other','missing']) {
+    const {f,preview,calls} = await reviewEdition(scenario === 'lost' ? t : null,certificationTarget,scenario);
+    if (scenario === 'missing') assert.doesNotMatch(preview.html,/value="publish"/);
+    if (scenario === 'quota') f.state.onWrite=()=>{f.state.denyAt=f.counters.length+1;};
+    if (scenario === 'role') f.state.onWrite=()=>{f.state.role='user';};
+    if (scenario === 'other') f.state.other=true;
+    const response = await decide(f,preview);
+    const revoked = ['role','other'].includes(scenario);
+    assert.equal(response.status, revoked ? 401 : scenario === 'stale' ? 409 : 503,scenario);
+    const html = await response.text();
+    assert.doesNotMatch(html,/Publicación confirmada|Ensayo vigente|Acuse perdido/);
+    if (scenario === 'stale') {
+      assert.equal(response.headers.get('location'),null);
+      assert.match(response.headers.get('cache-control'),/no-store/);
+      assert.match(html,/role="alert"[^>]*>La revisión o la vigencia cambió. No se aplicó la decisión\./);
+      assert.match(html,/Cola editorial/);
+      assert.match(html,/action="\/admin\/"/);
+      assert.doesNotMatch(html,/Retiro confirmado|Borrador guardado|value="publish"|value="withdraw"/);
+      const view = body => body.match(/name="view" value="([a-f0-9]{64})"/)[1];
+      assert.notEqual(view(html),view(preview.html));
+    }
+    if (['lost','wrong'].includes(scenario)) assert.match(html,/No se pudo confirmar la decisión/);
+    denied(await decide(f,preview),revoked ? 401 : 409);
+    assert.deepEqual(calls,['lost','wrong','stale'].includes(scenario) ? ['publish'] : [],scenario);
+  }
+});
+
+test('un puerto editorial nunca habilita la entrada de producción y sin puerto tampoco hay POST de panel', async t => {
+  for (const [target, injected] of [[certificationTarget,false], [productionTarget,true]]) {
+    const f = direct(target === certificationTarget ? t : null, target, injected);
+    const { cookie } = await enter(f.send);
+    const panel = await page(await get(f.send, cookie), cookie);
+    assert.doesNotMatch(panel.html, /Cola editorial|name="view"|Solicitudes de información/);
+    const request = new Request(target.origin + '/admin/', { method: 'POST',
+      headers: { cookie, origin: target.origin, 'CF-Connecting-IP': ip }, body: new URLSearchParams({move:'publish'}) });
+    Object.defineProperty(request, 'cf', {value:{colo:'LAB'}});
+    denied(await f.send(request),404);
+    assert.ok(f.state.calls.every(operation => operation === roleRpc));
+  }
 });

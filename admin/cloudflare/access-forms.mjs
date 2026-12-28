@@ -1,3 +1,4 @@
+import { draftFields } from './draft-fields.mjs';
 export const style = `
   :root {
     color-scheme: light;
@@ -64,6 +65,30 @@ export const style = `
     color: #333aa2; text-underline-offset: .2em; }
   :focus-visible { outline: 3px solid #215ccb; outline-offset: 3px; }
   section p { margin: .6rem 0; }
+  h2 { margin: 1.75rem 0 .6rem; font-size: 1.1rem; }
+  ol { margin: 0; padding-left: 1.4rem; }
+  li { padding: .75rem .25rem; border-top: 1px solid #e4e8f5; overflow-wrap: anywhere; }
+  li::marker { color: #454fb5; font-weight: 700; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem),1fr)); gap: 0 1rem; }
+  .draft label { min-width: 0; }
+  textarea { font: inherit; font-weight: 400; font-size: 1rem; display: block; width: 100%; padding: .65rem;
+    border: 1px solid #8793ac; background: white; color: inherit; border-radius: .55rem; margin-top: .35rem; resize: vertical; }
+  dt { color: #353ba0; font-weight: 650; margin-top: .85rem; }
+  dd { margin: .15rem 0; white-space: pre-wrap; }
+  main:has(.draft), main:has(.filters), main:has(nav) { width: min(100%, 54rem); }
+  .filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 10rem),1fr)); gap: .75rem; align-items: end; }
+  @media (min-width: 54rem) {
+    .filters { grid-template-columns: 1.4fr 1fr 1.2fr 1fr; }
+  }
+  .filters label { min-width: 0; margin: 0; }
+  select { width: 100%; margin-top: .35rem; border: 1px solid #8793ac; padding: .5rem; border-radius: .5rem;
+    min-height: 3rem; color: inherit; background: white; font: inherit; }
+  nav { display: flex; gap: .5rem; }
+  section button { margin: .5rem 0; }
+  .filters button { margin: 0; }
+  li button, button[value="list"] { width: auto; padding: .4rem .75rem; min-height: 2.75rem;
+    font-size: .92rem; background: #eef0ff; color: #31379b; }
+  li button:hover, button[value="list"]:hover { background: #e0e4ff; }
   @media (max-width: 23rem) {
     header { gap: .5rem; }
     .steps { margin-top: 1.5rem; }
@@ -191,7 +216,7 @@ function render(title, label, content, status = 200, renew = false) {
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
-    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-pfGAtqV0uR3nq1BshmEwnWg1aniXbcSXJKn9+sinFhY='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-5BryNOk5iDia/LpHgb7osjhPqkAEOIDKb194dZ/X6wI='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
       + (renew ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'" : ""),
     'X-Robots-Tag': 'noindex, nofollow',
     'X-Content-Type-Options': 'nosniff',
@@ -199,7 +224,135 @@ function render(title, label, content, status = 200, renew = false) {
   } });
 }
 
-export function formPage(action, csrf, role, label, deadline, renew = false) {
+export function stalePage(label) {
+  return render('Vista anterior', label, '<h1>Esta vista ya no está vigente</h1><a href="/admin/">Actualizar panel</a>', 409);
+}
+
+const states = { pending_review: 'Pendiente de revisión', draft: 'Borrador', published: 'Publicado' };
+const grades = { pending: 'Pendiente', complete: 'Completa', blocked: 'Bloqueada' };
+
+function draftPanel(queue, escape, button) {
+  const { mode, version, values, institution, saved, invalid } = queue.draft;
+  if (mode === 'conflict') return `<h2>La revisión cambió</h2>
+    <p role="alert">Vuelve a la cola y abre la versión actual. No se sobrescribió el cambio.</p>
+    <a href="/admin/">Actualizar la cola</a>`;
+  const hidden = `<input type="hidden" name="view" value="${queue.csrf}">`;
+  const fields = Object.entries(draftFields).map(([key, label]) => {
+    const value = escape(String(values[key] ?? ''));
+    return mode !== 'preview'
+      ? `<label>${label}<textarea ${mode === 'saved' ? 'readonly' : ''} name="${key}" rows="${['description_long','syllabus'].includes(key) ? 4 : 2}"
+          ${key === 'price_pen' ? 'inputmode="decimal"' : ''}>\n${value}</textarea></label>`
+      : `<dt>${label}</dt><dd>${value || 'Sin confirmar'}</dd>`;
+  }).join('');
+  const title = mode === 'preview' ? 'Vista previa del borrador' : 'Editar borrador';
+  return `<section class="draft" aria-label="Borrador editorial">
+    <h2>${title}</h2>
+    <p>${escape(institution)} · Revisión ${version}</p>
+    ${saved && mode === 'saved' ? `<p role="status" tabindex="-1" autofocus><strong>Borrador guardado</strong> · Guardado por ti · ${escape(saved.replace('T',' ').replace('Z',' UTC'))}</p>` : ''}
+    <p>Guardar no publica. El inicio en texto no cambia la fecha verificada.</p>
+    ${invalid ? '<p role="alert" tabindex="-1" autofocus>No se guardaron los cambios. Revisa el motivo y modifica al menos un campo sin vaciarlo. Usa un precio no negativo con punto decimal.</p>' : ''}
+    ${mode === 'edit' ? `<form method="post" action="/admin/" autocomplete="off">
+      ${hidden}<div class="fields">${fields}</div>
+      <label>Motivo del cambio (8 a 1000 caracteres)<textarea name="reason" required minlength="8" maxlength="1000">\n${invalid ? escape(queue.draft.inputReason) : ''}</textarea></label>
+      ${button('save','Guardar borrador')}
+    </form>` : mode === 'preview' ? (queue.decision?.display ? '' : `<dl>${fields}</dl>`) : ''}
+    <form method="post" action="/admin/">
+      ${hidden}<input type="hidden" name="editorial"><input type="hidden" name="quality"><input type="hidden" name="institution">
+      ${mode === 'saved' ? button('preview','Vista previa') : ''}
+      ${mode !== 'edit' ? button('edit','Volver a editar') : ''}
+      ${button('list',mode === 'edit' ? 'Volver a la cola sin guardar' : 'Volver a la cola')}
+    </form>
+    ${mode === 'saved' ? `<div class="fields">${fields}</div>` : ''}
+  </section>`;
+}
+
+function decisionPanel(queue, escape, button) {
+  const item = queue.decision;
+  const back = queue.draft ? '' : `<form method="post" action="/admin/">
+    <input type="hidden" name="view" value="${queue.csrf}">
+    <input type="hidden" name="editorial"><input type="hidden" name="quality"><input type="hidden" name="institution">
+    ${button('list','Volver a la cola')}</form>`;
+  if (item.blocked) return `<p role="alert">No hay una edición verificada para esta decisión.</p>${back}`;
+  if (item.choices) return `<section aria-label="Ediciones publicadas">
+    <h2>¿Qué edición quieres retirar?</h2>
+    <form method="post" action="/admin/" autocomplete="off">
+      <input type="hidden" name="view" value="${queue.csrf}">
+      <input type="hidden" name="editorial" value=""><input type="hidden" name="quality" value="">
+      <input type="hidden" name="institution" value="">
+      <ol>${item.choices.map((ref, i) => `<li>${escape(ref.name)} · ${escape(ref.institution)}
+        ${button('edition:' + i, 'Revisar inicio ' + escape(ref.date) + ' · Revisión ' + ref.revision)}</li>`).join('')}</ol>
+    </form>${back}
+  </section>`;
+  const publish = item.action === 'publish';
+  return `<section aria-label="Decisión editorial">
+    <h2>${publish ? 'Publicar esta revisión' : 'Retirar la edición publicada'}</h2>
+    <p>${escape(item.name)} · ${escape(item.institution)}<br>
+      Inicio ${escape(item.date)} · Revisión ${item.revision}</p>
+    <form method="post" action="/admin/" autocomplete="off">
+      <input type="hidden" name="view" value="${queue.csrf}">
+      ${item.invalid ? '<p role="alert" tabindex="-1" autofocus>Revisa el motivo. Escribe de 8 a 1000 caracteres sin contar los espacios de los extremos.</p>' : ''}
+      <label>Motivo de la decisión (8 a 1000 caracteres)<textarea name="reason" required minlength="8" maxlength="1000">\n${item.invalid ? escape(item.inputReason) : ''}</textarea></label>
+      ${button(item.action, publish ? 'Aprobar y publicar esta edición' : 'Confirmar retiro de esta edición')}
+    </form>${back}
+  </section>`;
+}
+
+function pendingReview(queue) {
+  if (queue === undefined) return '';
+  if (!queue) return '<p role="alert">No se pudo verificar la cola.</p><a href="/admin/">Volver al principio</a>';
+  const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+  const button = (action, label) => `<button type="submit" name="move" value="${action}">${label}</button>`;
+  if (queue.decision) return (queue.draft ? draftPanel(queue, escape, button) : '') + decisionPanel(queue, escape, button);
+  if (queue.draft) return draftPanel(queue, escape, button);
+  const navigation = `<nav aria-label="Páginas">
+    ${queue.number > 1 ? button('previous', 'Anterior') : ''}
+    ${queue.more ? button('next', 'Siguiente') : ''}
+  </nav>`;
+  const start = (queue.number - 1) * 20 + 1;
+  const select = (name, title, choices) => `<label>${title}
+    <select name="${name}">${Object.entries(choices).map(([value, label]) =>
+      `<option value="${value}"${queue.filters[name] === value ? ' selected' : ''}>${escape(label)}</option>`).join('')}
+    </select></label>`;
+  const content = queue.events ? `
+    <input type="hidden" name="editorial"><input type="hidden" name="quality"><input type="hidden" name="institution">
+    <h2>Historial · Página ${queue.number}</h2>
+    ${button('list', 'Volver a la cola')}
+    ${queue.events.length ? `<ol start="${start}">${queue.events.map(event =>
+      `<li><strong>${escape(event.action)}</strong><br>${escape(event.date)}</li>`).join('')}</ol>`
+      : '<p>Sin eventos registrados.</p>'}` : `
+    <h2>Cola editorial</h2>
+    ${queue.notice === 'conflict'
+      ? '<p role="alert" tabindex="-1" autofocus>La revisión o la vigencia cambió. No se aplicó la decisión.</p>'
+      : queue.notice ? `<p role="status" tabindex="-1" autofocus><strong>${queue.notice === 'publish' ? 'Publicación confirmada' : 'Retiro confirmado'}</strong></p>` : ''}
+    <div class="filters">
+      ${select('editorial', 'Estado editorial', { '': 'Todos', ...states })}
+      ${select('quality', 'Calidad', { '': 'Todas', ...grades })}
+      ${select('institution', 'Institución', { '': 'Todas', ...queue.institutions })}
+      ${button('filter', 'Aplicar filtros')}
+    </div>
+    ${queue.restarted ? '<p role="status">La cola cambió. Volvimos a la primera página.</p>' : ''}
+    <p><strong>Total · ${queue.total}</strong>${queue.total ? ` · Página ${queue.number} de ${Math.ceil(queue.total / 20)}` : ''}</p>
+    ${queue.items.length ? `<ol start="${start}">${queue.items.map((item,i) =>
+      `<li><strong>${escape(item.name)}</strong><br>${escape(item.institution)}<br>
+      <small>${states[item.editorial]} · Calidad ${grades[item.quality].toLowerCase()}</small>
+      ${queue.canDraft ? button('open:' + i, 'Abrir curso') : ''}${button('history:' + i, 'Ver historial')}
+      ${queue.canDecide && item.editorial === 'published' ? button('retire:' + i, 'Revisar retiro') : ''}</li>`).join('')}</ol>`
+      : `<p>${queue.filters.editorial === 'pending_review' ? 'No hay cursos pendientes de revisión' : 'No hay cursos'} con estos filtros.</p>`}`;
+  return `<section aria-label="Cola editorial">
+    <form method="post" action="/admin/">
+      <input type="hidden" name="view" value="${queue.csrf}">
+      ${content}${navigation}
+    </form>
+  </section>${queue.inbox ?? ''}`;
+}
+
+export function formPage(action, csrf, role, label, deadline, renew = false, queue, uncertain = false, privateDetail) {
+  if (action === 'logout' && role === 'admin' && queue?.draft?.mode === 'preview'
+      && queue.decision?.action === 'publish' && queue.decision.display && !uncertain) {
+    const controls = pendingReview(queue) + `<form method="post" action="/access/logout">
+      <input type="hidden" name="csrf" value="${csrf}"><button type="submit">Cerrar sesión</button></form>`;
+    return privateDetail(queue.decision.display, controls);
+  }
   const form = forms[action];
   const steps = form.step ? `<div class="steps">
       <span>Paso ${form.step} de 2</span>
@@ -221,7 +374,9 @@ export function formPage(action, csrf, role, label, deadline, renew = false) {
     </form>
     ${renew ? `<noscript>El formulario vence en 5 minutos. Si vence, vuelve al inicio.</noscript>
     <p id="login-notice" role="alert" hidden></p>` : ''}
-    ${action === 'logout' ? '' : back}`, 200, renew);
+    ${uncertain === 'decision' ? '<p role="alert">No se pudo confirmar la decisión. Consulta el historial antes de continuar.</p>' : uncertain ? '<p role="alert">No se pudo confirmar el guardado. Comprueba la versión y el historial antes de editar de nuevo.</p>' : ''}
+    ${action === 'logout' && role === 'admin' ? pendingReview(queue) : ''}
+    ${action === 'logout' ? '' : back}`, queue === null ? 503 : queue?.draft?.mode === 'conflict' || queue?.notice === 'conflict' ? 409 : queue?.draft?.invalid ? 422 : 200, renew);
 }
 
 export function expiredFlow(label) {

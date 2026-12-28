@@ -284,14 +284,27 @@ const course = {
 };
 const institution = {id:'ab78fb85-6ed3-471a-ab33-8b5ff3884701',name:'Centro',slug:'centro'};
 const category = {id:'ab78fb85-6ed3-471a-ab33-8b5ff3884702',name:'Datos'};
-const proof = {
-  course:course.id, edition:'edicion-a', revision:4, round:'ronda-a', start:course.start_date, url:course.url,
+const micros = value => Date.parse(value)*1000;
+const round='dd313942-1dee-4566-99bd-ad3db10ab3b0';
+const grant = {
+  id:course.id, edition:'1', revision:4, start:course.start_date, url:course.url,
   sha256:hash(JSON.stringify([course,institution,category],(_, item)=>item && typeof item==='object' && !Array.isArray(item)
     ? Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b,'en'))) : item)),
-  at:'2026-12-25T10:00:00Z', until:validUntil,
+  route:'courses/centro/programa-a/index.html', zone:'America/Lima', is_mock_data:false,
+  initial:{round,capture:'9fef604d-c082-4fff-a78e-bc2090ad5c27',http:200,rawHash:hash('captura'),
+    at:micros('2026-12-25T09:00:00Z'),until:micros(validUntil)},
+  decision:{round,approval:'44a4236b-f44c-4f8c-9d45-839a0911c97a',digest:hash('revisión'),publication:'approved',
+    at:micros('2026-12-25T10:00:00Z'),until:micros(validUntil)},
 };
-const grant = { ...proof, id:course.id, route:'courses/centro/programa-a/index.html',
-  zone:'America/Lima', is_mock_data:false, fg3:{...proof,http:200}, decision:{...proof,publication:'approved'} };
+const monitor={round:'dd313942-1dee-4566-99bd-ad3db10ab3b1',http:200,matched:true,
+  at:micros('2026-12-25T11:00:00Z'),until:micros(validUntil),course:course.id,
+  edition:grant.edition,revision:grant.revision,url:grant.url,start:grant.start,digest:grant.decision.digest};
+const reader = (entry=grant, latest=null) => async (sql,[ids])=>{
+  assert.match(sql,/catalogo_privado.evidence_current/);
+  assert.deepEqual(ids,[entry.decision.approval]);
+  const {id,edition,revision,start,url,zone,initial,decision}=entry;
+  return [{binding:{id,edition,revision,start,url,zone,initial,decision},projection:[course,institution,category],monitor:latest}];
+};
 
 function freeEnv(approved = []) {
   const permit=JSON.stringify({origin:freeUrl,version:5,since:'2026-12-25T11:00:00Z',until:validUntil,approved});
@@ -426,44 +439,59 @@ test('catálogo vacío autorizado excluye toda ficha y relación, incluso tras l
   await assert.rejects(confirmFree(live,source([pending,course],{status:206}),current.snapshot));
 });
 
-test('solo una edición explícita con decisión y FG3 concordantes',async()=>{
+test('decisión con captura FG2 exacta antes del primer monitor',async()=>{
   const pending={...course,id:'ab78fb85-6ed3-471a-ab33-8b5ff3884703',slug:'idat',start_date:null,start_date_text:'5 de enero'};
-  const result=await readFree(freeEnv([grant]),source([pending,course]),cutoff);
+  const result=await readFree(freeEnv([grant]),source([pending,course]),cutoff,reader());
   assert.deepEqual(result.selected,{courses:[course],institutions:[institution],categories:[category]});
   assert.deepEqual([...result.routes.keys()],[grant.route]);
   for (const change of [
     {is_mock_data:true},{is_mock_data:undefined},{edition:'otra'},{revision:5},{zone:''},
-    {fg3:{...grant.fg3,http:404}},{fg3:{...grant.fg3,until:'2026-12-25T12:00:00Z'}},
-    {fg3:{...grant.fg3,sha256:'a'.repeat(64)}},{decision:{...grant.decision,publication:'draft'}},
+    {initial:undefined,fg3:monitor},{fg3:monitor},{initial:{...grant.initial,http:404}},
+    {initial:{...grant.initial,at:cutoff*1000}},{initial:{...grant.initial,until:cutoff*1000}},
+    {initial:{...grant.initial,rawHash:grant.sha256}},{decision:{...grant.decision,digest:grant.initial.rawHash}},{decision:{...grant.decision,publication:'draft'}},
     {decision:{...grant.decision,round:'otra'}},{route:'courses/centro/otra/index.html'},
-  ]) await assert.rejects(readFree(freeEnv([{...grant,...change}]),source([course]),cutoff));
+  ]) await assert.rejects(readFree(freeEnv([{...grant,...change}]),source([course]),cutoff,reader()));
   for (const rows of [[],[pending],[{...course,start_date:null}],[{...course,price_pen:201}],
     [{...course,category_id:'otra'}],[course,course],[{...course,is_mock_data:true}]]) {
-    await assert.rejects(readFree(freeEnv([grant]),source(rows),cutoff));
+    await assert.rejects(readFree(freeEnv([grant]),source(rows),cutoff,reader()));
   }
-  await assert.rejects(readFree(freeEnv([grant,grant]),source([course]),cutoff));
-  await assert.rejects(readFree(freeEnv([grant]),source([course]),Date.parse(validUntil)));
+  await assert.rejects(readFree(freeEnv([grant,grant]),source([course]),cutoff,reader()));
+  await assert.rejects(readFree(freeEnv([grant]),source([course]),Date.parse(validUntil),reader()));
 });
 
 test('la fecha institucional vence al cambiar el día y el vacío conserva su plazo',async()=>{
   const midnight=Date.parse('2027-01-16T05:00:00Z');
   const until='2027-01-17T05:00:00Z';
-  const live={...grant,fg3:{...grant.fg3,until},decision:{...grant.decision,until}};
+  const live={...grant,initial:{...grant.initial,until:micros(until)},decision:{...grant.decision,until:micros(until)}};
   const options=approved=>{
     const value=JSON.stringify({...JSON.parse(freeEnv().CERT_NUEVA_PERMISO),until,approved});
     return {...freeEnv(),CERT_NUEVA_PERMISO:value,CERT_NUEVA_PERMISO_SHA256:hash(value)};
   };
-  const before=await readFree(options([live]),source([course]),midnight-1);
+  const before=await readFree(options([live]),source([course]),midnight-1,reader(live));
   assert.equal(before.routes.size,1);
   let queries=0;
   await assert.rejects(readFree(options([live]),async()=>{queries++;},midnight),/Ficha sin acreditación/);
   assert.equal(queries,0);
-  const western=await readFree(options([{...live,zone:'America/Los_Angeles'}]),source([course]),midnight);
+  const western=await readFree(options([{...live,zone:'America/Los_Angeles'}]),source([course]),midnight,reader({...live,zone:'America/Los_Angeles'}));
   assert.equal(western.routes.size,1);
-  await assert.rejects(readFree(options([{...live,zone:'Etc/Invalida'}]),source([course]),midnight-1));
+  await assert.rejects(readFree(options([{...live,zone:'Etc/Invalida'}]),source([course]),midnight-1,reader(live)));
   const empty=await readFree(options([]),source([course]),midnight);
   assert.equal(empty.routes.size,0);
   await assert.rejects(readFree(options([]),source([]),Date.parse(until)),/vencido/);
+});
+
+test('vigilancia posterior exige lector, corte completo y la misma revisión vigente',async()=>{
+  const check=query=>readFree(freeEnv([grant]),source([course]),cutoff,query);
+  const first=await check(reader());
+  const next=await check(reader(grant,monitor));
+  assert.notEqual(first.snapshot,next.snapshot);
+  for(const query of [undefined,async()=>[],async()=>{throw Error('privado')},async()=>[{},{}],
+    async()=>{const [row]=await reader()('catalogo_privado.evidence_current',[[grant.decision.approval]]);
+      delete row.monitor;return [row];}]) await assert.rejects(check(query),/privad/);
+  for(const change of [{http:404},{http:410},{http:503},{matched:false},{digest:grant.initial.rawHash},
+    {at:grant.decision.at},{at:cutoff*1000+1},{until:cutoff*1000},{edition:'2'},{revision:5},{round},
+    {url:grant.url+'/'},{start:'2027-01-16'},{course:category.id}])
+    await assert.rejects(check(reader(grant,{...monitor,...change})),/Evidencia privada/);
 });
 
 const detailPath = '/courses/centro/programa-a/';
@@ -475,11 +503,12 @@ const detailId = 'certificacion-' + sha + '-00000000-0000-4000-8000-000000000000
 
 async function detailBank(active, overrides = {}) {
   const until = '2027-01-17T05:00:00Z';
-  const entry = { ...grant, fg3:{...grant.fg3,until:overrides.fg3 || until},
-    decision:{...grant.decision,until:overrides.decision || until} };
+  const entry = { ...grant, initial:{...grant.initial,until:micros(until)},
+    decision:{...grant.decision,until:micros(overrides.decision || until)} };
   const permit = JSON.stringify({ ...JSON.parse(freeEnv().CERT_NUEVA_PERMISO), until:overrides.permit || until, approved:active?[entry]:[] });
   const config = { ...freeEnv(), CERT_NUEVA_PERMISO:permit, CERT_NUEVA_PERMISO_SHA256:hash(permit) };
-  const catalog = await readFree(config,source([course]),cutoff);
+  const catalog = await readFree(config,source([course]),cutoff,
+    reader(entry,overrides.fg3 ? {...monitor,until:micros(overrides.fg3)} : null));
   const files = new Map([
     ['index.html',Buffer.from('portada')], ['index.txt',Buffer.from('hidratación')],
     ['__next._full.txt',Buffer.from('datos')], ['__next.__PAGE__.txt',Buffer.from('página')],
@@ -769,4 +798,26 @@ test('un 503 conserva IDs y solo un catálogo confirmado retira A o vacía la se
   const missing=await empty.handler.fetch(new Request(hosts[2]+detailPath),empty.runtime);
   runInNewContext((await missing.text()).match(/<script>([\s\S]+?)<\/script>/)[1],page.world);
   assert.equal(page.storage.has('StudIAMatch_compare_list'),false);
+});
+
+test('Worker generado vincula la referencia al permiso, cierra sin puerto y al vencer',async()=>{
+  const {handler,runtime,state,manifest}=await detailBank(true);
+  const origin='https://certificacion.studiamatch.com';
+  const [tag]=Object.keys(manifest.offers);
+  const call=(reference=tag,site=origin)=>handler.fetch(new Request(site+'/api/informacion',{
+    method:'POST',headers:{origin,'Content-Type':'application/json','CF-Connecting-IP':'127.0.0.1'},
+    body:JSON.stringify({email:'consulta@example.invalid',consent:'informacion-v1',reference})}),runtime);
+  assert.equal((await call()).status,503);
+  let records=0;
+  Object.assign(runtime,{RESEND_API_KEY:'ejemplo-local',INFORMATION_FROM:'aviso@example.invalid',
+    INFORMATION_ADMIN:'admin@example.invalid',INFORMATION:{quota:()=>true,
+      record:({offer,id})=>{records++;assert.equal(offer.reference,tag);return id;},claim:()=>null,finish:()=>{}}});
+  assert.equal((await call(tag,'https://otro.invalid')).status,403);
+  assert.equal((await call('e'.repeat(64))).status,409);
+  assert.equal((await call()).status,201);
+  runtime.INFORMATION.quota=()=>{state.now=manifest.lease.deadline;return true;};
+  assert.equal((await call()).status,409);
+  assert.equal((await call()).status,409);
+  assert.equal(records,1);
+  assert.equal(state.calls,0);
 });

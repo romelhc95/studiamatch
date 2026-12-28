@@ -9,7 +9,7 @@ export default function TerminosPage() {
   return (
     <div className="section-spacing max-w-3xl mx-auto px-6">
       <h1 className="text-3xl font-bold text-slate-800 mb-6">Términos de Uso</h1>
-      <p className="text-slate-600 mb-4">Última actualización: mayo 2026</p>
+      <p className="text-slate-600 mb-4">Solicitar información permite que un asesor te contacte sobre el programa. La solicitud es gratuita y no reserva una plaza ni formaliza una inscripción.</p>
 
       <section className="mb-8">
         <h2 className="text-xl font-semibold text-slate-700 mb-3">1. Aceptación de los términos</h2>

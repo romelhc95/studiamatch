@@ -2,6 +2,9 @@ import { AuthClient, type SupabaseClient } from '@supabase/supabase-js';
 import { supabaseAdapter, type SignedRolePort } from '../supabase-adapter.js';
 import { createAccess } from './access.mjs';
 import { certificationTarget, productionTarget } from './targets.mjs';
+import type { DecisionPort } from './decision.js';
+import { readQueue, type QueueOperation, type QueueRequest } from './queue.js';
+import { informationQueue } from './information-queue.mjs';
 import { adminSessionPort } from './session.mjs';
 
 type Target = typeof certificationTarget | typeof productionTarget;
@@ -90,7 +93,7 @@ export function trustedQuotaIp(request: Request) {
 }
 
 type QuotaKey = { kind: 'login-ip'; ip: string; email: string }
-  | { kind: 'mfa' | 'rpc-read'; subject: string };
+  | { kind: 'mfa' | 'rpc-read' | 'rpc-write'; subject: string };
 
 async function checkQuota(settings: Config, key: QuotaKey): Promise<true | Response> {
   const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' };
@@ -139,51 +142,64 @@ export async function configured(env: Settings, target: Target = certificationTa
   return Boolean(settings && await valid(settings) && Date.now() < settings.expires);
 }
 
+type Auth = SupabaseClient['auth'];
+type Current = () => boolean;
+
+// Names and arguments come exclusively from the role and queue readers.
+async function signedOperation(settings: Config, transport: Transport, auth: Auth,
+  subject: string, current: Current, operation: typeof roleName | QueueOperation | 'admin_update_course', args: object = {}) {
+  if (!current()) return null;
+  if (!subjectId.test(subject) || Date.now() >= settings.expires) return null;
+  const { data, error } = await auth.getSession();
+  const session = data?.session;
+  if (error !== null || session?.user?.id !== subject || !session.access_token
+      || !session.expires_at || session.expires_at * 1000 <= Date.now()) return null;
+  // Check the actual token carried by this request, including after any SDK refresh.
+  const verified = await auth.getUser(session.access_token);
+  if (verified.error !== null || verified.data?.user?.id !== subject) return null;
+  const assurance = await auth.mfa.getAuthenticatorAssuranceLevel(session.access_token);
+  if (assurance.error !== null || assurance.data?.currentLevel !== 'aal2'
+      || !current()) return null;
+  const write = operation === 'admin_update_course';
+  const quota = await checkQuota(settings, { kind: write ? 'rpc-write' : 'rpc-read', subject });
+  if (quota !== true || !current()) return null;
+
+  // Recheck after waiting for write admission, before dispatching the single mutation.
+  if (write && await signedOperation(settings, transport, auth, subject, current, roleName) !== 'admin') return null;
+  const issued = String(Math.floor(Date.now() / 1000));
+  const nonce = crypto.randomUUID();
+  const endpoint = [settings.target.project, 'POST', 'admin_signed_rpc'];
+  const actor = [subject, issued, nonce, settings.keyId];
+  const payload = JSON.stringify(args);
+  const [signature, payloadSignature] = await Promise.all([
+    hmac(settings.signing, ['studiamatch-admin-rpc-v1', ...endpoint, ...actor].join('\n')),
+    hmac(settings.signing, ['studiamatch-admin-rpc-payload-v1', ...endpoint,
+      operation, ...actor, payload].join('\n')),
+  ]);
+  if (!current() || Date.now() >= settings.expires || session.expires_at * 1000 <= Date.now()) return null;
+  const response = await transport(new Request(settings.endpoint + '/rest/v1/rpc/admin_signed_rpc', {
+    method: 'POST', redirect: 'error', cache: 'no-store',
+    headers: {
+      apikey: settings.apiKey, Authorization: 'Bearer ' + session.access_token,
+      'Content-Type': 'application/json',
+      'x-studiamatch-admin-rpc-key-id': settings.keyId,
+      'x-studiamatch-admin-rpc-actor': subject,
+      'x-studiamatch-admin-rpc-issued-at': issued,
+      'x-studiamatch-admin-rpc-nonce': nonce,
+      'x-studiamatch-admin-rpc-signature': signature,
+      'x-studiamatch-admin-rpc-payload-signature': payloadSignature,
+    },
+    body: JSON.stringify({ p_rpc_name: operation, p_args: args, p_signed_payload: payload }),
+  }));
+  if (response.status !== 200 || response.redirected) return null;
+  const body: unknown = await response.json();
+  return current() && Date.now() < settings.expires && Date.now() < session.expires_at * 1000 ? body : null;
+}
+
 function signedRole(settings: Config, transport: Transport): SignedRolePort {
   return async ({ auth, subject, requestId, current }) => {
     const operation = roleName;
-    const args = {};
-    if (!subjectId.test(subject) || Date.now() >= settings.expires) return null;
-    const { data, error } = await auth.getSession();
-    const session = data?.session;
-    if (error !== null || session?.user?.id !== subject || !session.access_token
-        || !session.expires_at || session.expires_at * 1000 <= Date.now()) return null;
-    // Check the actual token carried by this request, including after any SDK refresh.
-    const verified = await auth.getUser(session.access_token);
-    if (verified.error !== null || verified.data?.user?.id !== subject) return null;
-    const assurance = await auth.mfa.getAuthenticatorAssuranceLevel(session.access_token);
-    if (assurance.error !== null || assurance.data?.currentLevel !== 'aal2'
-        || !current()) return null;
-    const quota = await checkQuota(settings, { kind: 'rpc-read', subject });
-    if (quota !== true || !current()) return null;
-
-    const issued = String(Math.floor(Date.now() / 1000));
-    const nonce = crypto.randomUUID();
-    const endpoint = [settings.target.project, 'POST', 'admin_signed_rpc'];
-    const actor = [subject, issued, nonce, settings.keyId];
-    const payload = JSON.stringify(args);
-    const [signature, payloadSignature] = await Promise.all([
-      hmac(settings.signing, ['studiamatch-admin-rpc-v1', ...endpoint, ...actor].join('\n')),
-      hmac(settings.signing, ['studiamatch-admin-rpc-payload-v1', ...endpoint,
-        operation, ...actor, payload].join('\n')),
-    ]);
-    if (!current() || Date.now() >= settings.expires || session.expires_at * 1000 <= Date.now()) return null;
-    const response = await transport(new Request(settings.endpoint + '/rest/v1/rpc/admin_signed_rpc', {
-      method: 'POST', redirect: 'error', cache: 'no-store',
-      headers: {
-        apikey: settings.apiKey, Authorization: 'Bearer ' + session.access_token,
-        'Content-Type': 'application/json',
-        'x-studiamatch-admin-rpc-key-id': settings.keyId,
-        'x-studiamatch-admin-rpc-actor': subject,
-        'x-studiamatch-admin-rpc-issued-at': issued,
-        'x-studiamatch-admin-rpc-nonce': nonce,
-        'x-studiamatch-admin-rpc-signature': signature,
-        'x-studiamatch-admin-rpc-payload-signature': payloadSignature,
-      },
-      body: JSON.stringify({ p_rpc_name: operation, p_args: args, p_signed_payload: payload }),
-    }));
-    if (response.status !== 200 || response.redirected) return null;
-    const role = await response.json();
+    const role = await signedOperation(settings, transport, auth, subject, current, operation);
     if (role !== 'admin' || !current() || Date.now() >= settings.expires) return null;
     return { operation, subject, requestId, signature: 'verified',
       quota: { subject, status: 'consumed' }, role };
@@ -294,13 +310,44 @@ type FirstForm = {
   take(binding: string): number | null;
   flush(): Promise<void>;
 };
-export function createCertificationAccess(env: Settings, transport: Transport = request => fetch(request), owner?: Owner,
-  target: Target = certificationTarget, firstForm?: FirstForm) {
+type Editorial = {
+  decisions: DecisionPort;
+  privateDetail: (display: unknown, controls: string) => Response;
+  pendingContacts?: (project: string, subject: string) => Promise<unknown>;
+};
+export function createCertificationAccess(env: Settings, injected?: Transport, owner?: Owner,
+  target: Target = certificationTarget, firstForm?: FirstForm, editorial?: Editorial) {
+  const transport: Transport = injected ?? (request => fetch(request));
+  const editor = owner && target.origin === certificationTarget.origin && target.project === certificationTarget.project
+    && typeof injected === 'function' ? editorial : undefined;
   const settings = config(env, target);
   if (!settings || typeof transport !== 'function') {
     return async (_request: Request) => new Response(null, { status: 503, headers: { 'Cache-Control': 'no-store' } });
   }
-  const adapter = supabaseAdapter(() => authClient(settings, transport), signedRole(settings, transport));
+  const adapter = supabaseAdapter(() => authClient(settings, transport), signedRole(settings, transport),
+    editor ? async (auth, subject, current, request: QueueRequest) => {
+      const result = await readQueue((operation, args) => signedOperation(settings, transport, auth, subject, current, operation, args),
+        // Both deployed entry points leave drafts disabled. No request or environment flag opts in.
+        request, args => signedOperation(settings, transport, auth, subject, current, 'admin_update_course', args),
+        // A course-only RPC cannot check edition and revision atomically.
+        // No deployed handler supplies this private transaction port.
+        async command => {
+          const kind = 'confirm' in command ? 'rpc-write' : 'rpc-read';
+          if (!current() || await checkQuota(settings, { kind, subject }) !== true || !current()) return null;
+          if (await signedOperation(settings, transport, auth, subject, current, roleName) !== 'admin'
+              || !current() || Date.now() >= settings.expires) return null;
+          const result = await editor.decisions(target.project, subject, command);
+          return current() && Date.now() < settings.expires ? result : null;
+        });
+      // Only the initial panel read, never the state retained for the next form.
+      const contacts = editor.pendingContacts;
+      if (!contacts || request.form || !result) return result;
+      const authorize = async () =>
+        await signedOperation(settings, transport, auth, subject, current, roleName) === 'admin' && current()
+          ? { role: 'admin', aal: 'aal2', subject, session: auth } : null;
+      const inbox = await informationQueue(authorize, () => contacts(target.project, subject));
+      return { ...result, view: { ...result.view, inbox } };
+    } : undefined);
   const admission = (trustedIp?: string) => ({
     login(request: Request, email: string) {
       const ip = owner ? trustedIp : trustedQuotaIp(request);
@@ -316,7 +363,7 @@ export function createCertificationAccess(env: Settings, transport: Transport = 
   });
   const ports = {
     now: Date.now, expectedOrigin: target.origin, label: target.label,
-    transaction: flowStore(), firstForm, provider: custody(settings.session), adapter,
+    transaction: flowStore(), firstForm, privateDetail: editor?.privateDetail, provider: custody(settings.session), adapter,
     sessionPort: owner ? () => owner : adminSessionPort(settings.namespace),
   };
   return async (request: Request, context?: { waitUntil: (job: Promise<boolean>) => void }, trustedIp?: string, replacement = false) => {

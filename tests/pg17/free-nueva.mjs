@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { lstatSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { bundlePath, inspectBundle, inspectHistory, nativeRoot } from '../../db/free-nueva.mjs';
-import { privateSQL, receiptSQL } from '../../db/free-nueva/perfiles.mjs';
+import { privateSQL, receiptSQL, inventorySQL } from '../../db/free-nueva/perfiles.mjs';
+import { displayCourse } from '../../web/src/lib/catalog-h2.cjs';
+import { evidenceSQL } from '../../web/scripts/evidencia-certificacion.mjs';
 import { plan } from '../../web/scripts/migraciones.mjs';
 
 const host = process.env.PGHOST;
@@ -27,7 +30,7 @@ const read = path => readFileSync('../../'+path, 'utf8');
 const files = readdirSync('../../db',{recursive:true}).filter(p=>lstatSync('../../db/'+p).isFile()).map(p=>'db/'+p);
 const base = 'db/free-nueva/';
 const versions = inspectBundle(files,read);
-assert.equal(versions.length,5);
+assert.equal(versions.length,6);
 const file = row => nativeRoot + 'migrations/' + row.version + '_' + row.name + '.sql';
 assert.deepEqual(plan(files,read),JSON.parse(read('db/migraciones.json')).migrations);
 for (const path of files.filter(bundlePath)) {
@@ -98,6 +101,7 @@ const observation = `
     ) END AS data
   ), layout AS (
     SELECT json_build_object('names',coalesce(json_agg(oid::regclass::text ORDER BY oid::regclass::text COLLATE "C"),'[]'),
+      'inventory',CASE WHEN count(*)>=7 THEN ${inventorySQL} END,
       'tables',count(*),'forced',count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity),
       'admin',(SELECT data FROM admin),
       'anonMarker',EXISTS (SELECT FROM pg_class m WHERE m.oid=to_regclass('public.studiamatch_version_certificacion')
@@ -137,9 +141,9 @@ const observe = () => sql(`BEGIN READ ONLY;
 function applyNext(row, fault=false, native004=false) {
   assert.equal(inspect().pending[0],row.version);
   const text=read(file(row));
-  const native=row===versions[3] || row===versions[4];
+  const native=versions.indexOf(row)>=3;
   assert.ok((native ? text.startsWith('DO $certificacion$') : text.endsWith('COMMIT;\n')) && !text.includes('$history$'));
-  const recorded=native004 && row===versions[3] ? text.slice(0,-2) : text;
+  const recorded=native004 && native ? text.slice(0,-2) : text;
   const txn=(native ? 'BEGIN;\n'+text : text.slice(0,-8))+`
     INSERT INTO supabase_migrations.schema_migrations(version,name,statements)
       VALUES ('${row.version}','${row.name}',ARRAY[$history$${recorded}$history$]);
@@ -297,7 +301,7 @@ function copy002(name) {
   assert.deepEqual(snapshot(),exact);
 }
 copy002('version_lab');
-const [marker,privateVersion]=versions.slice(3);
+const [marker,privateVersion,flow]=versions.slice(3);
 const initial=observe();
 applyNext(marker,true);
 assert.equal(observe(),initial);
@@ -312,7 +316,7 @@ assert.deepEqual(snapshot(),exact);
 applyNext(marker);
 const ready=snapshot();
 assert.deepEqual(ready.history.slice(0,3),exact.history);
-assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version]});
+assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version,flow.version]});
 assert.deepEqual(ready.layout.admin,exact.layout.admin);
 assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
   SELECT version FROM public.studiamatch_version_certificacion;
@@ -327,7 +331,7 @@ assert.equal(sql(`SELECT has_table_privilege('anon','public.studiamatch_version_
 denied('SET ROLE authenticated; SELECT * FROM public.studiamatch_version_certificacion;','42501');
 const committed=observe();
 assert.throws(()=>applyNext(marker));
-assert.deepEqual(inspect().pending,[privateVersion.version]);
+assert.deepEqual(inspect().pending,[privateVersion.version,flow.version]);
 assert.equal(observe(),committed);
 assert.throws(()=>inspect(modified('REVOKE SELECT ON public.studiamatch_version_certificacion FROM anon;',false)));
 assert.throws(()=>inspect(modified(`CREATE OR REPLACE VIEW public.studiamatch_version_certificacion
@@ -337,13 +341,16 @@ assert.deepEqual(snapshot(),ready);
 applyNext(privateVersion,true);
 assert.deepEqual(snapshot(),ready);
 applyNext(privateVersion);
-assert.equal(inspect().state,'exact');
 const template005=snapshot();
+assert.deepEqual(inspect(),{state:'partial',count:5,pending:[flow.version]});
+applyNext(flow);
+const template006=snapshot();
+assert.equal(inspect().state,'exact');
 copy002('replay_lab');
 applyNext(marker,false,true);
 const registered=snapshot();
 assert.equal(registered.history[3].bytes,3838);
-assert.deepEqual(inspect(registered).pending,[privateVersion.version]);
+assert.deepEqual(inspect(registered).pending,[privateVersion.version,flow.version]);
 for (const patch of [{bytes:3839},{sha256:sha(read(file(marker)).slice(0,-1))},{statements:2}]) {
   const obs=structuredClone(registered);
   Object.assign(obs.history[3],patch);
@@ -353,65 +360,122 @@ const frozen004=observe();
 denied(`BEGIN; UPDATE supabase_migrations.schema_migrations SET statements[1]=statements[1]||' ' WHERE version='${marker.version}';
  ${read(file(privateVersion))}`,'Historial previo incompatible');
 assert.equal(observe(),frozen004);
-applyNext(privateVersion);
-const installed=snapshot();
-assert.deepEqual(installed.history.slice(0,4),registered.history);
-assert.deepEqual(installed.layout,template005.layout);
-assert.deepEqual(inspect(),{state:'exact',count:5,pending:[]});
-assert.throws(()=>applyNext(privateVersion));
-assert.equal(sql('BEGIN READ ONLY; SET LOCAL ROLE anon; SELECT version FROM public.studiamatch_version_certificacion; ROLLBACK;'),privateVersion.version);
-console.log('OK 004 archivo y sentencia de 3838 bytes, deriva bloqueada, 005 solo una vez, versión anon',privateVersion.version);
-
-// 002 instalada sin editar. Simular el contexto de PostgREST en esta base desechable.
-// Ningún alta o nonce sobrevive al ROLLBACK.
-{
-  const project='qulwlgpjoqkkwzinqsjh';
-  const key=randomBytes(32).toString('hex');
-  const actor=randomUUID(), nonce=randomUUID(), kid='local';
-  const issued=String(Math.floor(Date.now()/1000));
-  const sign=parts=>createHmac('sha256',key).update(parts.join('\n')).digest('hex');
-  const endpoint=[project,'POST','admin_signed_rpc'], suffix=[actor,issued,nonce,kid];
-  const operation='admin_current_user_role';
-  const headers={
-    'x-studiamatch-admin-rpc-actor':actor, 'x-studiamatch-admin-rpc-key-id':kid,
-    'x-studiamatch-admin-rpc-issued-at':issued, 'x-studiamatch-admin-rpc-nonce':nonce,
-    'x-studiamatch-admin-rpc-signature':sign(['studiamatch-admin-rpc-v1',...endpoint,...suffix]),
-    'x-studiamatch-admin-rpc-payload-signature':sign(['studiamatch-admin-rpc-payload-v1',...endpoint,operation,...suffix,'{}']),
-  };
-  const role=(iss=project,aal='aal2')=>`
-    SET LOCAL request.jwt.claims='${JSON.stringify({sub:actor,aal,role:'authenticated',
-      iss:'https://'+iss+'.supabase.co/auth/v1',exp:Number(issued)+300})}';
-    SELECT coalesce(to_json(public.admin_signed_rpc('${operation}','{}'::jsonb,'{}'))::text,'null');`;
-  const input=`BEGIN;
-    INSERT INTO auth.users(id) VALUES ('${actor}');
-    INSERT INTO admin_privado.memberships(user_id,active,account_status,role) VALUES ('${actor}',true,'ready','admin');
-    INSERT INTO admin_privado.signing_keys(key_id,project_ref,secret,created_at,valid_until)
-      VALUES ('${kid}','${project}','${key}',to_timestamp(${issued})-interval '1 second',clock_timestamp()+interval '5 minutes');
-    SET LOCAL SESSION AUTHORIZATION authenticator;
-    SET LOCAL ROLE authenticated;
-    SET LOCAL request.method='POST';
-    SET LOCAL request.headers='${JSON.stringify(headers)}';
-    ${role('aqrldlmlszjtgpqiegaa')}
-    ${role(project,'aal1')}
-    ${role()}
-    ${role()}
-    ROLLBACK;`;
-  const result=execFileSync('/usr/lib/postgresql/17/bin/psql',
-    ['-X','-w','-qAt','-d',database,'-U','supabase_admin','-v','ON_ERROR_STOP=1'],
-    {input,timeout:10000,encoding:'utf8',stdio:['pipe','pipe','pipe']});
-  assert.deepEqual(result.trim().split('\n').map(line=>JSON.parse(line)),[null,null,'admin',null]);
-  assert.equal(sql(`SELECT (SELECT count(*) FROM admin_privado.memberships),
-    (SELECT count(*) FROM admin_privado.signing_keys),(SELECT count(*) FROM admin_privado.used_nonces);`),'0|0|0');
-  console.log('OK 005 con RPC 002, origen anterior y AAL1 denegados, doble firma AAL2 admin escalar, repetición denegada, rollback');
+applyNext(privateVersion,false,true);
+const frozen005=observe();
+const counters=()=>sql(`SELECT count(*) FROM pg_attribute WHERE attrelid='catalogo_privado.courses'::regclass
+  AND attname IN ('view_count','comparison_count') AND NOT attisdropped`);
+assert.equal(counters(),'2');
+function ownerChange(sqlText) {
+  return `GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+    SET LOCAL ROLE sm_catalog_owner; ${sqlText}
+    SET LOCAL ROLE NONE; REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;`;
 }
+for (const [change,why] of [
+  [ownerChange(`CREATE POLICY temporal ON catalogo_privado.categories FOR INSERT TO sm_catalog_owner WITH CHECK (true);
+    INSERT INTO catalogo_privado.categories VALUES(gen_random_uuid(),'Sintética');
+    DROP POLICY temporal ON catalogo_privado.categories;`),'las siete tablas vacías'],
+  ['CREATE TEMP VIEW dependiente AS SELECT view_count,comparison_count FROM catalogo_privado.courses;',
+    'Contadores con dependencias'],
+  [ownerChange('ALTER TABLE catalogo_privado.courses ALTER COLUMN view_count SET DEFAULT 101;'),
+    'Inventario privado incompatible'],
+  [ownerChange('GRANT SELECT ON catalogo_privado.institutions TO anon;'),'Inventario privado incompatible'],
+  [`UPDATE supabase_migrations.schema_migrations SET statements[1]=statements[1]||' ' WHERE version='${privateVersion.version}';`,
+    'Historial previo incompatible'],
+]) {
+  denied(`BEGIN; ${change} ${read(file(flow))}`,why);
+  assert.equal(observe(),frozen005);
+}
+
+assert.deepEqual(snapshot().layout,template005.layout);
+denied(`BEGIN; ${read(file(flow)).replace('  CREATE TABLE admin_privado.access_audit',
+  "  RAISE EXCEPTION 'Fallo tras retiro de columnas'; CREATE TABLE admin_privado.access_audit")}`,'Fallo tras retiro de columnas');
+assert.equal(counters(),'2');
+assert.equal(observe(),frozen005);
+applyNext(flow,true);
+assert.equal(counters(),'2');
+assert.equal(observe(),frozen005);
+assert.deepEqual(inspect().pending,[flow.version]);
+const early=profileCut();
+denied(privateSQL(early,sha(early)),'Carga privada rechazada');
+assert.equal(JSON.parse(sql(receiptSQL(sha(early)))).verified,false);
+assert.equal(sql('SELECT version FROM public.studiamatch_version_certificacion'),privateVersion.version);
+console.log('OK 005 guardas de vacío, privilegios e historial, 006 fallida conserva 005 y bloquea carga y recibo');
+assert.equal(observe(),frozen005);
+applyNext(flow,false,true);
+const installed=snapshot();
+assert.equal(counters(),'0');
+assert.deepEqual(template005.layout.admin,exact.layout.admin);
+for(const [base,other] of [[template005,installed],[installed,template005]]) {
+  const swapped=structuredClone(base);
+  swapped.layout.admin=other.layout.admin;
+  assert.throws(()=>inspect(swapped));
+}
+for (const mutation of [
+  "ALTER POLICY audit_emit ON admin_privado.access_audit WITH CHECK(true);",
+  "ALTER TABLE admin_privado.memberships DISABLE TRIGGER verify_parent;",
+  "ALTER TABLE admin_privado.memberships DISABLE TRIGGER z_record_parent;",
+  "GRANT EXECUTE ON FUNCTION admin_privado.record_cascade() TO authenticated;",
+]) {
+  const drift=modified(mutation);
+  assert.notEqual(drift.layout.inventory,installed.layout.inventory);
+  assert.throws(()=>inspect(drift));
+}
+assert.deepEqual(snapshot(),installed);
+console.log('CA4 contratos 002–005 y 006 separados, rechazadas deriva de política, concesión y ambos disparadores');
+function fields(expected) {
+  const columns=sql(`SELECT n.nspname,c.relname,a.attnum,a.attname,format_type(a.atttypid,a.atttypmod),NOT a.attnotnull
+    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+    JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid
+    WHERE n.nspname IN ('catalogo_privado','admin_privado') AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
+    ORDER BY n.nspname COLLATE "C",c.relname COLLATE "C",a.attnum`).split('\n');
+  assert.equal(columns.length,expected);
+  for(const field of ['roi_months','expected_monthly_salary']) {
+    assert.ok(columns.some(row=>row.includes('|courses|') && row.includes('|'+field+'|')));
+  }
+  console.log('Inventario PG17',JSON.stringify(columns));
+}
+fields(241);
+console.log('OK contadores privados, deriva y dependencia rechazadas, rollback conserva ambos y 006 deja 241 campos');
+assert.deepEqual(installed.history.slice(0,4),registered.history);
+assert.deepEqual(installed.layout,template006.layout);
+assert.deepEqual(inspect(),{state:'exact',count:6,pending:[]});
+assert.throws(()=>applyNext(privateVersion));
+assert.throws(()=>applyNext(flow));
+assert.equal(sql(`SELECT count(*) FROM pg_proc p CROSS JOIN pg_roles r
+  WHERE pronamespace='catalogo_privado'::regnamespace AND r.rolname IN
+    ('anon','authenticated','service_role','authenticator','supabase_storage_admin','supabase_realtime_admin')
+    AND (p.prosecdef OR has_function_privilege(r.oid,p.oid,'EXECUTE'))`),'0');
+assert.equal(installed.layout.names.length,24);
+const inventory=sql(`SELECT c.relnamespace::regnamespace::text,c.relname,c.relowner::regrole::text,
+    c.relrowsecurity AND c.relforcerowsecurity
+    FROM pg_class c WHERE c.relnamespace IN ('catalogo_privado'::regnamespace,'admin_privado'::regnamespace)
+    AND relkind='r' ORDER BY c.relnamespace::regnamespace::text COLLATE "C",c.relname COLLATE "C";`);
+assert.deepEqual(inventory.split('\n'),installed.layout.names.map(name=>
+  name.replace('.','|')+'|'+(name.startsWith('admin_privado.')?'sm_admin_reader':'sm_catalog_owner')+'|t'));
+assert.equal(sql(`SELECT count(*) FROM pg_proc WHERE pronamespace='catalogo_privado'::regnamespace
+  AND NOT prosecdef AND NOT has_function_privilege('sm_admin_reader',oid,'EXECUTE')`),'14');
+assert.equal(sql(`SELECT has_schema_privilege('sm_admin_reader','catalogo_privado','USAGE')
+  OR has_table_privilege('sm_admin_reader','catalogo_privado.decision','REFERENCES')
+  OR has_schema_privilege('sm_catalog_owner','admin_privado','USAGE')`),'f');
+console.log('Inventario 006, SHA-256',installed.layout.inventory,'\n'+inventory);
+for (const name of installed.layout.names) {
+  assert.equal(sql('SELECT count(*) FROM '+name),'0',name);
+}
+assert.equal(sql('BEGIN READ ONLY; SET LOCAL ROLE anon; SELECT version FROM public.studiamatch_version_certificacion; ROLLBACK;'),flow.version);
+console.log('OK 004 archivo y sentencia de 3838 bytes, deriva bloqueada, 005 y 006, rollback, bloqueo previo y versión anon',flow.version);
+
+// Probar el operador sin poblar la instalación que recibe los 28 pares.
+execFileSync('/usr/lib/postgresql/17/bin/createdb',
+  ['-w','-U','supabase_admin','-T',database,'-O','postgres','access_lab'],{timeout:15000});
+await import('./ca4.mjs');
+assert.deepEqual(snapshot(),installed);
 
 // El corte se genera exclusivamente en PG17 con material ficticio y UUID estables.
 function profileCut(label='Perfil') {
   return sql(`WITH src AS (SELECT n,md5('laboratorio'||n)::uuid id FROM generate_series(1,28) n)
     SELECT jsonb_build_object(
       'institutions',jsonb_agg(jsonb_build_object('id',id,'name','${label} '||n,'slug','ejemplo-'||n,
-        'website_url','https://ejemplo.invalid/'||n,'official_website',NULL,'type','Otro',
-        'region',CASE WHEN n>17 THEN 'Centro' END) ORDER BY id),
+        'website_url','https://ejemplo.invalid/'||n) ORDER BY id),
       'profiles',jsonb_agg(jsonb_build_object(
         'institution_id',id,'site_type','ensayo','discovery_mode','manual',
         'seed_urls',CASE WHEN n<=19 THEN (SELECT jsonb_agg('https://ejemplo.invalid/'||n||'/'||k ORDER BY k)
@@ -423,16 +487,18 @@ function profileCut(label='Perfil') {
         'section_mode_map','{}'::jsonb,'section_course_type_map','{}'::jsonb,
         'title_prefix_removals','[]'::jsonb,'title_split_separators','[]'::jsonb,
         'price_regex',CASE WHEN n>24 THEN '[0-9]+' END,'duration_regex',CASE WHEN n>24 THEN 'horas' END,
-        'max_courses_per_run',100,'allowed_url_patterns','[]'::jsonb,'max_consecutive_errors',3,
-        'noise_patterns','[]'::jsonb,'field_selectors','{"description_long":".texto","description":".principal"}'::jsonb,
-        'label_selectors','{"description_label":".etiqueta"}'::jsonb,
-        'url_type_rules','[]'::jsonb,'extraction_transforms','{}'::jsonb,
-        'extraction_confidence','{"titulo":0.9500,"description":"alta"}'::jsonb) ORDER BY id)) FROM src;`);
+        'max_courses_per_run',100,'allowed_url_patterns','[]'::jsonb,
+        'noise_patterns','[]'::jsonb,'field_selectors','{"description_long":".texto","description":".principal","price":{"selector":".precio","transform":"price_to_float","confidence":"alta"}}'::jsonb,
+        'label_selectors','{"description_label":".etiqueta","Costo":{"container":".importe","field":"price","transform":"price_to_float","confidence":"media"}}'::jsonb,
+        'url_type_rules','[]'::jsonb) ORDER BY id)) FROM src;`);
 }
-// Igual volumen en bytes que el corte acreditado, sin transportar su contenido.
-const small=profileCut();
-const raw=small.replace('".principal"','".principal'+'a'.repeat(61930-Buffer.byteLength(small))+'"');
-assert.equal(Buffer.byteLength(raw),61930);
+// Corte canónico exclusivamente sintético, independiente del lote de destino.
+const raw=profileCut();
+assert.equal(Buffer.byteLength(raw),61520);
+assert.equal(sha(raw),'283045ddb91ba66d2451350aa662adc80de3d903bc1b924bd6db55ade85e0c16');
+const synthetic=JSON.parse(raw);
+assert.ok(synthetic.institutions.every(i=>Object.keys(i).length===4));
+assert.ok(synthetic.profiles.every(p=>Object.keys(p).length===25));
 const pin=sha(raw);
 const invalid=[
   d=>{d.staging=[];}, d=>{d.courses=[];}, d=>{d.categories=[];}, d=>{d.users=[];},
@@ -442,11 +508,17 @@ const invalid=[
   (_,i,p)=>{p.detail_wait_ms=2**31;}, (_,i,p)=>{p.catalog_max_pages=1.5;},
   (_,i,p)=>{p.notes='ensayo';}, (_,i,p)=>{p.seed_urls=null;}, (_,i,p)=>{delete p.price_regex;},
   (_,i,p)=>{p.exclusion_patterns='valor';}, (_,i,p)=>{p.field_defaults={contact_email:null};},
+  (_,i)=>{i.type='Otro';}, (_,i)=>{i.region=null;}, (_,i,p)=>{p.max_consecutive_errors=5;},
+  (_,i,p)=>{p.extraction_confidence={};}, (_,i,p)=>{p.extraction_transforms={};},
+  (d,i,p)=>{Object.assign(i,{official_website:null,type:'Otro',region:null});
+    Object.assign(p,{max_consecutive_errors:5,extraction_transforms:{},extraction_confidence:{}});},
+  (_,i,p)=>{p.field_selectors.price.contact_email=null;}, (_,i,p)=>{p.label_selectors.Costo.captcha=true;},
+  (_,i,p)=>{p.field_selectors.price.transform='javascript:';}, (_,i,p)=>{p.label_selectors.Costo.confidence='x@ejemplo.invalid';},
   (_,i,p)=>{p.extraction_transforms={script:'texto'};}, (_,i,p)=>{p.url_type_rules=[{proxy:true}];},
   (_,i,p)=>{p.field_selectors={campo:'<script></script>'};}, d=>{d.profiles.pop();},
   d=>{d.institutions.reverse();}, d=>{d.profiles.reverse();}, d=>{d.profiles.forEach(p=>p.seed_urls=[]);},
 ];
-for (const [field,name] of [['field_selectors','description'],['label_selectors','description_label'],['extraction_confidence','description']]) {
+for (const [field,name] of [['field_selectors','description'],['label_selectors','description_label']]) {
   invalid.push((_,i,p)=>{p[field][name]='<script>texto</script>';},
     (_,i,p)=>{p[field][name]={script:'texto'};},(_,i,p)=>{p[field].script='texto';});
 }
@@ -465,7 +537,7 @@ assert.equal(sql(`SELECT count(*), count(*) FILTER(WHERE atttypid='jsonb'::regty
     count(*) FILTER(WHERE atttypid='text'::regtype),
     count(*) FILTER(WHERE atttypid='jsonb'::regtype AND NOT attnotnull)
   FROM pg_attribute WHERE attrelid='catalogo_privado.institution_profiles'::regclass AND attnum>0 AND NOT attisdropped;`),
-  '29|17|5|5|16');
+  '26|15|4|5|14');
 const physical=()=>sql(['institutions','institution_profiles'].map(t=>
   `SELECT md5(coalesce(jsonb_agg(jsonb_build_array(x,xmin,ctid) ORDER BY ctid)::text,'')) FROM catalogo_privado.${t} x;`).join('\n'));
 const before=physical();
@@ -494,10 +566,11 @@ sql(loadOnce);
 const expected={institutions:28,profiles:28,seeded:19,unseeded:9,pairs:28,courses:0,categories:0,sha256:pin,verified:true};
 assert.deepEqual(proof(pin),expected);
 assert.equal(proof(sha('otro')).verified,false);
-assert.equal(sql(`SELECT count(*) FILTER(WHERE region IS NULL), count(*) FILTER(WHERE official_website IS NULL),
+assert.equal(sql(`SELECT count(*) FILTER(WHERE field_selectors#>>'{price,transform}'='price_to_float'),
+  count(*) FILTER(WHERE label_selectors#>>'{Costo,confidence}'='media'),
   count(*) FILTER(WHERE catalog_link_selector IS NULL AND price_regex IS NULL AND duration_regex IS NULL),
   count(*) FILTER(WHERE i.is_active OR p.is_active) FROM catalogo_privado.institutions i
-  JOIN catalogo_privado.institution_profiles p ON p.institution_id=i.id;`),'17|28|24|0');
+  JOIN catalogo_privado.institution_profiles p ON p.institution_id=i.id;`),'28|28|24|0');
 const unchanged=physical();
 sql(loadOnce);
 assert.equal(physical(),unchanged);
@@ -512,10 +585,186 @@ assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
   SELECT (SELECT count(*) FROM public.institutions),(SELECT count(*) FROM public.categories),
          (SELECT count(*) FROM public.courses_public_effective); ROLLBACK;`),'0|0|0');
 for (const role of ['anon','authenticated','service_role']) {
-  denied(`SET ROLE ${role}; SELECT count(*) FROM catalogo_privado.institution_profiles;`,'42501');
+  for(const table of ['catalogo_privado.institution_profiles','admin_privado.information_requests','admin_privado.notification_outbox']){
+    denied(`SET ROLE ${role}; SELECT count(*) FROM ${table};`,'42501');
+  }
 }
 console.log('OK validación de entrada, casos rechazados',invalid.length,'JSONB nulos, exclusiones array/objeto, duplicado y rollback');
-console.log('OK carga única, 28 pares inactivos 19+9, sin cursos ni categorías, 7/7 RLS, anon 0/0/0, sin reescritura, conflicto rechazado, bytes JSON/SQL',Buffer.byteLength(raw),Buffer.byteLength(loadOnce));
+console.log('OK carga única, 28 pares inactivos 19+9, sin cursos ni categorías, 24/24 RLS, anon 0/0/0, sin reescritura, conflicto rechazado, bytes JSON/SQL',Buffer.byteLength(raw),Buffer.byteLength(loadOnce));
+// Alteraciones reversibles con el contenido de los 28 pares idéntico.
+// Exigir el mismo cierre en inspección, conciliación y entrada de escritura.
+const adminChange=stmt=>ownerChange(stmt).replaceAll('sm_catalog_owner','sm_admin_reader');
+const schemaDrift=[
+  adminChange('GRANT SELECT(contact_email) ON admin_privado.information_requests TO authenticated;'),
+  adminChange('ALTER TABLE admin_privado.notification_outbox DISABLE TRIGGER delivery;'),
+  ownerChange('GRANT EXECUTE ON FUNCTION catalogo_privado.request_information(uuid,uuid,bigint,bigint,bytea,text,text,timestamptz) TO anon;'),
+  ownerChange('CREATE TABLE catalogo_privado.otra (id int);'),
+  ownerChange('GRANT SELECT(name) ON catalogo_privado.institutions TO anon;'),
+  ownerChange('GRANT EXECUTE ON FUNCTION catalogo_privado.agreed(bigint) TO authenticated;'),
+  ownerChange('CREATE POLICY otra ON catalogo_privado.edition FOR SELECT USING (true);'),
+  ownerChange('ALTER TABLE catalogo_privado.edition NO FORCE ROW LEVEL SECURITY;'),
+  ownerChange('ALTER TABLE catalogo_privado.observation DISABLE TRIGGER terminal;'),
+  ownerChange('CREATE TRIGGER extra BEFORE INSERT ON catalogo_privado.institutions FOR EACH ROW EXECUTE FUNCTION catalogo_privado.immutable();'),
+  ownerChange('CREATE FUNCTION catalogo_privado.otra() RETURNS integer LANGUAGE sql RETURN 1;'),
+  ownerChange('CREATE OR REPLACE FUNCTION catalogo_privado.agreed(eid bigint) RETURNS uuid LANGUAGE sql RETURN NULL::uuid;'),
+  'GRANT sm_catalog_owner TO postgres WITH INHERIT FALSE, SET TRUE GRANTED BY postgres;',
+  `CREATE OR REPLACE VIEW public.studiamatch_version_certificacion WITH (security_invoker=true,security_barrier=true)
+    AS SELECT '${privateVersion.version}'::text AS version;`,
+  `INSERT INTO supabase_migrations.schema_migrations VALUES ('20990101000000','extra',ARRAY['extra']);`,
+  `UPDATE supabase_migrations.schema_migrations SET statements[1]=statements[1]||' ' WHERE version='${flow.version}';`,
+];
+for (const change of schemaDrift) {
+  const altered=modified(change,false);
+  assert.throws(()=>inspect(altered));
+  assert.equal(JSON.parse(sql(`BEGIN; ${change} ${receiptSQL(pin)}; ROLLBACK;`)).verified,false);
+  denied(`BEGIN; ${change} ${loadOnce}`,'Carga privada rechazada');
+  assert.equal(physical(),unchanged);
+}
+console.log('OK derivas rechazadas en inspección, comprobante y carga',schemaDrift.length);
+// El recibo de perfiles no acredita el contenido de las demás tablas.
+function checkEmptyRemainder(){
+  const rest=installed.layout.names.filter(n=>!['catalogo_privado.institutions','catalogo_privado.institution_profiles'].includes(n));
+  assert.equal(rest.length,22);
+  const measure=rest.map(n=>'SELECT count(*) FROM '+n+';').join('\n');
+  assert.deepEqual(sql('BEGIN READ ONLY; '+measure+' ROLLBACK;').split('\n'),rest.map(()=>'0'));
+}
+checkEmptyRemainder();
+// Una fila fuera de los directorios no varía el recibo. El control de datos es independiente.
+const outside=sql(`BEGIN; ${ownerChange(`
+  CREATE POLICY prueba ON catalogo_privado.flow_control FOR INSERT TO sm_catalog_owner WITH CHECK (true);
+  INSERT INTO catalogo_privado.flow_control(station,max_attempts,budget) VALUES('FG1',1,1);
+  DROP POLICY prueba ON catalogo_privado.flow_control;`)}
+  SELECT count(*) FROM catalogo_privado.flow_control;
+  ${receiptSQL(pin)}; ROLLBACK;`).split('\n');
+assert.equal(outside[0],'1');
+assert.deepEqual(JSON.parse(outside[1]),expected);
+console.log('OK recibo de pares idéntico con fila ajena en control, revertida. Se exigen conteos independientes');
+// El banco simula transporte, permiso y archivos Next. Las filas se leyeron dentro
+// de la transacción de flujo.sql, antes de revertirla, con la consulta parametrizada real.
+async function checkExport(cuts) {
+  const {course,institution,category,approval,round,capture,rawHash,revisionHash,draftHash}=cuts.referencia;
+  const [first]=cuts.inicial;
+  assert.equal(first.monitor,null);
+  assert.equal(first.binding.decision.approval,approval);
+  assert.equal(first.binding.decision.round,round);
+  assert.equal(first.binding.initial.round,round);
+  assert.equal(first.binding.initial.capture,capture);
+  assert.equal(first.binding.initial.rawHash,rawHash);
+  assert.equal(first.binding.decision.digest,revisionHash);
+  assert.notEqual(draftHash,revisionHash);
+  assert.deepEqual(first.projection,[course,institution,category]);
+  assert.equal(Object.keys(course).length,28);
+  assert.equal(course.name,'Revisión del editor');
+  assert.equal(course.view_count,null);
+  assert.equal(course.comparison_count,null);
+  const key='sb_publishable_'+'x'.repeat(24);
+  const script=new URL('../../web/scripts/certificacion.mjs',import.meta.url);
+  const code=readFileSync(script,'utf8').replaceAll('import.meta.url',JSON.stringify(script.href))
+    .replace(/from '([.][^']+)'/g,(_,path)=>"from '"+new URL(path,script).href+"'")
+    .replace('b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06',sha(key));
+  const {readFree,confirmFree,prepareExport,detailArtifacts,headers}=await import(
+    'data:text/javascript;base64,'+Buffer.from(code+'\nexport {headers};').toString('base64'));
+  const origin='https://qulwlgpjoqkkwzinqsjh.supabase.co';
+  const route='courses/'+institution.slug+'/'+course.slug+'/index.html';
+  const sha256=sha(JSON.stringify([course,institution,category],(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)
+    ? Object.fromEntries(Object.entries(item).sort(([a],[b])=>a.localeCompare(b,'en'))) : item));
+  assert.equal(new Set([sha256,revisionHash,rawHash]).size,3);
+  // Permiso sintético independiente de la respuesta del lector, fijado para la primera revisión.
+  const grant={id:course.id,edition:'1',revision:1,start:course.start_date,zone:'America/Lima',
+    url:course.url,is_mock_data:false,route,sha256,
+    initial:{capture,round,rawHash,http:200,at:cuts.referencia.captured,until:cuts.referencia.expires},
+    decision:{approval,round,digest:revisionHash,publication:'approved',at:cuts.referencia.decided,until:cuts.referencia.until}};
+  const commit='a'.repeat(40);
+  const iso=t=>new Date(t).toISOString().slice(0,19)+'Z';
+  function config(entry) {
+    const permit=JSON.stringify({origin,version:1,since:iso(Date.now()-60000),until:iso(Date.now()+172800000),approved:[entry]});
+    return {CERT_NUEVA_URL:origin,CERT_NUEVA_PUBLICABLE:key,CERT_NUEVA_KEY_SHA256:sha(key),
+      CERT_NUEVA_VERSION:'1',CERT_NUEVA_PERMISO:permit,CERT_NUEVA_PERMISO_SHA256:sha(permit),
+      CF_PAGES:'1',CF_PAGES_BRANCH:'develop',CF_PAGES_COMMIT_SHA:commit,CF_PAGES_URL:'https://studiamatch-certificacion-git.pages.dev',
+      CERTIFICACION_MODO:'free',CERT_PERIMETRO:'verificado'};
+  }
+  const env=config(grant);
+  const send=async url=>{
+    const target=new URL(url);
+    assert.equal(target.origin,origin);
+    const row={courses_public_effective:course,institutions:institution,categories:category}[target.pathname.split('/').at(-1)];
+    return {url,status:200,redirected:false,json:async()=>[row],headers:new Headers({'content-range':'0-0/1'})};
+  };
+  const query=rows=>async (statement,params)=>{
+    assert.equal(statement,evidenceSQL);
+    assert.deepEqual(params,[[approval]]);
+    return rows;
+  };
+  const initial=await readFree(env,send,Date.now(),query(cuts.inicial));
+  assert.deepEqual(initial.selected.courses,[course]);
+  await confirmFree(env,send,initial.snapshot,query(cuts.inicial));
+  const monitored=await readFree(env,send,Date.now(),query(cuts.vigente));
+  await assert.rejects(confirmFree(env,send,initial.snapshot,query(cuts.vigente)),/Catálogo modificado/);
+  const files=new Map(['index.html','index.txt','__next._full.txt','__next._tree.txt',
+    '__next.courses.$d$institution.$d$slug.__PAGE__.txt'].map(n=>[route.replace('index.html',n),Buffer.from('ficha')]));
+  const id='certificacion-'+commit+'-'+randomUUID();
+  for(const catalog of [initial,monitored]){
+    const dir=mkdtempSync(join(host,'export-'));
+    const put=(file,text)=>{
+      mkdirSync(dirname(join(dir,file)),{recursive:true});
+      writeFileSync(join(dir,file),text);
+    };
+    put('_headers',headers);
+    for(const [name,bytes] of files) put(name,bytes);
+    const html='<head><meta name="robots" content="noindex,nofollow"></head>';
+    for(const name of ['compare','courses','terminos','privacidad','404','_not-found']) put(name+'/index.html',html);
+    put('404.html',html);
+    put('index.html',html+'Certificación · Free '+id+' '+course.id);
+    const display={...displayCourse(course),institution_slug:institution.slug,institution_name:institution.name,category:category.name};
+    put('index.txt','1:'+JSON.stringify([0,0,0,{children:[0,0,0,{initialCourses:[display]}]}]));
+    const ld={'@type':'Course',name:course.name,provider:{name:institution.name},url:course.url,offers:{price:course.price_pen}};
+    put(route,html+'<script type="application/ld+json">'+JSON.stringify(ld)+'</script>');
+    // La aprobación sigue cubriendo los 28 campos. La portada solo lleva la proyección pública.
+    assert.equal(Object.keys(course).length,28);
+    const page=readFileSync(join(dir,'index.txt'),'utf8');
+    for(const altered of [{...display,roi_months:null},{...display,name:'Otra ficha'}]){
+      put('index.txt',page.replace(JSON.stringify(display),JSON.stringify(altered)));
+      assert.throws(()=>prepareExport(dir,catalog,id,env),/Datos de portada discordantes/);
+    }
+    put('index.txt',page);
+    const prepared=prepareExport(dir,catalog,id,env);
+    const worker=prepared.artifacts['_worker.js'];
+    assert.ok(prepared.files.get(route).toString().includes('sm-info-'+course.id));
+    for(const secret of [approval,round,capture,rawHash,revisionHash,draftHash]){
+      assert.ok(!worker.includes(secret) && !Array.from(prepared.files.values()).some(bytes=>bytes.includes(secret)));
+    }
+  }
+  const end=Math.floor(cuts.vigente[0].monitor.until/1000);
+  assert.throws(()=>detailArtifacts(files,monitored,id,env,end),/Evidencia de ficha vencida/);
+  for(const point of ['404','410','503','vencida','retirada','sin_reaparicion','baja']){
+    assert.deepEqual(cuts[point],[]);
+    await assert.rejects(readFree(env,send,Date.now(),query(cuts[point])),/Evidencia privada/);
+    await assert.rejects(confirmFree(env,send,monitored.snapshot,query(cuts[point])),/Evidencia privada/);
+  }
+  for(const change of [{revision:2,decision:{...grant.decision,digest:draftHash}},
+    {initial:{...grant.initial,rawHash:revisionHash}},{decision:{...grant.decision,digest:sha256}},
+    {initial:{...grant.initial,round:approval}},{initial:undefined,fg3:cuts.vigente[0].monitor}])
+    await assert.rejects(readFree(config({...grant,...change}),send,Date.now(),query(cuts.inicial)));
+  console.log('OK export 006: 28 campos, tres huellas, revisión 1 antes de FG3 y con 200 posterior, plazo de monitor en Worker');
+  console.log('OK rechazo de borrador 2, incoherencia, retirada, 404/410/503, caducidad, baja y 200 sin republicación');
+}
+
+const queryCut=`PREPARE consulta(uuid[],text) AS
+  SELECT jsonb_build_object('point',$2,'data',coalesce(jsonb_agg(q),'[]'::jsonb)) FROM (${evidenceSQL}) q;`;
+const lines=sql(read('tests/pg17/flujo.sql').replace('-- CONSULTA_PRIVADA_006',queryCut)).split('\n');
+const outcomes=lines.pop();
+await checkExport(Object.fromEntries(lines.map(line=>{const {point,data}=JSON.parse(line);return [point,data];})));
+assert.equal(outcomes,'1|3|2|3|1|2|1|1');
+console.log('Dentro del ROLLBACK, perfiles activos, ediciones, 200 FG2, aprobaciones, solicitudes, avisos, bajas, acuses',outcomes);
+checkEmptyRemainder();
+console.log('OK 005 rechaza ambas activaciones, un par sintético en ROLLBACK, 28 pares intactos y otras 22 relaciones vacías');
+console.log('OK reanudación por manifiesto y recibo sin repetir ni reiniciar cuota, último 200 vencido y vigencia de la decisión');
+console.log('OK solo running, permiso vigente y segundo actor, cierre, pausa, circuito, primera admisión, captura 200 anterior a dos revisiones');
+console.log('OK solicitud + dos avisos, fallo del segundo, dedupe, reserva única, acuse incierto y conciliación, retiro y FG3 bloquean');
+assert.deepEqual(snapshot(),installed);
+assert.equal(physical(),unchanged);
+assert.deepEqual(proof(pin),expected);
+console.log('OK FG1 sin alta, FG2 inicial, fecha/huella/actor/URL/caducidad rechazados, borrador y retiro, FG3 503, 404/410, 259199 y 259200 activos, 259201 baja, auditoría y recibo atómicos, otra URL intacta y sin reaparición');
 database='catalog_lab';
 assert.equal(observe(),beforeClone);
 const draft=name=>read(base+'propuesta/'+name+'.sql');

@@ -4,6 +4,7 @@ import { createApiKeyOnlyFetch } from './supabase-transport';
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
 const supabasePublishableKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim();
 const h3MockUrl = process.env.NEXT_PUBLIC_H3_MOCK_URL?.trim();
+const editions = process.env.SM_CATALOG_EDITIONS === '1';
 const isLocalMock = Boolean(h3MockUrl);
 type StaticCatalog = {
   courses: (Course & { institution_id: string })[];
@@ -16,9 +17,6 @@ export const catalogoPro = process.env.NEXT_PUBLIC_CATALOGO_PRO
   ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_PRO) as StaticCatalog : null;
 
 export const catalogoEstatico = catalogoFree ?? catalogoPro;
-if (process.env.NEXT_PUBLIC_CERTIFICACION === 'true' && !catalogoFree) {
-  throw new Error('Certificación requiere un catálogo verificado.');
-}
 if (catalogoEstatico && ((catalogoFree && catalogoPro) ||
     (catalogoFree && process.env.NEXT_PUBLIC_CERTIFICACION !== 'true') ||
     (catalogoPro && (process.env.NEXT_PUBLIC_CERTIFICACION || process.env.NODE_ENV !== 'production' || !catalogoPro.courses.length)) ||
@@ -26,12 +24,18 @@ if (catalogoEstatico && ((catalogoFree && catalogoPro) ||
   throw new Error('Configuración de catálogo estático incompatible');
 }
 
-if (!catalogoEstatico && !supabaseUrl) {
+if (process.env.NEXT_PUBLIC_CERTIFICACION === 'true' && !catalogoFree) {
+  throw new Error('Certificación requiere un catálogo verificado.');
+}
+if (editions && (catalogoEstatico || supabaseUrl || supabasePublishableKey || h3MockUrl)) {
+  throw new Error('Incompatible edition sources');
+}
+if (!editions && !catalogoEstatico && !supabaseUrl) {
   throw new Error("Missing required environment variable NEXT_PUBLIC_SUPABASE_URL.");
 }
 
 if (
-  !catalogoEstatico && !isLocalMock && (
+  !editions && !catalogoEstatico && !isLocalMock && (
     !supabasePublishableKey?.startsWith("sb_publishable_") ||
     supabasePublishableKey.length <= "sb_publishable_".length
   )
@@ -54,7 +58,7 @@ export const SUPABASE_URL = h3MockUrl || supabaseUrl || '';
 export const SUPABASE_PUBLISHABLE_KEY = supabasePublishableKey || "local-publishable-key";
 
 // The server catalog only uses fetch. Node 20 has no native WebSocket for Realtime.
-export const supabaseBrowserClient = catalogoEstatico || typeof window === "undefined" ? null : createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+export const supabaseBrowserClient = editions || catalogoEstatico || typeof window === "undefined" ? null : createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
   global: { fetch: createApiKeyOnlyFetch(SUPABASE_PUBLISHABLE_KEY, fetch) },
   auth: {
     flowType: 'pkce',
@@ -65,6 +69,8 @@ export const supabaseBrowserClient = catalogoEstatico || typeof window === "unde
 });
 
 export const COURSE_PUBLIC_FIELDS = 'id,institution_id,category_id,name,slug,url,price_pen,price_status,mode,duration,description_long,syllabus,target_audience,requirements,certification,benefits,objectives,start_date,start_date_text,course_type,brochure_url,expected_monthly_salary,seniority_level,roi_months,view_count,comparison_count,created_at,updated_at';
+
+export const COURSE_DISPLAY_FIELDS = COURSE_PUBLIC_FIELDS.split(',').filter(k => k !== 'roi_months').join(',');
 
 export interface Course {
   id: string;
@@ -118,11 +124,12 @@ export function toFiniteNumberOrNull(value: unknown): number | null {
 }
 
 export function normalizeCourseNumbers(course: Course): Course {
+  const visible = { ...course };
+  delete visible.roi_months;
   return {
-    ...course,
+    ...visible,
     price_pen: toFiniteNumberOrNull(course.price_pen),
     expected_monthly_salary: toFiniteNumberOrNull(course.expected_monthly_salary) ?? undefined,
-    roi_months: toFiniteNumberOrNull(course.roi_months),
     view_count: toFiniteNumberOrNull(course.view_count) ?? undefined,
     comparison_count: toFiniteNumberOrNull(course.comparison_count) ?? undefined,
   };

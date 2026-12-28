@@ -2,9 +2,10 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { certificationVersion } from '../../db/free-nueva.mjs';
 import { confirm, source } from './version-certificacion.mjs';
+import { validApproval, readApprovals } from './evidencia-certificacion.mjs';
 import { checkDeployment } from './migraciones.mjs';
 import { validStart, expireCatalog, keepReferences } from './pages-detalle.mjs';
-import { readH2 } from '../src/lib/catalog-h2.cjs';
+import { displayCourse, readH2 } from '../src/lib/catalog-h2.cjs';
 import { cpSync, mkdtempSync, existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -168,18 +169,11 @@ function freeConfig(env, now) {
   for (const grant of permit.approved) {
     requireValid(grant.is_mock_data === false && grant.id && grant.edition && !ids.has(grant.id)
       && !editions.has(grant.edition) && Number.isSafeInteger(grant.revision) && grant.revision > 0
-      && /^[a-f0-9]{64}$/.test(grant.sha256) && grant.zone && grant.fg3?.round
-      && grant.fg3.http === 200 && grant.decision?.publication === 'approved', 'Edición sin aprobación verificable');
+      && /^[a-f0-9]{64}$/.test(grant.sha256) && grant.zone && validApproval(grant,now),
+      'Edición sin aprobación verificable');
     requireValid(validStart(grant.start, grant.zone, now), 'Ficha sin acreditación válida');
     ids.add(grant.id);
     editions.add(grant.edition);
-    for (const proof of [grant.fg3, grant.decision]) {
-      requireValid(proof.course === grant.id && proof.edition === grant.edition && proof.revision === grant.revision
-        && proof.start === grant.start && proof.url === grant.url && proof.sha256 === grant.sha256
-        && proof.round === grant.fg3.round && utc(proof.at) <= now && now < utc(proof.until),
-        'Decisión u observación discordante');
-    }
-    requireValid(utc(grant.fg3.at) <= utc(grant.decision.at), 'Decisión anterior a FG3');
   }
   return permit;
 }
@@ -187,8 +181,12 @@ function freeConfig(env, now) {
 const fingerprint = value => sha(JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b, 'en'))) : item));
 
-export async function readFree(env, send, now = Date.now()) {
+// La compilación normal carece de lector privado hasta integrar el canal autorizado.
+// Solo el permiso vacío puede prescindir de una lectura vigente de 006.
+const evidence = new WeakMap();
+export async function readFree(env, send, now = Date.now(), query) {
   const permit = freeConfig(env, now);
+  requireValid(!permit.approved.length || typeof query === 'function', 'Falta el lector privado de 006');
   const [courses, institutions, categories] = await readH2(free, env.CERT_NUEVA_PUBLICABLE, fields, send);
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -218,11 +216,15 @@ export async function readFree(env, send, now = Date.now()) {
     if (category && !selected.categories.includes(category)) selected.categories.push(category);
   }
   requireValid(routes.size === approved.size, 'Falta una ficha autorizada');
-  return { routes, selected, snapshot:fingerprint([env.CERT_NUEVA_PERMISO_SHA256, courses, institutions, categories]) };
+  const checked = await readApprovals(permit.approved, query, fingerprint, now);
+  const pin = env.CERT_NUEVA_PERMISO_SHA256;
+  const catalog = { routes, selected, snapshot:fingerprint([pin, courses, institutions, categories, ...checked.values()]) };
+  evidence.set(catalog,{pin,checked});
+  return catalog;
 }
 
-export async function confirmFree(env, send, snapshot) {
-  const current = await readFree(env, send);
+export async function confirmFree(env, send, snapshot, query) {
+  const current = await readFree(env, send, Date.now(), query);
   requireValid(current.snapshot === snapshot, 'Catálogo modificado durante la compilación');
 }
 
@@ -262,6 +264,10 @@ export function verifyExport(folder, catalog, commit) {
       requireValid(!/certificacion-ensayo-|Simulación · datos ficticios|11111111-1111-4111-8111-111111111111|22222222-2222-4222-8222-222222222222/.test(bytes.toString()), 'Muestra de ensayo');
       requireValid(!/h3-mock-build|sb_publishable_[a-zA-Z0-9_-]{8,}|127\.0\.0\.1:3210|[a-z0-9-]+\.supabase\.co/.test(bytes.toString()), 'Fuente externa o mock detectado');
     }
+    if (file.endsWith('.js')) requireValid(!/"roi_months\\?"\s*:/.test(bytes.toString()), 'Campo privado en instantánea');
+    if (/\.(html|txt)$/.test(file)) {
+      requireValid(!bytes.includes('roi_months'), 'Datos de portada discordantes o campo privado en la ficha');
+    }
     if (file.endsWith('.html')) {
       requireValid(pages.delete(file), 'HTML fuera de rutas');
       htmlCheck(bytes.toString());
@@ -294,8 +300,8 @@ export function verifyExport(folder, catalog, commit) {
     const row = display.find(item => item.id === course.id);
     requireValid(row && home.includes(course.id) && row.institution_slug === institution.slug &&
       row.institution_name === institution.name && row.category === category?.name &&
-      Object.keys(course).every(k => Object.is(row[k], course[k]) ||
-        (course[k] === null && (row[k] === undefined || row[k] === '$undefined') &&
+      !Object.hasOwn(row, 'roi_months') && Object.entries(displayCourse(course)).every(([k,value]) => Object.is(row[k], value) ||
+        (value === null && (row[k] === undefined || row[k] === '$undefined') &&
           ['expected_monthly_salary','view_count','comparison_count'].includes(k))),
       'Datos de portada discordantes');
     const html = files.get(route).toString();
@@ -309,10 +315,14 @@ const detailFiles = ['index.html', 'index.txt', '__next._full.txt', '__next._tre
   '__next.courses.$d$institution.$d$slug.__PAGE__.txt'];
 
 // The earliest civil boundary is found in the institution's zone, including DST transitions.
-function deadline(permit, now) {
+function deadline(permit, now, catalog, pin) {
+  const verified = evidence.get(catalog);
+  requireValid(verified?.pin === pin, 'Catálogo sin cotejo vigente');
   let end = utc(permit.until);
   for (const grant of permit.approved) {
-    end = Math.min(end, utc(grant.fg3.until), utc(grant.decision.until));
+    const until = verified.checked.get(grant.id)?.until;
+    requireValid(until > now, 'Evidencia de ficha vencida');
+    end = Math.min(end, until);
     if (!validStart(grant.start, grant.zone, end - 1)) {
       let low = now;
       let high = end;
@@ -330,7 +340,12 @@ function deadline(permit, now) {
 export function prepareExport(folder, catalog, id, env, now = Date.now()) {
   const files = verifyExport(folder, catalog, env.CF_PAGES_COMMIT_SHA);
   if (catalog.routes.size) {
-    const until = deadline(freeConfig(env, now), now);
+    const permit = freeConfig(env, now);
+    const until = deadline(permit, now, catalog, env.CERT_NUEVA_PERMISO_SHA256);
+    const tags = permit.approved.map(grant => {
+      requireValid(/^[a-zA-Z0-9_-]{1,64}$/.test(grant.id), 'Referencia inválida');
+      return '<meta name="sm-info-' + grant.id + '" content="' + fingerprint(grant) + '">';
+    }).join('');
     const ids = JSON.stringify(catalog.selected.courses.map(({id}) => id)).replaceAll('<', '\\u003c');
     for (const [name, bytes] of files) {
       if (!name.endsWith('.html')) continue;
@@ -339,7 +354,7 @@ export function prepareExport(folder, catalog, id, env, now = Date.now()) {
         keepReferences.toString() + ')</script>';
       const html = bytes.toString();
       requireValid(html.split('<head>').length === 2, 'Cabecera de export ambigua');
-      const guarded = Buffer.from(html.replace('<head>', '<head>' + script));
+      const guarded = Buffer.from(html.replace('<head>', '<head>' + script + tags));
       requireValid(guarded.length <= 25 * 1024 * 1024, 'Tamaño no admitido');
       writeFileSync(join(folder, name), guarded);
       files.set(name, guarded);
@@ -359,16 +374,18 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
     /^[a-f0-9-]{36}$/.test(id.slice(prefix.length)), 'Versión de fichas discordante');
   const lease = {
     pin: env.CERT_NUEVA_PERMISO_SHA256, version: String(permit.version),
-    from: utc(permit.since), until: utc(permit.until), deadline:deadline(permit, now),
+    from: utc(permit.since), until: utc(permit.until), deadline:deadline(permit, now, catalog, env.CERT_NUEVA_PERMISO_SHA256),
   };
+  const offers = {};
   const assets = {};
   const remaining = new Set([...files.keys()].filter(file => file.startsWith('courses/') && file.split('/').length > 2));
   for (const [route, { course }] of catalog.routes) {
     const grant = permit?.approved.find(item => item.route === route);
     requireValid(grant?.id === course.id && grant.start === course.start_date, 'Ficha no autorizada');
     const window = {
-      start: grant.start, zone: grant.zone, until: Math.min(utc(grant.fg3.until), utc(grant.decision.until)),
+      start: grant.start, zone: grant.zone, until: evidence.get(catalog).checked.get(grant.id).until,
     };
+    offers[fingerprint(grant)] = window;
     const base = route.slice(0, -'index.html'.length);
     for (const suffix of detailFiles) {
       const name = base + suffix;
@@ -386,9 +403,12 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
     requireValid(type && bytes.length && !Object.hasOwn(assets, path), 'Recurso común inválido');
     assets[path] = { length: bytes.length, sha256:sha(bytes), type };
   }
-  const manifest = JSON.stringify({ id, mode, host, lease, assets, empty:!catalog.routes.size });
+  const manifest = JSON.stringify({ id, mode, host, lease, assets, offers, empty:!catalog.routes.size });
   const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
-  const worker = template + '\nexport default createDetailWorker(' + manifest + ", '" + sha(manifest) + "');\n";
+  const service = readFileSync(new URL('./informacion.mjs', import.meta.url), 'utf8');
+  const header = /^import \{ requestInformation \} from '\.\/informacion\.mjs';/;
+  requireValid(header.test(template), 'Entrada de solicitudes distinta');
+  const worker = template.replace(header, () => service) + '\nexport default createDetailWorker(' + manifest + ", '" + sha(manifest) + "');\n";
   const routes = JSON.stringify({ version: 1, include: ['/*'], exclude: [] });
   return { '_worker.js': worker, '_routes.json': routes };
 }
@@ -423,6 +443,8 @@ async function main() {
   const receipt = source(process.env);
   await confirm(certificationVersion, receipt, fetch);
   const catalog = await readFree(process.env, fetch);
+  // Evidence and approval cover all 28 fields. Only the display projection enters Next.
+  const display = JSON.stringify({ ...catalog.selected, courses: catalog.selected.courses.map(displayCourse) });
   const workspace = catalog.routes.size ? web : emptyWorkspace();
   const stage = join(workspace, '.next/free-verificado');
   const generated = join(workspace, 'out');
@@ -431,8 +453,8 @@ async function main() {
       cwd: workspace, stdio: 'inherit', env: {
         PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
         NEXT_PUBLIC_CERTIFICACION: 'true',
-        NEXT_PUBLIC_CATALOGO_FREE: JSON.stringify(catalog.selected),
-        STUDIAMATCH_SNAPSHOT_SHA256: sha(JSON.stringify(catalog.selected)),
+        NEXT_PUBLIC_CATALOGO_FREE: display,
+        STUDIAMATCH_SNAPSHOT_SHA256: sha(display),
         STUDIAMATCH_BUILD_TARGET: target, STUDIAMATCH_BUILD_COMMIT: commit,
       },
     });
@@ -455,6 +477,10 @@ async function main() {
     git('rev-parse','HEAD^{tree}') === tree &&
     JSON.stringify(checkDeployment('develop',commit,tree,process.env)) === JSON.stringify(schema),
     'Esquema o árbol modificado durante la compilación');
+  if (catalog.routes.size) {
+    const now = Date.now();
+    deadline(freeConfig(process.env, now), now, catalog, process.env.CERT_NUEVA_PERMISO_SHA256);
+  }
   renameSync(stage, out);
   console.log('Certificación verificada', id, files.size, JSON.stringify(after));
 }

@@ -93,20 +93,27 @@ async function intercept(route) {
   const key = classify(url);
   const method = request.method();
   if (url.origin===api && endpoints.includes(key)) {
-    const headers = {'access-control-allow-origin':origin,'access-control-allow-headers':'apikey',
+    const headers = {'access-control-allow-origin':origin,'access-control-allow-headers':'apikey, prefer','access-control-expose-headers':'content-range',
       'access-control-allow-methods':'GET, OPTIONS'};
     if (method==='OPTIONS') {
       const requested = request.headers();
       if (requested['access-control-request-method']==='GET' &&
-          requested['access-control-request-headers']?.toLowerCase()==='apikey') {
+          ['apikey','apikey,prefer'].includes(requested['access-control-request-headers']?.toLowerCase().replaceAll(' ',''))) {
         return route.fulfill({status:204,headers});
       }
     }
     const data = method==='GET' && lookup(url);
     if (data) {
+      headers['content-range']=data.rows.length ? '0-'+(data.rows.length-1)+'/'+data.rows.length : '*/0';
+      // PostgREST returns only the explicit projection requested by the browser.
+      const fields = url.searchParams.get('select').split(',');
+      const rows = data.rows.map(row => Object.fromEntries(fields.map(field => {
+        assert.ok(Object.hasOwn(row, field), field);
+        return [field,row[field]];
+      })));
       observations.responses.push({phase,kind:data.kind,ids:data.rows.map(c=>c.id),
         filter:url.searchParams.get('id')});
-      return route.fulfill({status:200,headers,contentType:'application/json',body:JSON.stringify(data.rows)});
+      return route.fulfill({status:200,headers,contentType:'application/json',body:JSON.stringify(rows)});
     }
   }
   const asset = resource(url);
@@ -236,7 +243,7 @@ async function comparison(page,selected,action) {
   assert.equal(response.status(),200);
   await page.waitForURL(url=>url.origin===origin && url.pathname.replace(/\/$/,'')==='/compare' &&
     url.searchParams.get('ids')===ids.join(','));
-  await page.getByText(ids.length+' Programas seleccionados',{exact:true}).waitFor({state:'visible'});
+  await page.getByText(ids.length===1 ? '1 programa seleccionado' : ids.length+' programas seleccionados',{exact:true}).waitFor({state:'visible'});
   const headings = page.locator('main h2');
   assert.deepEqual((await headings.allTextContents()).sort(),selected.map(c=>c.name).sort());
   assert.equal(await page.getByTitle('Retirar de la comparativa').count(),ids.length);
@@ -322,7 +329,7 @@ async function run(manifest,profile) {
     phase='select';
     for (const [i,link] of links.entries()) {
       await page.locator('article').filter({has:link}).getByTitle('Agregar a comparativa').click();
-      await page.locator('.compare-bar').getByText((i+1)+' programas',{exact:true}).waitFor({state:'visible'});
+      await page.locator('.compare-bar').getByText(i===0 ? '1 programa' : (i+1)+' programas',{exact:true}).waitFor({state:'visible'});
     }
     const compare = page.locator('a[href*="ids="]').filter({hasText:'Comparar'});
     assert.equal(new URL(await compare.getAttribute('href'),origin).searchParams.get('ids'),
@@ -333,6 +340,10 @@ async function run(manifest,profile) {
     await comparison(page,[courses[1]],()=>remove(page,courses[0]));
     phase='remove-last';
     await remove(page,courses[1]);
+    await page.waitForURL(url => url.origin === origin && url.pathname.replace(/\/$/,'') === '/compare' &&
+      url.searchParams.get('ids') === '');
+    await page.getByText('Programa retirado de la comparativa.', {exact:true}).waitFor();
+    await page.getByRole('link', {name:'Volver a la búsqueda', exact:true}).click();
     phase='return';
     await home(page);
     await page.getByText('Limpiar',{exact:true}).waitFor({state:'hidden'});

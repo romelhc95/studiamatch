@@ -20,7 +20,11 @@
     {
       "version": "20261228023127",
       "name": "studiamatch_version_certificacion",
-      "sha256": "1309982ef062418da0f29a61ee7be5d40b21652b9842fc034e665fe838d91eab"
+      "sha256": "1309982ef062418da0f29a61ee7be5d40b21652b9842fc034e665fe838d91eab",
+      "statement": {
+        "bytes": 3838,
+        "sha256": "c4143a8046dae23a5eda134ff438b3de0458dfc5ed30ca747670700121444c55"
+      }
     }
   ],
   "proposal": [
@@ -39,9 +43,27 @@
   ],
   "native": {
     "configSha256": "48f3ebdc60b1cffd6b9b41d95059b64f081067f1de0d30e76c86749a09e1537b",
-    "version": "20261228031406",
-    "name": "studiamatch_perfiles_instituciones",
-    "sha256": "8519ef2ed10a93b234fc3e3b77323299df53f4bcd29954f18d8976a9dc6bc014"
+    "migrations": [
+      {
+        "version": "20261228031406",
+        "name": "studiamatch_perfiles_instituciones",
+        "sha256": "4e190581a758506c0d9e1244b99843eba6aeb028c743a5c6a6087e36b6f60b27",
+        "statement": {
+          "bytes": 7859,
+          "sha256": "c25aa6fe91055e00d8eb39f8e4654fd22cb7d3d0a2beceecc0ef8bb58c24cc98"
+        }
+      },
+      {
+        "version": "20261228045454",
+        "name": "studiamatch_flujo_privado",
+        "sha256": "9c18348e56c69ad3d2cb92f4067b0740dc56acadceae85eaae0eaa8b0ed7abd0",
+        "statement": {
+          "bytes": 65885,
+          "sha256": "9ebaa9180efcc24dc54663e8775d996a034f1bf47433ba916a55c29d6b9a24d1"
+        }
+      }
+    ]
   },
-  "privateSha256": "00fcd426ba75f1d61f09772cd606fd99733fe4b70c37c266314adb7224a26106"
+  "privateSha256": "6b3f69a0e4574b6952c7edd088d324107ce3ae0bac9bd8b103bb6e06596e93e9",
+  "operatorSha256": "1eec1bb705d99dc662da92c61da375a8808e95bd23c3c1ee3dffb6948d2c3e69"
 }

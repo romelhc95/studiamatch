@@ -1,6 +1,17 @@
+// Only a local Next server can mount the same-origin, edition-aware reader.
+// Choose once per build. Neither the request nor a public URL selects a source.
+const editions = process.env.STUDIAMATCH_BUILD_TARGET === 'local-ediciones';
+if (editions && ['CF_PAGES', 'STUDIAMATCH_BUILD_COMMIT', 'STUDIAMATCH_SNAPSHOT_SHA256',
+  'NEXT_PUBLIC_CERTIFICACION', 'NEXT_PUBLIC_CATALOGO_PRO', 'NEXT_PUBLIC_CATALOGO_FREE',
+  'NEXT_PUBLIC_CATALOGO_ENSAYO', 'NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY',
+  'NEXT_PUBLIC_H3_MOCK_URL', 'NEXT_PUBLIC_H3_ALLOW_MOCK_BUILD', 'NODE_OPTIONS'].some(k => process.env[k])) {
+  throw new Error('Invalid local edition profile.');
+}
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  output: 'export',
+  ...(editions ? {} : { output: 'export' }),
+  env: { SM_CATALOG_EDITIONS: editions ? '1' : '0' },
   trailingSlash: true,
   devIndicators: false,
   typescript: {
@@ -18,6 +29,13 @@ const nextConfig = {
     const env = process.env;
     const target = env.STUDIAMATCH_BUILD_TARGET;
     const commit = env.STUDIAMATCH_BUILD_COMMIT;
+    if (editions) {
+      if (target !== 'local-ediciones' || (env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES &&
+          env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES !== path.join(__dirname, '../tests/catalogo/fuentes.cjs'))) {
+        throw new Error('Invalid local edition build.');
+      }
+      return 'local-ediciones-' + randomUUID();
+    }
     const release = target === 'produccion' || target === 'certificacion';
     if (env.NEXT_PUBLIC_CATALOGO_ENSAYO || target === 'certificacion-ensayo' ||
         (!release && (env.CF_PAGES || env.NEXT_PUBLIC_CATALOGO_PRO || env.NEXT_PUBLIC_CATALOGO_FREE))) {
