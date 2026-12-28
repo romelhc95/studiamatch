@@ -35,6 +35,7 @@ function service(env,mode){
   throw Error('Sin permiso de catálogo');
 }
 export default class Site extends WorkerEntrypoint {
+  databaseReady(){return database(this.env,'site').ready();}
   page(offset,pin){return service(this.env,'editions').page(offset,pin);}
   quota(ip,email){return service(this.env,'editions').quota(ip,email);}
   record(data){return service(this.env,'editions').record(data);}
@@ -43,6 +44,7 @@ export default class Site extends WorkerEntrypoint {
 }
 
 export class StaticSite extends WorkerEntrypoint {
+  databaseReady(){return database(this.env,'site').ready();}
   available(refs,pin){return service(this.env,'static').available(refs,pin);}
   quota(ip,email){return service(this.env,'static').quota(ip,email);}
   record(data){return service(this.env,'static').record(data);}

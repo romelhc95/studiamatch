@@ -6,6 +6,7 @@ import {database} from './postgres.mjs';
 import {instruction} from './order.mjs';
 
 export default class Flow extends WorkerEntrypoint {
+  databaseReady(){return database(this.env,'flow').ready();}
   run(raw){
     const env=this.env;
     const {order,rule,grant}=instruction(env,raw,'run');
