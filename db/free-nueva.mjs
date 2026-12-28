@@ -14,7 +14,8 @@ const pin006 = 'bbbaf81bfe88850458a83089f282cbed7ee5aec24c85f0d7f2fc320e5df06d91
 const recorded004 = 'c4143a8046dae23a5eda134ff438b3de0458dfc5ed30ca747670700121444c55';
 const pin31 = '886d5b7c0339029fe4242acd257e42bcc87c78b55505d78e8b6ed4cda8e7dd19';
 const pin32 = '80593aacf4553f4ff960703422e4bc38954a338f21776d39dda02e887802d597';
-const pin = '38f0c44aef48eb7c5aee82e7bde01a054f454140c0b4327c80df8f41d7932453';
+const pin34 = '38f0c44aef48eb7c5aee82e7bde01a054f454140c0b4327c80df8f41d7932453';
+const pin = '0db95dcc55d74ef1bf5b0c84f71268f4bb5c3d2c248dc47cca94b49a7a96058f';
 const previousPin = '1a8ba01b717e3a35804eea0a78a1d9436fe7cbd5a86e91af690dd025043626b0';
 // Pares ordenados [nombre, format_type] y pg_get_viewdef(oid,false) con search_path pg_catalog.
 const views = {
@@ -146,7 +147,8 @@ export function inspectBundle(paths, read, initial = false) {
   const pr31 = initial && !legacy && digest(read(manifest))===pin31;
   const pr32 = initial && !legacy && digest(read(manifest))===pin32;
   const old006=initial && !legacy && digest(read(manifest))===pin006;
-  const data = JSON.parse(take(manifest, old006 ? pin006 : legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
+  const pr34=initial && !legacy && digest(read(manifest))===pin34;
+  const data = JSON.parse(take(manifest, pr34 ? pin34 : old006 ? pin006 : legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
   if (!legacy && !pr31) take(prefix+'perfiles.mjs',data.privateSha256);
   if (!legacy && !pr31 && !pr32) take(prefix+'membresia.mjs',data.operatorSha256);
   const entries = [...data.installed];
