@@ -1,4 +1,4 @@
-import { inspectBundle } from '../../db/free-nueva.mjs';
+import { bundlePath, certificationVersion, inspectBundle, nativeRoot } from '../../db/free-nueva.mjs';
 import { change, targetPlan, deltaFor } from '../../db/ejecutor.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -30,11 +30,11 @@ export function plan(list, read, initial = false) {
   const files = new Set(list.filter(path => path.startsWith('db/') || path.startsWith('supabase/') ||
     (/\.sql$/i.test(path) && !path.startsWith('tests/pg17/'))));
   files.delete('db/ejecutor.mjs');
-  if (files.has('db/free-nueva.mjs') || list.some(path => path.startsWith('db/free-nueva/'))) {
+  if (files.has('db/free-nueva.mjs') || list.some(bundlePath)) {
     check(files.delete('db/free-nueva.mjs'), 'falta verificador Free nueva');
     read('db/free-nueva.mjs'); // mismo cotejo de blob y archivo local que el SQL
-    inspectBundle(list, read);
-    for (const path of files) if (path.startsWith('db/free-nueva/')) files.delete(path);
+    inspectBundle(list, read, initial);
+    for (const path of files) if (bundlePath(path)) files.delete(path);
   }
   check(files.delete(predecessor) && digest(read(predecessor)) === baseline, 'H2 histórico modificado');
   const raw = files.delete(manifest) ? read(manifest) : null;
@@ -112,6 +112,17 @@ function checkout(ref, initial) {
   }, initial);
 }
 
+// Revalida el árbol exacto del push sin solicitar recibos ni variables de otros destinos.
+export function pushVersion(env) {
+  const head = env.GITHUB_SHA;
+  check(env.GITHUB_REPOSITORY === 'romelhc95/studiamatch' && env.GITHUB_REPOSITORY_ID === '1510608913' &&
+    env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF === 'refs/heads/develop' &&
+    env.GITHUB_REF_PROTECTED === 'true' && sha.test(head) && git('rev-parse','HEAD').trim() === head &&
+    !git('status','--porcelain'), 'se requiere el push protegido exacto');
+  checkout(head,false);
+  return certificationVersion;
+}
+
 export function checkDeployment(branch, commit, tree, env) {
   check(sha.test(commit) && sha.test(tree), 'revisión inválida');
   const entries = checkout(commit,false);
@@ -123,17 +134,20 @@ export function checkDeployment(branch, commit, tree, env) {
 export function classifyChanges(paths, old, entries) {
   check(JSON.stringify(entries.slice(0,old.length)) === JSON.stringify(old), 'historial reescrito');
   const added = entries.length-old.length;
-  const files = {codigo:0, documentacion:0, antecedentes:0, propuesta:0, comun:0, controles:0};
+  const files = {codigo:0, documentacion:0, antecedentes:0, certificacion:0, propuesta:0, comun:0, controles:0};
+  const archived = new Set();
   for (const path of paths) {
     if (path.startsWith('db/free-nueva/propuesta/')) files.propuesta++;
-    else if (path.startsWith('db/free-nueva/') && path.endsWith('.sql')) files.antecedentes++;
+    else if (path.startsWith(nativeRoot+'migrations/'+certificationVersion+'_')) files.certificacion++;
+    else if (bundlePath(path) && path.endsWith('.sql')) archived.add(path.split('/').at(-1));
     else if (path===manifest || path.startsWith('db/migrations/')) files.comun++;
     else if (path.startsWith('tests/') || path.startsWith('db/') ||
              path.startsWith('.github/workflows/') || path==='web/scripts/migraciones.mjs') files.controles++;
     else if (path.startsWith('docs/') || /^[^/]+\.md$/i.test(path)) files.documentacion++;
     else files.codigo++;
   }
-  const kind = added ? (files.codigo ? 'mixto' : 'bd') : files.codigo ? 'codigo' :
+  files.antecedentes = archived.size;
+  const kind = added || files.certificacion ? (files.codigo ? 'mixto' : 'bd') : files.codigo ? 'codigo' :
     files.antecedentes ? 'antecedentes' : files.propuesta ? 'propuesta' :
     files.comun || files.controles ? 'controles' : files.documentacion ? 'documentacion' : 'sin-cambios';
   return {kind,files,added,history:entries.length};

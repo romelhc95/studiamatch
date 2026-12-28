@@ -31,5 +31,11 @@
       "file": "importar.sql",
       "sha256": "3bf5d214252a9a9499c90b68fd79fe9474ffb20d087bd0969fe48536860d559c"
     }
-  ]
+  ],
+  "native": {
+    "configSha256": "48f3ebdc60b1cffd6b9b41d95059b64f081067f1de0d30e76c86749a09e1537b",
+    "version": "20261228023127",
+    "name": "studiamatch_version_certificacion",
+    "sha256": "1309982ef062418da0f29a61ee7be5d40b21652b9842fc034e665fe838d91eab"
+  }
 }

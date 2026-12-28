@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { inspectBundle, inspectHistory } from '../../db/free-nueva.mjs';
+import { bundlePath, inspectBundle, inspectHistory, nativeRoot } from '../../db/free-nueva.mjs';
 import { plan } from '../../web/scripts/migraciones.mjs';
 
 const host = process.env.PGHOST;
@@ -13,8 +13,9 @@ assert.notEqual(process.getuid(), 0);
 const dir = lstatSync(host);
 assert.ok(dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o777) === 0o700);
 assert.ok(lstatSync(host + '/.s.PGSQL.55391').isSocket());
+let database='catalog_lab';
 const sql = input => execFileSync('/usr/lib/postgresql/17/bin/psql',
-  ['-X','-w','-qAt','-U','postgres','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'],
+  ['-X','-w','-qAt','-d',database,'-U','postgres','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'],
   { input, timeout:15000, encoding:'utf8', stdio:['pipe','pipe','pipe'] }).trim();
 const denied = (input, code) => assert.throws(() => sql(input), err => err.stderr.includes(code));
 assert.equal(sql("SELECT current_setting('listen_addresses')='' AND inet_server_addr() IS NULL AND current_database()='catalog_lab' AND current_user='postgres' AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)"),'t');
@@ -25,14 +26,17 @@ const read = path => readFileSync('../../'+path, 'utf8');
 const files = readdirSync('../../db',{recursive:true}).filter(p=>lstatSync('../../db/'+p).isFile()).map(p=>'db/'+p);
 const base = 'db/free-nueva/';
 const versions = inspectBundle(files,read);
-assert.equal(versions.length,3);
-const file = row => base + row.version + '_' + row.name + '.sql';
+assert.equal(versions.length,4);
+const file = row => nativeRoot + 'migrations/' + row.version + '_' + row.name + '.sql';
 assert.deepEqual(plan(files,read),JSON.parse(read('db/migraciones.json')).migrations);
-for (const path of files.filter(p=>p.startsWith(base))) {
+for (const path of files.filter(bundlePath)) {
   assert.throws(()=>plan(files,p=>read(p)+(p===path?' ':'')));
   assert.throws(()=>plan(files.filter(p=>p!==path),read));
 }
 assert.throws(()=>plan([...files,base+'extra.sql'],read));
+for (const path of ['migrations/20990101000000_extra.sql','functions/example/index.ts','seed.sql']) {
+  assert.throws(()=>plan([...files,nativeRoot+path],read));
+}
 assert.throws(()=>plan([...files,'supabase/migrations/extra.sql'],read));
 const observation = `
   WITH private_tables AS (
@@ -95,6 +99,10 @@ const observation = `
     SELECT json_build_object('names',coalesce(json_agg(oid::regclass::text ORDER BY oid::regclass::text COLLATE "C"),'[]'),
       'tables',count(*),'forced',count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity),
       'admin',(SELECT data FROM admin),
+      'anonMarker',EXISTS (SELECT FROM pg_class m WHERE m.oid=to_regclass('public.studiamatch_version_certificacion')
+        AND has_table_privilege('anon',m.oid,'SELECT')
+        AND NOT EXISTS (SELECT FROM aclexplode(m.relacl) a WHERE a.grantee<>m.relowner AND
+          (a.grantee<>'anon'::regrole OR a.privilege_type<>'SELECT' OR a.is_grantable))),
       'adminRpc',to_regprocedure('public.admin_signed_rpc(text,jsonb,text)') IS NOT NULL,
       'privateAccess',EXISTS (SELECT FROM private_tables c CROSS JOIN pg_roles r
         WHERE r.rolname IN ('anon','authenticated','service_role','authenticator','supabase_storage_admin','supabase_realtime_admin')
@@ -128,8 +136,9 @@ const observe = () => sql(`BEGIN READ ONLY;
 function applyNext(row, fault=false) {
   assert.equal(inspect().pending[0],row.version);
   const text=read(file(row));
-  assert.ok(text.endsWith('COMMIT;\n') && !text.includes('$history$'));
-  const txn=text.slice(0,-8)+`
+  const native=row===versions[3];
+  assert.ok((native ? text.startsWith('DO $certificacion$') : text.endsWith('COMMIT;\n')) && !text.includes('$history$'));
+  const txn=(native ? 'BEGIN;\n'+text : text.slice(0,-8))+`
     INSERT INTO supabase_migrations.schema_migrations(version,name,statements)
       VALUES ('${row.version}','${row.name}',ARRAY[$history$${text}$history$]);
     ${fault?'SELECT 1/0;':''}
@@ -138,12 +147,13 @@ function applyNext(row, fault=false) {
   else sql(txn);
 }
 assert.equal(inspect().state,'initial');
-for (const [i,row] of versions.entries()) {
+for (const row of versions.slice(0,3)) {
   const before=snapshot();
   applyNext(row,true);
   assert.deepEqual(snapshot(),before);
   applyNext(row);
-  assert.equal(inspect().state,i===2?'exact':'partial');
+  assert.equal(inspect().state,'partial');
+  assert.deepEqual(inspect().pending,versions.slice(versions.indexOf(row)+1).map(r=>r.version));
   assert.throws(()=>applyNext(row));
   console.log('OK rollback, prefijo, alta y rechazo de repetición',row.version);
 }
@@ -205,11 +215,11 @@ for (const key of Object.keys(exact.layout.admin)) {
   delete obs.layout.admin[key];
   assert.throws(()=>inspect(obs));
 }
-assert.equal(inspect().state,'exact');
+assert.deepEqual(inspect().pending,[versions[3].version]);
 assert.equal(observe(),end);
 console.log('OK 002 conforme tras las reversiones, mismas ACL, políticas e historial');
 
-for (const version of inspect().pending) applyNext(versions.find(r=>r.version===version));
+
 assert.equal(observe(),end);
 for (const patch of [{total:85},{total:26},{target:'Pro'},{project:sha('otro')},
     {history:exact.history.toReversed()},{history:[...exact.history,exact.history[0]],total:4}]) {
@@ -232,6 +242,7 @@ for (const key of ['version','name','statements','sha256']) {
 sql("UPDATE supabase_migrations.schema_migrations SET statements[1]=statements[1]||' ' WHERE version='20261227190040'");
 const drift=snapshot();
 denied(read(base+'propuesta/003_procedencia.sql'),'Historial previo incompatible');
+denied(read(file(versions[3])),'Historial previo incompatible');
 assert.throws(()=>inspect());
 assert.deepEqual(snapshot(),drift);
 // Restitución solo del defecto sintético, nunca desde el plan.
@@ -275,6 +286,63 @@ function closed(tables) {
 }
 closed(6);
 console.log('OK 6/6 RLS forzada, 5 políticas Admin, ninguna cuenta, vistas 28/3/2 exactas, anon vacío');
+// Copia independiente desde 002 para mantener el ensayo de la propuesta en su prefijo original.
+const beforeClone=observe();
+function copy002(name) {
+  execFileSync('/usr/lib/postgresql/17/bin/createdb',
+    ['-w','-U','supabase_admin','-T','catalog_lab','-O','postgres',name],{timeout:15000});
+  database=name;
+  assert.deepEqual(snapshot(),exact);
+}
+copy002('version_lab');
+const marker=versions[3];
+const initial=observe();
+applyNext(marker,true);
+assert.equal(observe(),initial);
+assert.deepEqual(snapshot(),exact);
+denied(`BEGIN;
+  GRANT sm_catalog_owner TO postgres WITH INHERIT FALSE, SET TRUE;
+  SET LOCAL ROLE sm_catalog_owner;
+  ALTER VIEW public.categories SET (security_invoker=false);
+  SET LOCAL ROLE NONE;
+  ${read(file(marker))}`,'Esquema de certificación incompatible');
+assert.deepEqual(snapshot(),exact);
+applyNext(marker);
+const ready=snapshot();
+assert.deepEqual(ready.history.slice(0,3),exact.history);
+assert.deepEqual(inspect(ready),{state:'exact',count:4,pending:[]});
+assert.deepEqual(ready.layout.admin,exact.layout.admin);
+assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
+  SELECT version FROM public.studiamatch_version_certificacion;
+  SELECT (SELECT count(*) FROM public.institutions),(SELECT count(*) FROM public.categories),
+    (SELECT count(*) FROM public.courses_public_effective);
+  ROLLBACK;`),marker.version+'\n0|0|0');
+assert.equal(sql(`SELECT count(*) FROM pg_depend d JOIN pg_rewrite r ON d.objid=r.oid
+  WHERE d.classid='pg_rewrite'::regclass AND d.refclassid='pg_class'::regclass AND d.refobjid<>r.ev_class
+    AND r.ev_class='public.studiamatch_version_certificacion'::regclass;`),'0');
+assert.equal(sql(`SELECT has_table_privilege('anon','public.studiamatch_version_certificacion',
+  'SELECT WITH GRANT OPTION,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN');`),'f');
+denied('SET ROLE authenticated; SELECT * FROM public.studiamatch_version_certificacion;','42501');
+const committed=observe();
+assert.throws(()=>applyNext(marker));
+assert.deepEqual(inspect().pending,[]);
+assert.equal(observe(),committed);
+assert.throws(()=>inspect(modified('REVOKE SELECT ON public.studiamatch_version_certificacion FROM anon;',false)));
+assert.throws(()=>inspect(modified(`CREATE OR REPLACE VIEW public.studiamatch_version_certificacion
+  WITH (security_invoker=true,security_barrier=true) AS SELECT 'anterior'::text AS version;`,false)));
+assert.deepEqual(snapshot(),ready);
+// Segunda instalación independiente sobre el prefijo ya existente. Nunca ejecutar los antecedentes.
+copy002('replay_lab');
+const previousRows=()=>sql("SELECT jsonb_agg(jsonb_build_array(version,xmin,ctid) ORDER BY version) FROM supabase_migrations.schema_migrations WHERE version<='20261227190040';");
+const frozen=previousRows();
+assert.deepEqual(inspect().pending,[marker.version]);
+for (const v of inspect().pending) applyNext(versions.find(row=>row.version===v));
+assert.equal(previousRows(),frozen);
+assert.deepEqual(snapshot(),ready);
+assert.deepEqual(inspect().pending,[]);
+console.log('OK nativa 001→002→004, clon desde 002 solo 004, historial y esquema incorrectos bloqueados, rollback, anon',marker.version,'0/0/0, relectura sin repetición');
+database='catalog_lab';
+assert.equal(observe(),beforeClone);
 const draft=name=>read(base+'propuesta/'+name+'.sql');
 const schema=draft('003_procedencia');
 const prior=observe();

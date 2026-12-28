@@ -5,6 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { source, confirm } from '../../web/scripts/version-certificacion.mjs';
+import { certificationVersion } from '../../db/free-nueva.mjs';
 import { targetPlan, fingerprint } from '../../db/ejecutor.mjs';
 import { checkCI, classifyChanges, plan, verifyHistory } from '../../web/scripts/migraciones.mjs';
 
@@ -154,9 +156,9 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
   for (const path of [script,base,'db/ejecutor.mjs']) copy(path);
   write(history,manifest([]));
   let previous=save();
-  function validate(kind,branch='develop') {
+  function validate(kind,branch='develop',native=false) {
     const head=save(), tree=git('rev-parse','HEAD^{tree}');
-    const added=kind==='bd'||kind==='mixto';
+    const added=!native && (kind==='bd'||kind==='mixto');
     const hasHistory=added||previousWithDelta;
     for (const pr of [true,false]) {
       const env={GITHUB_REPOSITORY:'romelhc95/studiamatch',GITHUB_REPOSITORY_ID:'1510608913',
@@ -181,7 +183,8 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
       const out=JSON.parse(result.stdout);
       assert.equal(out.changes.kind,kind);
       assert.equal(out.added,Number(added));
-      if (kind==='antecedentes') {
+      if (native) {
+        assert.equal(out.changes.files.certificacion,1);
         assert.equal(out.changes.files.antecedentes,3);
         assert.equal(out.changes.files.propuesta,3);
       }
@@ -192,7 +195,30 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
   let previousWithDelta=false;
   copy('db/free-nueva');
   copy('db/free-nueva.mjs');
-  validate('antecedentes');
+  copy('db/certificacion');
+  copy('web/scripts/version-certificacion.mjs');
+  validate('mixto','develop',true);
+  const call=extra=>run(process.execPath,['--input-type=module','-e',
+    "import {pushVersion} from './web/scripts/migraciones.mjs';console.log(pushVersion(process.env))"],{
+      GITHUB_REPOSITORY:'romelhc95/studiamatch',GITHUB_REPOSITORY_ID:'1510608913',
+      GITHUB_EVENT_NAME:'push',GITHUB_REF_PROTECTED:'true',GITHUB_REF:'refs/heads/develop',GITHUB_SHA:previous,...extra,
+    });
+  assert.equal(call({}).stdout.trim(),certificationVersion);
+  for (const patch of [{GITHUB_EVENT_NAME:'pull_request'},{GITHUB_REF:'refs/heads/main'},
+    {GITHUB_REF_PROTECTED:'false'},{GITHUB_REPOSITORY_ID:'1'},{GITHUB_SHA:commit}]) {
+    assert.notEqual(call(patch).status,0);
+  }
+  const extraPath='db/certificacion/supabase/migrations/20990101000000_extra.sql';
+  write(extraPath,'SELECT 1;');
+  assert.notEqual(call({}).status,0);
+  const current=previous;
+  previous=save();
+  assert.notEqual(call({}).status,0);
+  git('update-ref','HEAD',current);
+  previous=current;
+  rmSync(join(cwd,extraPath));
+  git('add','-A');
+  assert.equal(call({}).stdout.trim(),certificationVersion);
   write('README.md','documentación');
   validate('documentacion','main');
   write('web/app.js','// ensayo');
@@ -210,4 +236,56 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
   validate('mixto');
   write('web/app.js','// posterior');
   validate('codigo');
+});
+
+test('certificación: pines independientes y forma exacta antes del transporte',async()=>{
+  const env={CERT_NUEVA_URL:'https://'+'z'.repeat(20)+'.supabase.co',CERT_NUEVA_PUBLICABLE:'sb_publishable_'+'a'.repeat(32)};
+  assert.throws(()=>source({}));
+  assert.throws(()=>source(env));
+  // Solo esta copia de prueba en memoria sustituye las dos referencias por huellas sintéticas.
+  const script=new URL('../../web/scripts/version-certificacion.mjs',import.meta.url);
+  const text=readFileSync(script,'utf8').replace('./migraciones.mjs',new URL('./migraciones.mjs',script).href)
+    .replace('68d17ce5c633860eddc2808ab10a5f6892252ea196b4093012211906a7087700',digest(env.CERT_NUEVA_URL))
+    .replace('b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06',digest(env.CERT_NUEVA_PUBLICABLE));
+  const lab=await import('data:text/javascript;base64,'+Buffer.from(text).toString('base64'));
+  assert.deepEqual(lab.source(env),{url:env.CERT_NUEVA_URL+'/rest/v1/studiamatch_version_certificacion?select=version&limit=2',key:env.CERT_NUEVA_PUBLICABLE});
+  for (const patch of [{CERT_NUEVA_URL:env.CERT_NUEVA_URL.replace('z','b')},{CERT_NUEVA_URL:env.CERT_NUEVA_URL+'/'},
+    {CERT_NUEVA_PUBLICABLE:env.CERT_NUEVA_PUBLICABLE+'x'},{CERT_NUEVA_PUBLICABLE:''}]) {
+    assert.throws(()=>lab.source({...env,...patch}));
+  }
+});
+
+test('versión: GET limitado, dos coincidencias consecutivas, espera y cierre sin datos',async()=>{
+  const url='https://ensayo.invalid/rest/v1/studiamatch_version_certificacion?select=version&limit=2';
+  const ok=JSON.stringify([{version:certificationVersion}]);
+  let calls,clock;
+  const run=responses=>{
+    clock=0;
+    calls=0;
+    return confirm(certificationVersion,{url,key:'ficticio'},async(target,init)=>{
+      assert.equal(target,url);
+      assert.equal(init.method,'GET');
+      assert.equal(init.credentials,'omit');
+      assert.equal(init.redirect,'error');
+      assert.equal(init.cache,'no-store');
+      assert.deepEqual(init.headers,{apikey:'ficticio',Prefer:'count=exact',Accept:'application/json','Cache-Control':'no-cache'});
+      const change=responses[calls++]??{};
+      if (change.error) throw new Error('interrupción');
+      clock+=change.time??0;
+      return {url,redirected:false,status:200,headers:new Headers({'content-type':'application/json; charset=utf-8',
+        'content-range':'0-0/1','set-cookie':'omitida',...change.meta}),
+        body:new Response(change.text??ok).body,...change};
+    },async ms=>{clock+=ms;},()=>clock);
+  };
+  assert.equal(await run([]),2);
+  assert.equal(await run([{status:404},{},{status:503}]),5);
+  await assert.rejects(run(Array(6).fill({status:404})));
+  assert.equal(calls,6);
+  for (const change of [{text:'[]'},{text:'[{"version":"20261227190040"}]'},{text:'[{"version":"'+certificationVersion+'","otro":0}]'},
+    {text:ok+ok},{text:ok+' '.repeat(257)},{text:'['},{url:url+'x'},{redirected:true},{time:50000},{error:true},
+    {meta:{'content-range':'0-0/2'}},{meta:{'content-type':'text/html'}},{meta:{location:'/otra'}},
+    {status:401},{status:403},{status:429},{status:206}]) {
+    await assert.rejects(run([{},change]));
+    assert.equal(calls,2);
+  }
 });
