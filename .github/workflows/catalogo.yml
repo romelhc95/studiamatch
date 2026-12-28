@@ -51,6 +51,17 @@ jobs:
             --mount "type=bind,src=$node_bin,dst=/usr/local/bin/node,readonly" \
             --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh
 
+      - name: Confirmar versión de la nueva Free por lectura anónima
+        if: >-
+          github.event_name == 'push' && github.repository == 'romelhc95/studiamatch' &&
+          github.repository_id == '1510608913' && github.ref == 'refs/heads/develop' &&
+          github.ref_protected && !github.event.deleted
+        timeout-minutes: 1
+        env:
+          CERT_NUEVA_URL: ${{ vars.CERT_NUEVA_URL }}
+          CERT_NUEVA_PUBLICABLE: ${{ vars.CERT_NUEVA_PUBLICABLE }}
+        run: node web/scripts/version-certificacion.mjs
+
   catalogo-ci:
     name: catalogo-ci
     needs: migraciones

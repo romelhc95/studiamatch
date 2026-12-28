@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto';
 const digest = data => createHash('sha256').update(data).digest('hex');
 const prefix = 'db/free-nueva/';
 const manifest = prefix + 'manifiesto.json';
-const pin = '1a8ba01b717e3a35804eea0a78a1d9436fe7cbd5a86e91af690dd025043626b0';
+export const nativeRoot = 'db/certificacion/supabase/';
+export const certificationVersion = '20261228023127';
+const pin = '886d5b7c0339029fe4242acd257e42bcc87c78b55505d78e8b6ed4cda8e7dd19';
+const previousPin = '1a8ba01b717e3a35804eea0a78a1d9436fe7cbd5a86e91af690dd025043626b0';
 // Pares ordenados [nombre, format_type] y pg_get_viewdef(oid,false) con search_path pg_catalog.
 const views = {
   courses_public_effective: {columns:28,
@@ -52,12 +55,19 @@ const admin002 = {
 
 function verifyLayout(total, layout) {
   const names = total ? ['catalogo_privado.categories','catalogo_privado.courses','catalogo_privado.institutions'] : [];
-  if (total === 3) names.unshift('admin_privado.memberships','admin_privado.signing_keys','admin_privado.used_nonces');
+  if (total >= 3) names.unshift('admin_privado.memberships','admin_privado.signing_keys','admin_privado.used_nonces');
   const tables = names.length;
   requireMatch(layout && JSON.stringify(layout.names) === JSON.stringify(names) && layout.tables === tables && layout.forced === tables &&
-    isDeepStrictEqual(layout.admin,total === 3 ? admin002 : null) &&
-    layout.adminRpc === (total === 3) && layout.privateAccess === false &&
-    layout.views && Object.keys(layout.views).length === (total ? 3 : 0));
+    isDeepStrictEqual(layout.admin,total >= 3 ? admin002 : null) &&
+    layout.adminRpc === (total >= 3) && layout.privateAccess === false &&
+    layout.views && Object.keys(layout.views).length === (total === 4 ? 4 : total ? 3 : 0));
+  if (total === 4) {
+    const marker = layout.views.studiamatch_version_certificacion;
+    requireMatch(marker?.columns === 1 && marker.invoker === true && marker.barrier === true &&
+      marker.contract === digest('[["version","text"]]') &&
+      marker.definition === digest(` SELECT '${certificationVersion}'::text AS version;`) &&
+      layout.anonMarker === true);
+  }
   if (!total) return;
   for (const [name, expected] of Object.entries(views)) {
     const view = layout.views[name];
@@ -71,21 +81,37 @@ function requireMatch(ok) {
 }
 
 // Solo excluye del plan 85/26 los bytes concretos revisados, también los borradores.
-export function inspectBundle(paths, read) {
-  const files = new Set(paths.filter(path => path.startsWith(prefix)));
+export function bundlePath(path) {
+  return path.startsWith(prefix) || path.startsWith('db/certificacion/');
+}
+
+export function inspectBundle(paths, read, initial = false) {
+  const files = new Set(paths.filter(bundlePath));
+  // Solo la base de la comparación Git puede conservar la ubicación anterior.
+  const legacy = initial && !paths.some(path => path.startsWith('db/certificacion/'));
   function take(path, expected) {
     requireMatch(files.delete(path));
     const content = read(path);
     requireMatch(digest(content) === expected);
     return content;
   }
-  const data = JSON.parse(take(manifest, pin));
-  for (const { version, name, sha256 } of data.installed) {
-    take(prefix + version + '_' + name + '.sql', sha256);
+  const data = JSON.parse(take(manifest, legacy ? previousPin : pin));
+  const entries = [...data.installed];
+  if (!legacy) {
+    const {configSha256,...marker} = data.native;
+    take(nativeRoot+'config.toml',configSha256);
+    requireMatch(marker.version === certificationVersion && marker.name === 'studiamatch_version_certificacion');
+    entries.push(marker);
+  }
+  let prior = '';
+  for (const { version, name, sha256 } of entries) {
+    requireMatch(/^\d{14}$/.test(version) && version > prior);
+    prior = version;
+    take((legacy ? prefix : nativeRoot+'migrations/') + version + '_' + name + '.sql', sha256);
   }
   for (const { file, sha256 } of data.proposal) take(prefix + 'propuesta/' + file, sha256);
   requireMatch(files.size === 0);
-  return data.installed;
+  return entries;
 }
 
 // Las huellas de proyecto deben proceder de canales distintos. Un prefijo no autoriza DDL.
