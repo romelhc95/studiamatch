@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { plan } from '../../web/scripts/migraciones.mjs';
+import { classifyChanges, plan } from '../../web/scripts/migraciones.mjs';
 import { change, contract, deltaFor, execute, fingerprint, forecast, histories, versionDelta } from '../../db/ejecutor.mjs';
 
 const root = fileURLToPath(new URL('../../',import.meta.url));
@@ -195,10 +195,40 @@ function run(scope,action,index=0,port=adapter) {
   return execute(scope,port,spec,grant(spec),now);
 }
 
+// Dos consumidores SQL del banco. El anterior sigue leyendo el histórico y
+// el candidato exige el objeto nuevo. Ninguno genera constancias de proveedor.
+function mixed(scope) {
+  const entries=scope.changes.map(item=>item.entry);
+  const paths=[...Object.keys(fixture),'web/cliente-de-ensayo.mjs'];
+  assert.equal(classifyChanges(paths,[],entries).kind,'mixto');
+  const previous=()=>sql(db(scope),'BEGIN READ ONLY; SELECT count(*) FROM public.lab_history; ROLLBACK;');
+  assert.equal(previous(),String(scope.base.count));
+  let releases=0;
+  return {
+    get releases() { return releases; },
+    release(receipt) {
+      // Conexión distinta de la escritura y de la relectura del ejecutor.
+      const state=adapter.read(scope);
+      assert.equal(forecast(scope,state).status,'omit','BD pendiente');
+      assert.deepEqual(receipt,state.events[0],'sin constancia concordante');
+      assert.equal(previous(),String(scope.base.count));
+      const result=sql(db(scope),`BEGIN READ ONLY;
+        SELECT count(*) FROM public.lab_versions v LEFT JOIN public.simulacion s ON s.id=1
+        WHERE v.version='${version}' AND s.id IS NULL;
+        ROLLBACK;`);
+      assert.equal(result,'1');
+      releases++;
+    },
+  };
+}
+
 function exercise(start) {
   const free = scopes.develop;
   const pro = scopes.main;
+  const app=mixed(free);
+  const live=mixed(pro);
   const spec = request(free,'apply',0);
+  assert.throws(()=>app.release(),/BD pendiente/);
   assert.throws(()=>forecast({...free,mode:'protected'},start.develop.state),/plan alterado/);
   const altered = structuredClone(start.develop.state);
   altered.history[0].h = hash('otro');
@@ -219,7 +249,9 @@ function exercise(start) {
   assert.deepEqual(snapshot(free),start.develop);
   assert.deepEqual(snapshot(pro),start.main);
 
-  let commits=0, reads=0;
+  assert.throws(()=>app.release(),/BD pendiente/);
+  assert.equal(app.releases,0);
+  let commits=0, reads=0, receipt;
   const lost = {
     ...adapter,
     transact(...args) {
@@ -228,14 +260,25 @@ function exercise(start) {
       throw Object.assign(new Error('acuse perdido'),{code:'EPIPE'});
     },
     read(scope) {
-      if (commits) reads++;
-      return adapter.read(scope);
+      const state=adapter.read(scope);
+      if (commits) {
+        reads++;
+        receipt=state.events[0];
+      }
+      return state;
     },
   };
   assert.equal(run(free,'apply',0,lost).ack,'reconciled');
   assert.equal(commits,1);
   assert.equal(reads,1);
   events({test:'acuse-perdido',commits,reads,reenvios:0});
+  assert.throws(()=>app.release(),/sin constancia/);
+  assert.throws(()=>app.release([...receipt,'otro']),/sin constancia/);
+  assert.equal(app.releases,0);
+  app.release(receipt);
+  assert.equal(app.releases,1);
+  events({test:'mixto-local',commits,reconciliaciones:reads,contratoAnterior:true,
+    sinRecibo:0,liberacionesTrasRelectura:app.releases});
   const applied = snapshot(free);
   const second = change({version:'20270101000001_siguiente',up:hash('CREATE TABLE public.siguiente(id uuid);'),
     down:hash('DROP TABLE public.siguiente;')},'CREATE TABLE public.siguiente(id uuid);','DROP TABLE public.siguiente;');
@@ -270,6 +313,8 @@ function exercise(start) {
       assert.deepEqual(modified.state.objects[0].contract,applied.state.objects[0].contract);
       assert.notDeepEqual(modified.state.objects[0].identity,applied.state.objects[0].identity);
     }
+    assert.throws(()=>app.release(receipt),/deriva/);
+    assert.equal(app.releases,1);
     assert.throws(()=>run(pro,'apply'),/deriva/);
     assert.throws(()=>run(free,'revert'),/deriva/);
     assert.deepEqual(snapshot(pro),start.main);
@@ -282,6 +327,9 @@ function exercise(start) {
   const fault = snapshot(pro);
   assert.throws(()=>run(pro,'apply'),error=>error.stderr?.includes('failure'));
   assert.deepEqual(snapshot(pro),fault);
+  assert.throws(()=>live.release(receipt),/BD pendiente/);
+  assert.equal(live.releases,0);
+  events({test:'mixto-fallo-transaccional',liberaciones:live.releases,rollback:true});
   sql(db(pro),'ALTER TABLE public.lab_events DROP CONSTRAINT failure;');
   assert.deepEqual(snapshot(pro),start.main);
   assert.equal(run(pro,'apply').status,'omit');

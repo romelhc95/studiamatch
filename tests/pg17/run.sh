@@ -21,3 +21,4 @@ trap stop EXIT
 "$bin/psql" -X -v ON_ERROR_STOP=1 -f test.sql
 node ./migraciones.mjs
 echo "H2 PG17 confirmado"
+bash ./free-nueva.sh

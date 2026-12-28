@@ -1,0 +1,377 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { inspectBundle, inspectHistory } from '../../db/free-nueva.mjs';
+import { plan } from '../../web/scripts/migraciones.mjs';
+
+const host = process.env.PGHOST;
+assert.match(host, /^\/tmp\/sm-nueva\.[a-zA-Z0-9]{8}$/);
+assert.equal(process.env.PGPORT, '55391');
+assert.equal(process.env.PGDATABASE, 'catalog_lab');
+assert.notEqual(process.getuid(), 0);
+const dir = lstatSync(host);
+assert.ok(dir.isDirectory() && dir.uid === process.getuid() && (dir.mode & 0o777) === 0o700);
+assert.ok(lstatSync(host + '/.s.PGSQL.55391').isSocket());
+const sql = input => execFileSync('/usr/lib/postgresql/17/bin/psql',
+  ['-X','-w','-qAt','-U','postgres','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose'],
+  { input, timeout:15000, encoding:'utf8', stdio:['pipe','pipe','pipe'] }).trim();
+const denied = (input, code) => assert.throws(() => sql(input), err => err.stderr.includes(code));
+assert.equal(sql("SELECT current_setting('listen_addresses')='' AND inet_server_addr() IS NULL AND current_database()='catalog_lab' AND current_user='postgres' AND NOT (SELECT rolsuper FROM pg_roles WHERE rolname=current_user)"),'t');
+const sha = s => createHash('sha256').update(s).digest('hex');
+const cluster = process.argv[2];
+assert.match(cluster, /^sm_lab_[a-f0-9-]{36}$/);
+const read = path => readFileSync('../../'+path, 'utf8');
+const files = readdirSync('../../db',{recursive:true}).filter(p=>lstatSync('../../db/'+p).isFile()).map(p=>'db/'+p);
+const base = 'db/free-nueva/';
+const versions = inspectBundle(files,read);
+assert.equal(versions.length,3);
+const file = row => base + row.version + '_' + row.name + '.sql';
+assert.deepEqual(plan(files,read),JSON.parse(read('db/migraciones.json')).migrations);
+for (const path of files.filter(p=>p.startsWith(base))) {
+  assert.throws(()=>plan(files,p=>read(p)+(p===path?' ':'')));
+  assert.throws(()=>plan(files.filter(p=>p!==path),read));
+}
+assert.throws(()=>plan([...files,base+'extra.sql'],read));
+assert.throws(()=>plan([...files,'supabase/migrations/extra.sql'],read));
+const observation = `
+  WITH private_tables AS (
+    SELECT * FROM pg_class WHERE relnamespace IN (to_regnamespace('catalogo_privado'),to_regnamespace('admin_privado'))
+      AND relkind='r'
+  ), routines AS (
+    SELECT p.* FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+    WHERE n.nspname='admin_privado' OR
+      (n.nspname='public' AND p.proname IN ('admin_signed_rpc','admin_current_user_role'))
+  ), admin AS (
+    SELECT CASE WHEN to_regnamespace('admin_privado') IS NULL AND NOT EXISTS (SELECT FROM routines)
+      AND to_regrole('sm_admin_reader') IS NULL THEN NULL ELSE json_build_object(
+      'functions',(SELECT json_agg(json_build_array(p.oid::regprocedure::text,
+        encode(sha256(convert_to(pg_get_functiondef(p.oid),'UTF8')),'hex'),pg_get_userbyid(p.proowner),
+        (SELECT json_agg(json_build_array(pg_get_userbyid(a.grantor),
+            CASE WHEN a.grantee=0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,a.privilege_type,a.is_grantable)
+            ORDER BY pg_get_userbyid(a.grantee) COLLATE "C",pg_get_userbyid(a.grantor) COLLATE "C")
+          FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a),
+        (SELECT json_agg(json_build_array(r.rolname,has_function_privilege(r.oid,p.oid,'EXECUTE WITH GRANT OPTION'))
+            ORDER BY r.rolname COLLATE "C") FROM pg_roles r WHERE NOT r.rolsuper
+            AND has_function_privilege(r.oid,p.oid,'EXECUTE,EXECUTE WITH GRANT OPTION')))
+        ORDER BY p.oid::regprocedure::text COLLATE "C") FROM routines p),
+      'policies',(SELECT json_agg(json_build_array(p.polrelid::regclass::text,p.polname,p.polcmd,p.polpermissive,
+          (SELECT json_agg(CASE WHEN id=0 THEN 'PUBLIC' ELSE pg_get_userbyid(id) END
+            ORDER BY pg_get_userbyid(id) COLLATE "C") FROM unnest(p.polroles) id),
+          pg_get_expr(p.polqual,p.polrelid,false),pg_get_expr(p.polwithcheck,p.polrelid,false))
+          ORDER BY p.polrelid::regclass::text COLLATE "C",p.polname COLLATE "C")
+        FROM pg_policy p JOIN private_tables t ON t.oid=p.polrelid),
+      'owner',(SELECT NOT (r.rolcanlogin OR r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb
+          OR r.rolinherit OR r.rolreplication) AND r.oid=n.nspowner
+        AND NOT has_schema_privilege(r.oid,'public','CREATE')
+        AND NOT has_schema_privilege(r.oid,'extensions','USAGE,CREATE')
+        AND NOT has_database_privilege(r.oid,current_database(),'CREATE')
+        AND NOT EXISTS (SELECT FROM pg_roles x WHERE x.oid<>r.oid AND NOT x.rolsuper
+              AND pg_has_role(x.oid,r.oid,'USAGE,SET'))
+        AND NOT EXISTS (SELECT FROM private_tables t WHERE t.relnamespace=n.oid AND t.relowner<>r.oid)
+        AND NOT EXISTS (SELECT FROM private_tables t WHERE t.relnamespace=n.oid AND
+          (NOT has_table_privilege(r.oid,t.oid,'SELECT') OR (t.relname='used_nonces' AND
+            (NOT has_table_privilege(r.oid,t.oid,'INSERT') OR NOT has_table_privilege(r.oid,t.oid,'DELETE')))))
+        AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
+        FROM pg_roles r,pg_namespace n WHERE r.rolname='sm_admin_reader' AND n.nspname='admin_privado'),
+      'dependency',EXISTS (SELECT FROM pg_depend d JOIN pg_depend e ON e.objid=d.refobjid
+        JOIN pg_extension x ON x.oid=e.refobjid WHERE d.classid='pg_proc'::regclass AND d.refclassid='pg_proc'::regclass
+        AND d.objid=to_regprocedure('admin_privado.hmac_sha256(bytea,bytea)') AND d.deptype='n'
+        AND d.refobjid=to_regprocedure('extensions.hmac(bytea,bytea,text)') AND e.classid='pg_proc'::regclass
+        AND e.refclassid='pg_extension'::regclass AND e.deptype='e' AND x.extname='pgcrypto'
+        AND has_function_privilege(to_regrole('sm_admin_reader'),d.refobjid,'EXECUTE')
+        AND NOT has_function_privilege(to_regrole('sm_admin_reader'),d.refobjid,'EXECUTE WITH GRANT OPTION')),
+      'access',has_schema_privilege('authenticated','public','USAGE')
+        AND pg_has_role('authenticator','authenticated','SET') AND NOT pg_has_role('authenticator','authenticated','USAGE')
+        AND NOT EXISTS (SELECT FROM private_tables t WHERE t.relnamespace=to_regnamespace('admin_privado')
+          AND (NOT has_table_privilege('postgres',t.oid,'SELECT') OR has_table_privilege('postgres',t.oid,
+               'SELECT WITH GRANT OPTION,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')))
+        AND NOT EXISTS (SELECT FROM private_tables t JOIN pg_attribute a ON a.attrelid=t.oid WHERE a.attacl IS NOT NULL)
+        AND NOT EXISTS (SELECT FROM private_tables t,LATERAL aclexplode(t.relacl) a WHERE a.grantee<>t.relowner)
+        AND NOT EXISTS (SELECT FROM pg_namespace n,LATERAL aclexplode(n.nspacl) a
+                        WHERE n.nspname='admin_privado' AND a.grantee<>n.nspowner)
+    ) END AS data
+  ), layout AS (
+    SELECT json_build_object('names',coalesce(json_agg(oid::regclass::text ORDER BY oid::regclass::text COLLATE "C"),'[]'),
+      'tables',count(*),'forced',count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity),
+      'admin',(SELECT data FROM admin),
+      'adminRpc',to_regprocedure('public.admin_signed_rpc(text,jsonb,text)') IS NOT NULL,
+      'privateAccess',EXISTS (SELECT FROM private_tables c CROSS JOIN pg_roles r
+        WHERE r.rolname IN ('anon','authenticated','service_role','authenticator','supabase_storage_admin','supabase_realtime_admin')
+          AND (has_schema_privilege(r.oid,c.relnamespace,'USAGE,CREATE')
+          OR has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'))),
+      'views',(SELECT coalesce(json_object_agg(c.relname,json_build_object('columns',c.relnatts,
+        'contract', (SELECT encode(sha256(convert_to('['||string_agg(
+                   '['||to_json(a.attname)::text||','||to_json(format_type(a.atttypid,a.atttypmod))::text||']',
+                   ',' ORDER BY a.attnum)||']','UTF8')),'hex') FROM pg_attribute a
+                   WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),
+        'definition',encode(sha256(convert_to(pg_get_viewdef(c.oid,false),'UTF8')),'hex'),
+        'barrier',c.reloptions @> ARRAY['security_barrier=true'],'invoker',c.reloptions @> ARRAY['security_invoker=true'])), '{}')
+        FROM pg_class c WHERE c.relnamespace='public'::regnamespace AND c.relkind='v')
+      ) AS data FROM private_tables
+  )
+  SELECT json_build_object('layout',(SELECT data FROM layout),'target','Free-nueva','project',encode(sha256(convert_to(current_setting('cluster_name'),'UTF8')),'hex'),
+    'total',count(*),'history',coalesce(json_agg(json_build_object('version',version,'name',name,
+    'statements',cardinality(statements),'sha256',encode(sha256(convert_to(statements[1],'UTF8')),'hex'))
+    ORDER BY version),'[]')) FROM supabase_migrations.schema_migrations;`;
+const snapshot = () => JSON.parse(sql(`BEGIN READ ONLY; SET LOCAL search_path=pg_catalog; ${observation} ROLLBACK;`));
+const inspect = (obs=snapshot())=>inspectHistory(files,read,sha(cluster),obs);
+const observe = () => sql(`BEGIN READ ONLY;
+  SELECT jsonb_agg(jsonb_build_array(version,xmin,ctid) ORDER BY version) FROM supabase_migrations.schema_migrations;
+  SELECT jsonb_agg(jsonb_build_array(oid,relname,relowner,relacl,xmin) ORDER BY oid) FROM pg_class
+    WHERE relnamespace IN ('public'::regnamespace,'catalogo_privado'::regnamespace,'admin_privado'::regnamespace);
+  SELECT jsonb_agg(m ORDER BY oid) FROM pg_auth_members m;
+  SELECT jsonb_agg(p ORDER BY oid) FROM pg_policy p;
+  ROLLBACK;`);
+// Solo en el doble local: el proveedor simulado registra exactamente el original
+// como única sentencia, dentro de la transacción y antes de su COMMIT.
+function applyNext(row, fault=false) {
+  assert.equal(inspect().pending[0],row.version);
+  const text=read(file(row));
+  assert.ok(text.endsWith('COMMIT;\n') && !text.includes('$history$'));
+  const txn=text.slice(0,-8)+`
+    INSERT INTO supabase_migrations.schema_migrations(version,name,statements)
+      VALUES ('${row.version}','${row.name}',ARRAY[$history$${text}$history$]);
+    ${fault?'SELECT 1/0;':''}
+    COMMIT;`;
+  if (fault) denied(txn,'22012');
+  else sql(txn);
+}
+assert.equal(inspect().state,'initial');
+for (const [i,row] of versions.entries()) {
+  const before=snapshot();
+  applyNext(row,true);
+  assert.deepEqual(snapshot(),before);
+  applyNext(row);
+  assert.equal(inspect().state,i===2?'exact':'partial');
+  assert.throws(()=>applyNext(row));
+  console.log('OK rollback, prefijo, alta y rechazo de repetición',row.version);
+}
+const end=observe();
+const exact=snapshot();
+// Solo en el clúster efímero. Cada cambio se observa tras recuperar los permisos
+// de instalación y se revierte en la misma conexión sin tocar el historial.
+function modified(mutation, useOwner=true) {
+  const change=useOwner ? `
+    GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+    SET LOCAL ROLE sm_admin_reader;
+    ${mutation}
+    SET LOCAL ROLE NONE;
+    REVOKE sm_admin_reader FROM postgres GRANTED BY postgres;` : mutation;
+  return JSON.parse(sql(`BEGIN; SET LOCAL search_path=pg_catalog; ${change} ${observation} ROLLBACK;`));
+}
+function rejectDrift(label, mutation, useOwner) {
+  const obs=modified(mutation,useOwner);
+  assert.deepEqual(obs.history,exact.history);
+  assert.equal(obs.layout.admin.functions.length,2);
+  assert.equal(obs.layout.admin.policies.length,5);
+  assert.notDeepEqual(obs.layout.admin,exact.layout.admin);
+  // El contrato anterior solo veía la firma, las cantidades y el acceso de API.
+  assert.deepEqual({...obs.layout,admin:exact.layout.admin},exact.layout);
+  assert.throws(()=>inspect(obs),/incompatible/);
+  assert.deepEqual(snapshot(),exact);
+  console.log('OK 002 rechazo y rollback con recuentos 2/5:',label);
+}
+const rpc='public.admin_signed_rpc(text,jsonb,text)';
+const helper='admin_privado.hmac_sha256(bytea,bytea)';
+rejectDrift('definición RPC',`ALTER FUNCTION ${rpc} SECURITY INVOKER;`);
+rejectDrift('cuerpo auxiliar',`CREATE OR REPLACE FUNCTION admin_privado.hmac_sha256(bytea,bytea)
+  RETURNS bytea LANGUAGE SQL SECURITY INVOKER STRICT SET search_path=pg_catalog, pg_temp RETURN NULL::bytea;`);
+rejectDrift('EXECUTE delegado',`GRANT EXECUTE ON FUNCTION ${rpc} TO authenticated WITH GRANT OPTION;`);
+rejectDrift('receptor RPC',`REVOKE EXECUTE ON FUNCTION ${rpc} FROM authenticated;
+  GRANT EXECUTE ON FUNCTION ${rpc} TO anon;`);
+rejectDrift('EXECUTE auxiliar',`GRANT EXECUTE ON FUNCTION ${helper} TO authenticated;`);
+rejectDrift('EXECUTE heredado','GRANT authenticated TO anon WITH INHERIT TRUE;',false);
+rejectDrift('lectura del dueño','REVOKE SELECT ON admin_privado.memberships FROM sm_admin_reader;');
+for (const [name,table,expr] of [
+  ['role_read','memberships','USING (false)'],
+  ['key_read','signing_keys','TO authenticated'],
+  ['nonce_expire','used_nonces','USING (expires_at < clock_timestamp())'],
+  ['nonce_read','used_nonces','USING (false)'],
+  ['nonce_use','used_nonces','WITH CHECK (false)'],
+]) rejectDrift(name,`ALTER POLICY ${name} ON admin_privado.${table} ${expr};`);
+// La recreación equivalente cambia el OID de la política, no su contrato.
+assert.deepEqual(modified(`
+  DROP POLICY role_read ON admin_privado.memberships;
+  CREATE POLICY role_read ON admin_privado.memberships FOR SELECT TO sm_admin_reader USING (true);
+`),exact);
+for (const i of [0,1]) {
+  const obs=structuredClone(exact);
+  obs.layout.admin.functions[i][1]=sha('definición distinta');
+  assert.throws(()=>inspect(obs));
+}
+for (const key of Object.keys(exact.layout.admin)) {
+  const obs=structuredClone(exact);
+  delete obs.layout.admin[key];
+  assert.throws(()=>inspect(obs));
+}
+assert.equal(inspect().state,'exact');
+assert.equal(observe(),end);
+console.log('OK 002 conforme tras las reversiones, mismas ACL, políticas e historial');
+
+for (const version of inspect().pending) applyNext(versions.find(r=>r.version===version));
+assert.equal(observe(),end);
+for (const patch of [{total:85},{total:26},{target:'Pro'},{project:sha('otro')},
+    {history:exact.history.toReversed()},{history:[...exact.history,exact.history[0]],total:4}]) {
+  assert.throws(()=>inspect({...exact,...patch}));
+}
+for (const change of [{names:[]},{forced:5},{adminRpc:false},{privateAccess:true},{views:{}}]) {
+  assert.throws(()=>inspect({...exact,layout:{...exact.layout,...change}}));
+}
+for (const key of ['columns','definition','contract','invoker','barrier']) {
+  const obs=structuredClone(exact);
+  obs.layout.views.categories[key]=null;
+  assert.throws(()=>inspect(obs));
+}
+assert.throws(()=>inspect({...exact,history:[],total:0}));
+for (const key of ['version','name','statements','sha256']) {
+  const obs=structuredClone(exact);
+  obs.history[2][key]=null;
+  assert.throws(()=>inspect(obs));
+}
+sql("UPDATE supabase_migrations.schema_migrations SET statements[1]=statements[1]||' ' WHERE version='20261227190040'");
+const drift=snapshot();
+denied(read(base+'propuesta/003_procedencia.sql'),'Historial previo incompatible');
+assert.throws(()=>inspect());
+assert.deepEqual(snapshot(),drift);
+// Restitución solo del defecto sintético, nunca desde el plan.
+sql("UPDATE supabase_migrations.schema_migrations SET statements[1]=left(statements[1],-1) WHERE version='20261227190040'");
+assert.deepEqual(snapshot(),exact);
+console.log('OK segunda lectura sin DDL ni registro, rechazo de deriva sin reparación y separación de 85/26');
+
+function closed(tables) {
+  const state=sql(`BEGIN READ ONLY;
+    SET LOCAL search_path=pg_catalog;
+    SELECT count(*),count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity)
+    FROM pg_class WHERE relkind='r' AND relnamespace IN ('catalogo_privado'::regnamespace,'admin_privado'::regnamespace);
+    SELECT count(*) FROM pg_class c CROSS JOIN pg_roles r
+    WHERE c.relkind='r' AND c.relnamespace IN ('catalogo_privado'::regnamespace,'admin_privado'::regnamespace)
+      AND r.rolname IN ('anon','authenticated','service_role','authenticator','supabase_storage_admin','supabase_realtime_admin')
+      AND (has_schema_privilege(r.oid,c.relnamespace,'USAGE,CREATE')
+      OR has_table_privilege(r.oid,c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'));
+    SELECT count(*) FROM pg_policy WHERE polrelid IN
+       (SELECT oid FROM pg_class WHERE relnamespace='catalogo_privado'::regnamespace);
+    SELECT count(*) FROM pg_policy WHERE polrelid IN
+       (SELECT oid FROM pg_class WHERE relnamespace='admin_privado'::regnamespace);
+    SELECT count(*) FROM pg_roles WHERE rolname IN ('sm_catalog_owner','sm_admin_reader')
+      AND NOT rolcanlogin AND NOT rolbypassrls AND NOT pg_has_role(oid,'SET') AND NOT pg_has_role(oid,'USAGE');
+    SELECT (SELECT count(*) FROM admin_privado.memberships),(SELECT count(*) FROM admin_privado.signing_keys),
+      (SELECT count(*) FROM admin_privado.used_nonces),(SELECT count(*) FROM auth.users);
+    SELECT relname,relnatts,encode(sha256(convert_to(pg_get_viewdef(oid,false),'UTF8')),'hex') FROM pg_class
+      WHERE relnamespace='public'::regnamespace AND relkind='v' AND relowner='sm_catalog_owner'::regrole
+        AND reloptions @> ARRAY['security_invoker=true','security_barrier=true'] ORDER BY relname;
+    SET LOCAL ROLE anon;
+    SELECT (SELECT count(*) FROM public.courses_public_effective),(SELECT count(*) FROM public.institutions),
+      (SELECT count(*) FROM public.categories);
+    ROLLBACK;`);
+  // Definiciones de 001b cotejadas por el verificador de catálogo, independientes del historial.
+  assert.deepEqual(state.split('\n'),[`${tables}|${tables}`,'0','0','5','2','0|0|0|0',
+    'categories|2|60596c16559977e31c26096b7f8a6105f0d8436e75b5be3ff90e8da3257f25f0',
+    'courses_public_effective|28|e3791a350459452cf763f5d50f6a5698fe38166934df4fdcdc31c58eef3b7ec6',
+    'institutions|3|e3fa417180ceded93731c572de3a0fb72d67d8b16d5edb991941c754b8c702b9','0|0|0']);
+  const current=snapshot();
+  assert.deepEqual(current.history,exact.history);
+  assert.deepEqual(current.layout.admin,exact.layout.admin);
+}
+closed(6);
+console.log('OK 6/6 RLS forzada, 5 políticas Admin, ninguna cuenta, vistas 28/3/2 exactas, anon vacío');
+const draft=name=>read(base+'propuesta/'+name+'.sql');
+const schema=draft('003_procedencia');
+const prior=observe();
+sql(schema.replace(/COMMIT;\s*$/, 'ROLLBACK;'));
+assert.equal(observe(),prior);
+sql(schema);
+closed(8);
+const fixture=read('tests/pg17/corte-sintetico.sql');
+const stage=draft('entrada')+fixture;
+const load=draft('importar');
+// Simula la referencia de un productor independiente antes de cargar el corte.
+const cut=patch=>sql(stage+patch+`
+  SELECT encode(sha256(convert_to(jsonb_build_array(
+    (SELECT jsonb_agg(i ORDER BY id) FROM sm_institutions i),
+    (SELECT jsonb_agg(k ORDER BY id) FROM sm_categories k),
+    (SELECT jsonb_agg(c ORDER BY id) FROM sm_courses c),
+    (SELECT jsonb_agg(e ORDER BY edition_id) FROM sm_editions e))::text,'UTF8')),'hex');
+  ROLLBACK;`);
+const delivery=(patch='',pin=cut(patch))=>{
+  assert.match(pin,/^[a-f0-9]{64}$/);
+  return stage+patch+"\nINSERT INTO sm_cut VALUES ('"+pin+"');\n"+load;
+};
+const counts=()=>sql(`SELECT (SELECT count(*) FROM catalogo_privado.institutions),
+ (SELECT count(*) FROM catalogo_privado.categories),(SELECT count(*) FROM catalogo_privado.courses),
+ (SELECT count(*) FROM catalogo_privado.course_origin),(SELECT count(*) FROM catalogo_privado.course_editions);`);
+const clean=observe();
+denied(stage+"UPDATE sm_courses SET url=NULL WHERE slug='programa-1';",'23514');
+denied(stage+"UPDATE sm_courses SET url='https://catalogo.invalid/2' WHERE slug='programa-1';",'23505');
+for (const [patch,code] of [
+  ["DELETE FROM sm_categories WHERE id=md5('k2')::uuid;",'23503'],
+  ["UPDATE sm_institutions SET is_mock_data=true WHERE slug='institucion-2';",'23503'],
+  ["UPDATE sm_courses SET editorial_status='published' WHERE slug='programa-1';",'42501'],
+  ["UPDATE sm_courses SET slug='programa-1' WHERE slug='programa-13';",'23505'],
+  ["INSERT INTO sm_editions VALUES (md5('e')::uuid,md5('c352')::uuid,'2030-05-01',true,'pending_review',NULL,1,false);",'23503'],
+]) {
+  denied(delivery(patch),code);
+  assert.equal(counts(),'0|0|0|0|0');
+  assert.equal(observe(),clean);
+}
+denied(delivery("DELETE FROM sm_courses WHERE slug='programa-1';",cut('')),'Corte incompleto');
+assert.equal(counts(),'0|0|0|0|0');
+console.log('OK rollback atómico de relaciones huérfanas, simulación, publicación, rutas duplicadas, edición ajena y recorte');
+// Ediciones solo si tienen identidad y fecha propias. No se mantienen en el caso de 104 sin edición.
+const editions=`INSERT INTO sm_editions VALUES
+  (md5('e1')::uuid,md5('c1')::uuid,'2030-04-01',false,'withdrawn','2029-01-01Z',2,false),
+  (md5('e2')::uuid,md5('c1')::uuid,'2030-05-01',true,'pending_review',NULL,1,false),
+  (md5('e3')::uuid,md5('c1')::uuid,'2030-06-01',true,'pending_review',NULL,1,true);`;
+denied(delivery(editions.replace('pending_review','published')),'42501');
+denied(delivery(editions+"UPDATE sm_courses SET is_active=false WHERE slug='programa-1';"),'Edición activa');
+assert.equal(counts(),'0|0|0|0|0');
+sql(delivery(editions).replace(/COMMIT;\s*$/, `
+  SELECT count(DISTINCT course_id),count(*),count(*) FILTER (WHERE editorial_status='withdrawn'),
+    count(*) FILTER (WHERE is_active AND editorial_status='pending_review') FROM catalogo_privado.course_editions;
+  ROLLBACK;`)).split('\n').forEach(row=>assert.equal(row,'1|2|1|1'));
+assert.equal(counts(),'0|0|0|0|0');
+console.log('OK dos ediciones del mismo UUID, retirada independiente y pendiente, simulada excluida');
+const batch=delivery();
+const rows=()=>sql(['institutions','categories','courses','course_origin','course_editions'].map(table=>
+  `SELECT md5(coalesce(jsonb_agg(jsonb_build_array(t,xmin,ctid) ORDER BY ctid)::text,'')) FROM catalogo_privado.${table} t;`).join('\n'));
+sql(batch);
+assert.equal(counts(),'29|21|104|104|0');
+assert.equal(sql(`SELECT count(*) FILTER (WHERE is_active AND c.start_date IS NULL),
+  count(*) FILTER (WHERE NOT is_active),count(*) FILTER (WHERE o.editorial_status='pending_review'),
+  count(*) FILTER (WHERE c.id IN (SELECT md5('c'||n)::uuid FROM generate_series(105,352)n))
+  FROM catalogo_privado.courses c JOIN catalogo_privado.course_origin o ON o.course_id=c.id;`),'54|50|104|0');
+// Contraste independiente contra la fila completa, sin usar la lista del INSERT.
+assert.equal(sql(stage+`
+  SELECT count(*) FROM sm_courses s JOIN catalogo_privado.courses d USING(id)
+    WHERE NOT s.is_mock_data AND to_jsonb(d)=
+      to_jsonb(s)-ARRAY['is_mock_data','is_active','editorial_status','withdrawn_at'];
+  SELECT count(DISTINCT institution_id),count(DISTINCT category_id),count(DISTINCT url),
+    count(start_date),count(*) FILTER(WHERE price_pen IS NULL),count(*) FILTER(WHERE price_pen=0),
+    count(*) FILTER(WHERE mode='Virtual' AND description_long LIKE E'%\\nLínea %')
+    FROM catalogo_privado.courses;
+  SELECT url,price_pen,roi_months,view_count,comparison_count FROM catalogo_privado.courses WHERE slug='programa-1';
+  ROLLBACK;`),'104\n12|13|104|3|34|35|104\nhttps://catalogo.invalid/1|120.50|3.25|1|2');
+console.log('OK 104 x 28 campos, URL, 12 instituciones y 13 categorías vinculadas, texto multilinea, 3 fechas, 34 null, 35 ceros');
+const after=rows();
+sql(batch);
+assert.equal(rows(),after);
+for (const edit of ["name='Cambió'","url='https://otra.invalid/'","mode=NULL","description_long='Otro'",
+    "price_pen=NULL","start_date='2026-01-01'","roi_months=0"]) {
+  denied(delivery("UPDATE sm_courses SET "+edit+" WHERE slug='programa-1';"),'Conflicto');
+}
+// Alteración solo en destino, preservando ambas huellas de origen. Se revierte al fallar el cotejo.
+const tamper=`
+  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+  SET LOCAL ROLE sm_catalog_owner;
+  CREATE POLICY solo_prueba ON catalogo_privado.courses TO sm_catalog_owner USING(true);
+  UPDATE catalogo_privado.courses SET duration=NULL WHERE slug='programa-1';
+  DROP POLICY solo_prueba ON catalogo_privado.courses;
+  SET LOCAL ROLE NONE;
+  REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;
+`;
+denied(batch.replace(load,tamper+load),'Conflicto');
+assert.equal(rows(),after);
+assert.equal(observe(),clean);
+closed(8);
+console.log('OK 29 instituciones, 21 categorías, 352 entradas, 248 simuladas excluidas, 54 activas sin fecha + 50 inactivas pendientes');
+console.log('OK dos pasadas, mismas filas/xmin/ctid, conflicto bloqueado, 0 ediciones inferidas, anon vacío, 8/8 RLS');
