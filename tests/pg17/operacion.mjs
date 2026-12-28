@@ -90,6 +90,7 @@ assert.equal(inventory(),baseInventory);
 assert.equal(stable(),old);
 assert.equal(sql(receiptSQL(pin)),receipt006);
 applyNext(pilot,false,true);
+await (await import('./clientes.mjs')).clients(sql,inspect,sql(witness));
 await (await import('./first-race.mjs')).firstRace('replay_lab',witness,first);
 const identify=subject=>`BEGIN; SET LOCAL sm.expected_target='${sql(witness)}';
  SET LOCAL sm.owner_request='${JSON.stringify({subject,workName:first.workName})}';
