@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "target": "Free-nueva",
+  "installed": [
+    {
+      "version": "20261227182233",
+      "name": "studiamatch_catalogo_inicial",
+      "sha256": "499a3fa669b556e3595b31c6199da8c4dac04de1e49820e269289737927fcd23"
+    },
+    {
+      "version": "20261227184704",
+      "name": "studiamatch_vistas_invocador",
+      "sha256": "0e9aad568f78af8a748c784e62e7e2426129ae4c4f215c38217225480d3cef4f"
+    },
+    {
+      "version": "20261227190040",
+      "name": "studiamatch_rol_admin",
+      "sha256": "448b83bfc72ef1270674ef25c3d5ee3ca4b08afcf87f5b58d22bd790213a7941"
+    }
+  ],
+  "proposal": [
+    {
+      "file": "003_procedencia.sql",
+      "sha256": "1a218b0c9c6662255c65496780dd70a9e3cb5bbf72900282361b9d96c7b37f39"
+    },
+    {
+      "file": "entrada.sql",
+      "sha256": "34b4d110fceca70ee8e1263b3961c91d62e6ab85f105b5496a0355f978935566"
+    },
+    {
+      "file": "importar.sql",
+      "sha256": "3bf5d214252a9a9499c90b68fd79fe9474ffb20d087bd0969fe48536860d559c"
+    }
+  ]
+}

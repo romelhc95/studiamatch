@@ -1,3 +1,4 @@
+import { inspectBundle } from '../../db/free-nueva.mjs';
 import { change, targetPlan, deltaFor } from '../../db/ejecutor.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -29,6 +30,12 @@ export function plan(list, read, initial = false) {
   const files = new Set(list.filter(path => path.startsWith('db/') || path.startsWith('supabase/') ||
     (/\.sql$/i.test(path) && !path.startsWith('tests/pg17/'))));
   files.delete('db/ejecutor.mjs');
+  if (files.has('db/free-nueva.mjs') || list.some(path => path.startsWith('db/free-nueva/'))) {
+    check(files.delete('db/free-nueva.mjs'), 'falta verificador Free nueva');
+    read('db/free-nueva.mjs'); // mismo cotejo de blob y archivo local que el SQL
+    inspectBundle(list, read);
+    for (const path of files) if (path.startsWith('db/free-nueva/')) files.delete(path);
+  }
   check(files.delete(predecessor) && digest(read(predecessor)) === baseline, 'H2 histórico modificado');
   const raw = files.delete(manifest) ? read(manifest) : null;
   check(raw !== null || initial, 'falta historial');
@@ -96,6 +103,7 @@ export function verifyHistory(branch, commit, tree, old, entries, env, now = Dat
 function checkout(ref, initial) {
   const files = git('ls-tree','-r','-z',ref).split('\0').filter(Boolean);
   const paths = files.map(file => file.slice(file.indexOf('\t')+1));
+  check(initial || paths.includes('db/free-nueva.mjs'), 'falta inventario Free nueva');
   return plan(paths, path => {
     check(files[paths.indexOf(path)].startsWith('100644 blob '), 'archivo no ordinario');
     const bytes = git('show',ref+':'+path);
@@ -111,7 +119,27 @@ export function checkDeployment(branch, commit, tree, env) {
   return verifyHistory(branch,commit,tree,[],entries,env);
 }
 
-export function checkCI(env) {
+// Los archivos describen la entrega. Solo el historial común determina el delta aplicable.
+export function classifyChanges(paths, old, entries) {
+  check(JSON.stringify(entries.slice(0,old.length)) === JSON.stringify(old), 'historial reescrito');
+  const added = entries.length-old.length;
+  const files = {codigo:0, documentacion:0, antecedentes:0, propuesta:0, comun:0, controles:0};
+  for (const path of paths) {
+    if (path.startsWith('db/free-nueva/propuesta/')) files.propuesta++;
+    else if (path.startsWith('db/free-nueva/') && path.endsWith('.sql')) files.antecedentes++;
+    else if (path===manifest || path.startsWith('db/migrations/')) files.comun++;
+    else if (path.startsWith('tests/') || path.startsWith('db/') ||
+             path.startsWith('.github/workflows/') || path==='web/scripts/migraciones.mjs') files.controles++;
+    else if (path.startsWith('docs/') || /^[^/]+\.md$/i.test(path)) files.documentacion++;
+    else files.codigo++;
+  }
+  const kind = added ? (files.codigo ? 'mixto' : 'bd') : files.codigo ? 'codigo' :
+    files.antecedentes ? 'antecedentes' : files.propuesta ? 'propuesta' :
+    files.comun || files.controles ? 'controles' : files.documentacion ? 'documentacion' : 'sin-cambios';
+  return {kind,files,added,history:entries.length};
+}
+
+export function checkCI(env, report = () => {}) {
   const {BASE_SHA:base, GITHUB_SHA:head, TARGET_BRANCH:branch, GITHUB_EVENT_NAME:event} = env;
   check(env.GITHUB_REPOSITORY === 'romelhc95/studiamatch' && env.GITHUB_REPOSITORY_ID === '1510608913' &&
     Object.hasOwn(targets,branch) && sha.test(base) && sha.test(head) && base !== head &&
@@ -125,13 +153,17 @@ export function checkCI(env) {
   const next = checkout(head,false);
   check(old.length || next.length === 0 || git('ls-tree',base,'--',manifest).trim(), 'falta historial previo');
   const tree = git('rev-parse','HEAD^{tree}').trim();
+  const paths = git('diff','--name-only','--no-renames','-z',base,head,'--').split('\0').filter(Boolean);
+  const changes = classifyChanges(paths,old,next);
+  report({event,branch,changes});
+  // Incluso en un push posterior de solo código sigue siendo obligatorio el recibo de todo el historial.
   const result = verifyHistory(branch,head,tree,old,next,env,Date.now(),event === 'pull_request');
-  return {branch, head, tree, plan:targetPlan(branch,next), added:next.length-old.length, ...result};
+  return {branch, head, tree, plan:targetPlan(branch,next), added:changes.added, changes, ...result};
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    console.log(JSON.stringify(checkCI(process.env)));
+    console.log(JSON.stringify(checkCI(process.env, data => console.error('Clasificación Git', JSON.stringify(data)))));
   } catch {
     console.error('Control de migraciones rechazado. Revisar destino, historial, huellas y autorización.');
     process.exitCode = 1;

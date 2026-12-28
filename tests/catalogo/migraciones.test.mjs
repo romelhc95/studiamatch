@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { targetPlan, fingerprint } from '../../db/ejecutor.mjs';
-import { checkCI, plan, verifyHistory } from '../../web/scripts/migraciones.mjs';
+import { checkCI, classifyChanges, plan, verifyHistory } from '../../web/scripts/migraciones.mjs';
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const base = 'db/h2/editorial.sql';
@@ -120,4 +123,91 @@ test('solo admite una subida aditiva con retorno inequívoco del mismo objeto',(
   for (const sql of ['DROP TABLE public.otro;', 'DROP TABLE public.programas CASCADE;']) {
     assert.throws(()=>list({...data,[down]:sql,[history]:manifest([{...item,down:digest(sql)}])}));
   }
+});
+
+test('propuesta, controles y documentación no inventan versiones',()=>{
+  assert.equal(classifyChanges(['db/free-nueva/propuesta/entrada.sql','db/free-nueva/manifiesto.json'],[],[]).kind,'propuesta');
+  assert.equal(classifyChanges(['db/migraciones.json'],[item],[item]).kind,'controles');
+  assert.equal(classifyChanges(['docs/uso.md'],[item],[item]).history,1);
+  assert.throws(()=>classifyChanges(['web/app.js'],[item],[]));
+});
+
+test('Git aislado: PR y push distinguen antecedentes, código, documentación, BD y mixto sin omitir recibos',t=>{
+  const cwd=mkdtempSync(join(tmpdir(),'sm-ci-'));
+  t.after(()=>rmSync(cwd,{recursive:true,force:true}));
+  const clean={HOME:cwd,PATH:process.env.PATH,GIT_CONFIG_NOSYSTEM:'1',GIT_TERMINAL_PROMPT:'0'};
+  const run=(cmd,args,env={})=>spawnSync(cmd,args,{cwd,encoding:'utf8',env:{...clean,...env}});
+  const git=(...args)=>{
+    const result=run('git',args);
+    assert.equal(result.status,0,result.stderr);
+    return result.stdout.trim();
+  };
+  git('init','-q');
+  const save=()=>{
+    git('add','-f','.');
+    git('-c','user.name=Ensayo','-c','user.email=ci@example.invalid','commit','-qm','simulación');
+    return git('rev-parse','HEAD');
+  };
+  const script='web/scripts/migraciones.mjs';
+  const copy=path=>cpSync(new URL('../../'+path,import.meta.url),join(cwd,path),{recursive:true});
+  const write=(file,text)=>writeFileSync(join(cwd,file),text);
+  for (const path of [script,base,'db/ejecutor.mjs']) copy(path);
+  write(history,manifest([]));
+  let previous=save();
+  function validate(kind,branch='develop') {
+    const head=save(), tree=git('rev-parse','HEAD^{tree}');
+    const added=kind==='bd'||kind==='mixto';
+    const hasHistory=added||previousWithDelta;
+    for (const pr of [true,false]) {
+      const env={GITHUB_REPOSITORY:'romelhc95/studiamatch',GITHUB_REPOSITORY_ID:'1510608913',
+        TARGET_BRANCH:branch,BASE_SHA:previous,GITHUB_SHA:head,GITHUB_REF_PROTECTED:'true',
+        GITHUB_EVENT_NAME:pr?'pull_request':'push',GITHUB_BASE_REF:branch,
+        GITHUB_REF:pr?'refs/pull/1/merge':'refs/heads/'+branch};
+      const cli=extra=>run(process.execPath,[script],{...env,...extra});
+      let result=cli({});
+      assert.match(result.stderr,new RegExp('"kind":"'+kind+'"'));
+      if (hasHistory) {
+        assert.notEqual(result.status,0);
+        const time=Date.now();
+        const receipt={...free,commit:head,tree,issuedAt:time-1000,expiresAt:time+60000};
+        if (pr && added) {
+          delete receipt.approved;
+          Object.assign(receipt,{applied:false,reviewed:true,phase:'review',history:[]});
+        }
+        assert.notEqual(cli(evidence({...receipt,origin:digest('otro-proyecto')})).status,0);
+        result=cli(evidence(receipt));
+      }
+      assert.equal(result.status,0,result.stderr);
+      const out=JSON.parse(result.stdout);
+      assert.equal(out.changes.kind,kind);
+      assert.equal(out.added,Number(added));
+      if (kind==='antecedentes') {
+        assert.equal(out.changes.files.antecedentes,3);
+        assert.equal(out.changes.files.propuesta,3);
+      }
+    }
+    previous=head;
+    previousWithDelta=hasHistory;
+  }
+  let previousWithDelta=false;
+  copy('db/free-nueva');
+  copy('db/free-nueva.mjs');
+  validate('antecedentes');
+  write('README.md','documentación');
+  validate('documentacion','main');
+  write('web/app.js','// ensayo');
+  validate('codigo');
+  mkdirSync(join(cwd,'db/migrations'));
+  for (const path of [up,down,history]) write(path,data[path]);
+  const prior=previous;
+  validate('bd');
+  previous=prior;
+  previousWithDelta=false;
+  write('web/app.js','// nueva revisión');
+  // El push compara también un intervalo de varios commits. Para probar un PR con
+  // ese mismo árbol, el commit de prueba debe tener la base como primer padre.
+  git('update-ref','HEAD',prior);
+  validate('mixto');
+  write('web/app.js','// posterior');
+  validate('codigo');
 });
