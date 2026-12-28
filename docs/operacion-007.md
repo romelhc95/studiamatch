@@ -22,7 +22,7 @@ Cada cliente PG privado es de ámbito único. El integrador valida destino y cer
 | sm_cert_enrol | enrolPort para reclamar la invitación y confirmar la atestación de Auth |
 | sm_cert_site | editions o publication para la revisión autorizada y la reserva de solicitudes y avisos |
 
-La entrega no configura identidades de servicio. Si se aprueba su provisión, el contrato admite únicamente el nombre del grupo terminado en `_client`, NOINHERIT sin privilegios administrativos ni otros vínculos, con SET limitado a ese grupo, sin delegación ni herencia. Mantener las conexiones separadas. Ninguna usa el propietario de tablas, postgres o service_role. El custodio sigue siendo el único responsable del canal administrativo de órdenes.
+La entrega no configura identidades de servicio. Si se aprueba su provisión, el contrato admite únicamente el nombre del grupo terminado en `_client`, NOINHERIT sin privilegios administrativos ni otros vínculos, con SET limitado a ese grupo, sin delegación ni herencia. PG17 conserva además la única membresía administrativa de postgres en cada cliente, otorgada por el rol de arranque (OID 10) con ADMIN, sin SET ni INHERIT. Es necesaria para bloquear y retirar la identidad. Seguir el [montaje de Hyperdrive](servicios-007.md#cinco-enlaces-privados-de-hyperdrive) y comprobar las cinco sondas privadas antes de conectar Admin. Mantener las conexiones separadas. Ninguna usa el propietario de tablas, postgres o service_role. El custodio sigue siendo el único responsable del canal administrativo de órdenes.
 
 ## Autorizar y operar una pareja
 
