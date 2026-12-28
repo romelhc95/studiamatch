@@ -1,3 +1,4 @@
+import { controlFields } from './management.mjs';
 import { draftKeys } from './draft-fields.mjs';
 import { accessError, expiredFlow, formPage, stalePage } from './access-forms.mjs';
 import { certificationTarget } from './targets.mjs';
@@ -71,6 +72,7 @@ async function parseForm(request, expected, missingCookie = false, panel = false
     text += decoder.decode(value, { stream: true });
   }
   const form = new URLSearchParams(text + decoder.decode());
+  if(panel)expected=controlFields(form.get('move'))??expected;
   if (panel && form.get('move') === 'save') expected = ['view', 'move', 'reason', ...draftKeys];
   if (panel && ['publish','withdraw'].includes(form.get('move'))) expected = ['view', 'move', 'reason'];
   if (missingCookie && expected === fields.login && form.has('deadline')) expected = [...expected, 'deadline'];
@@ -384,7 +386,10 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
         if (!sessionPort && result.status === 401) await close(await hash(session)).catch(() => false);
         if (result.status !== 200) return result;
         const { role, queue } = await result.json();
-        if (role !== 'admin' && quota) return empty(401);
+        // Solo un resultado checked puede traer null. El dueño ya contrastó
+        // identidad, MFA y rol después de la operación y consumió la vista.
+        const uncertainWrite=queue===null && ['publish','save'].includes(form?.get('move'));
+        if (role !== 'admin' && !(role==='user' && privateDetail && (queue || uncertainWrite)) && quota) return empty(401);
         if (queue === null && form && ['publish','withdraw'].includes(form.get('move'))) {
           return formPage('logout', await hash('logout:' + session), role, label, undefined, false, null, 'decision');
         }

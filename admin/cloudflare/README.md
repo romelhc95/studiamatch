@@ -72,6 +72,21 @@ Botón de la plantilla de invitación, en HTML
 1. Con JavaScript habilitado, abrir el enlace original. El script inicial quita el fragmento antes de montar el formulario. GET no consume la invitación. Solo una confirmación explícita envía el hash de un uso al mismo recurso por POST con origen comprobado y sin cookies. Si el enlace vuelve a abrirse en esa pestaña o recorres su historial, se cierra el formulario sin continuar. Usa una pestaña nueva si aún no aceptaste. Si ya lo hiciste, consulta primero el estado con el responsable.
 2. El Worker valida la invitación con Auth, comprueba el usuario invitado, el correo confirmado y la ausencia de factores. El titular elige y confirma una contraseña. El Worker configura el primer TOTP. El navegador dibuja el QR a partir de la matriz generada localmente. No guardar ni compartir la imagen.
 3. Introducir seis cifras antes de cinco minutos. Solo un error explícito de contraseña débil o de código equivocado permite otro intento manual con una referencia nueva y cuota. Si hay una interrupción, verificar primero en Auth el estado del usuario y del factor. No volver a enviar automáticamente ni dar por revertida una invitación, una contraseña o un factor ya aceptados.
-4. El Worker vuelve a consultar al usuario y exige el mismo sujeto, sesión y factor confirmado, AAL2 y método TOTP. Descarta los tokens sin llamar a logout para preservar la comprobación reciente de AMR. Comprobar esa evidencia de inmediato por el canal privado autorizado. El alta no concede rol, no crea sesión del panel ni redirige al panel. La asignación de la primera membresía requiere otra decisión.
+4. El Worker vuelve a consultar al usuario y exige el mismo sujeto, sesión y factor confirmado, AAL2 y método TOTP. Descarta los tokens sin llamar a logout para preservar la comprobación reciente de AMR. Comprobar esa evidencia de inmediato por el canal privado autorizado. El alta nunca crea sesión de panel ni redirige al panel. Hasta 006 la asignación se revisa por separado. Con el contrato 007 activo se exige la reserva previa y su confirmación por CERT_ENROL tras la verificación del factor. Si el servicio falta, el alta queda cerrada.
 
 Las referencias aleatorias de un uso van solo en memoria y cuerpo JSON. El propietario temporal usa un nombre independiente del panel en ADMIN_SESSIONS. Su pérdida invalida el flujo. No registrar cuerpos, cabeceras de Auth o QR. El transporte acepta exclusivamente la API de Auth fijada en servidor, sin redirecciones. El documento usa no-referrer y el POST explícito usa strict-origin para preservar Origin sin enviar ruta ni fragmento. En catalogo-ci, free.test.mjs cubre esta variante junto al ingreso ordinario.
+
+## Puerto privado opcional de certificación
+
+La configuración de login por sí sola mantiene la cola desconectada. La entrada de certificación acepta exclusivamente el servicio privado `CERT_PANEL` con `CERT_PANEL_VERSION` de 007. No admite elegir destino, actor, función ni credenciales por petición. Véase [instalación, separación de roles y retirada](../../docs/operacion-007.md). La sesión valida identidad y cuota antes de cada operación. El SSR recibe solo el detalle y un marcador de un uso. El dueño de la sesión incorpora el formulario y la protección CSRF.
+
+
+### Recuperación y roles de 007
+
+Solo en certificación con el panel configurado se admite el enlace de recuperación de Auth para una identidad invitada con TOTP ya confirmado. Configurar el botón de esa plantilla sin seguimiento.
+
+```html
+<a href="https://admin-certificacion.studiamatch.com/admin/login?recuperar=1#type=recovery&amp;token_hash={{ .TokenHash }}">Recuperar contraseña</a>
+```
+
+La solicitud inicial de recuperación corresponde a un canal controlado de Auth. El Worker recibe el enlace, limpia el fragmento y comprueba el código del factor existente antes de permitir un cambio de contraseña con AAL2. No crea factores, membresías o sesión de panel. Tras el cambio se vuelve a ingresar con contraseña y Authenticator. No hay recuperación del factor perdido por correo. Las invitaciones posteriores y la operación de cuentas solo están disponibles para admin. El rol user puede guardar y publicar desde la vista previa. El registro y las variables se describen en [operación privada](../../docs/operacion-007.md).

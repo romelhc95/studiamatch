@@ -78,10 +78,12 @@ function firstForm(storage) {
 // Only the owner receives the private credential. The edge routes on a separate,
 // random object name and never creates an SDK client or holds a session.
 export function directAccess(Session, transport, target = certificationTarget, editorial) {
-  // No deployed entry supplies this private server port.
+  // Only the certification module can supply a private server binding.
   const editor = target.origin === certificationTarget.origin && target.project === certificationTarget.project
     && typeof transport === 'function' &&
     typeof editorial?.decisions === 'function' && typeof editorial?.privateDetail === 'function' ? editorial : undefined;
+  const resolve = env => target === certificationTarget && typeof editorial === 'function' && typeof transport === 'function'
+    ? editorial(env) : editor;
   const { origin } = target;
   class AdminSession extends Session {
     #access;
@@ -96,7 +98,7 @@ export function directAccess(Session, transport, target = certificationTarget, e
       this.#env = env;
       this.#ctx = ctx;
       this.#first = firstForm(ctx.storage);
-      this.#access = createCertificationAccess(env, transport, this, target, this.#first, editor);
+      this.#access = createCertificationAccess(env, transport, this, target, this.#first, resolve(env));
     }
 
     async alarm() {
@@ -177,7 +179,7 @@ export function directAccess(Session, transport, target = certificationTarget, e
       const source = request.headers.get('origin');
       if (source !== null && source !== origin) return reject(403);
       const get = request.method === 'GET' && getPaths.has(url.pathname);
-      const panelForm = editor && url.pathname === panelPath && request.headers.has('cookie');
+      const panelForm = resolve(env) && url.pathname === panelPath && request.headers.has('cookie');
       const post = request.method === 'POST' && (panelForm || ['/access/login', '/access/totp', '/access/logout'].includes(url.pathname));
       if (!get && !post) return reject(404);
       if (post && (url.search || source !== origin)) return reject(403);

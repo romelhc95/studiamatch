@@ -91,12 +91,12 @@ export function withInvitation(normal, transport = request => fetch(request), ta
       this.#env = env;
     }
 
-    async invitation(value, route, ip) {
+    async invitation(value, route, ip, recovery = false) {
       const env = this.#env;
       const first = value.step === 'invite';
-      const state = first ? { until: Math.min(Date.now() + 300000, Date.parse(env.ADMIN_RPC_SIGNING_VALID_UNTIL)) }
+      const state = first ? { recovery, until: Math.min(Date.now() + 300000, Date.parse(env.ADMIN_RPC_SIGNING_VALID_UNTIL)) }
         : this.#pending;
-      if (first ? this.#pending : !state || state.step !== value.step || state.ticket !== value.ticket) return deny(409);
+      if (first ? this.#pending : !state || state.recovery!==recovery || state.step !== value.step || state.ticket !== value.ticket) return deny(409);
       this.#pending = undefined;
       clearTimeout(this.#timer);
       const current = () => Date.now() < state.until;
@@ -113,17 +113,32 @@ export function withInvitation(normal, transport = request => fetch(request), ta
         const quota = await inviteQuota(env, target, ip, state.id);
         if (quota !== true) return deny(quota.status);
         if (first) {
-          const result = await call('POST', '/verify', null, { type: 'invite', token_hash: value.token_hash });
+          const result = await call('POST', '/verify', null, { type: recovery?'recovery':'invite', token_hash: value.token_hash });
           requireValid(typeof result.access_token === 'string' && result.access_token);
           const user = identity(await call('GET', '/user', result.access_token), identity(result.user));
-          requireValid((user.factors ?? []).length === 0);
           const jwt = claims(result.access_token, user, 'aal1');
           state.until = Math.min(state.until, jwt.exp * 1000);
           Object.assign(state, { id: user.id, email: user.email, token: result.access_token, session: jwt.session_id });
+          if(recovery){
+            const verified=user.factors?.filter(f=>f.status==='verified');
+            requireValid(verified?.length===1 && verified[0].factor_type==='totp' && uuid(verified[0].id));
+            state.factor=verified[0].id;
+            return await advance('totp');
+          }
+          requireValid((user.factors ?? []).length===0);
           return await advance('password');
         }
         const user = identity(await call('GET', '/user', state.token), state);
-        requireValid(claims(state.token, user, 'aal1').session_id === state.session);
+        const reset=recovery && value.step==='password';
+        requireValid(claims(state.token,user,reset?'aal2':'aal1').session_id===state.session);
+        if(recovery){
+          const factors=user.factors.filter(f=>f.status==='verified');
+          requireValid(factors.length===1 && factors[0].id===state.factor && factors[0].factor_type==='totp');
+          if(reset){
+            identity(await call('PUT','/user',state.token,{password:value.password}),state);
+            return Response.json({step:'done'},{headers:privateHeaders});
+          }
+        }
         if (value.step === 'password') {
           requireValid((user.factors ?? []).length === 0);
           identity(await call('PUT', '/user', state.token, { password: value.password }), state);
@@ -132,7 +147,7 @@ export function withInvitation(normal, transport = request => fetch(request), ta
           state.factor = factor.id;
           return await advance('totp', { qr: qrRows(factor.totp.secret) });
         }
-        requireValid((user.factors ?? []).every(f =>
+        requireValid(recovery || (user.factors ?? []).every(f =>
           f.id === state.factor && f.factor_type === 'totp' && f.status === 'unverified'));
         const base = '/factors/' + state.factor;
         const challenge = await call('POST', base + '/challenge', state.token, {});
@@ -144,6 +159,15 @@ export function withInvitation(normal, transport = request => fetch(request), ta
         const factors = verified.factors.filter(f => f.status === 'verified');
         requireValid(jwt.session_id === state.session && factors.length === 1 && factors[0].id === state.factor
           && factors[0].factor_type === 'totp' && await configured(env, target) && current());
+        if(recovery){
+          state.token=result.access_token;
+          state.until=Math.min(state.until,jwt.exp*1000);
+          return await advance('password');
+        }
+        if(env.CERT_PANEL_VERSION==='20261228144341'){
+          requireValid(typeof env.CERT_ENROL?.complete==='function' && current());
+          requireValid(await env.CERT_ENROL.complete(result.access_token,state.id,state.factor,state.session)===true);
+        }
         // Discard both tokens. Do not logout: the short-lived AMR evidence
         // must remain observable for the separate membership review.
         return Response.json({ step: 'done' }, { headers: privateHeaders });
@@ -159,11 +183,13 @@ export function withInvitation(normal, transport = request => fetch(request), ta
   async function handle(request, env) {
     try {
       const url = new URL(request.url);
-      if (url.pathname !== '/admin/login' || !url.searchParams.has('alta')) return normal.fetch(request, env);
-      if (request.url !== origin + path || target.origin !== origin || target.project !== project
+      const recovery=url.searchParams.has('recuperar');
+      if (url.pathname !== '/admin/login' || (!url.searchParams.has('alta') && !recovery)) return normal.fetch(request, env);
+      if (request.url !== origin + (recovery?'/admin/login?recuperar=1':path) || target.origin !== origin || target.project !== project
           || request.headers.has('authorization')) return deny(403);
-      const enabled = await configured(env, target);
-      if (request.method === 'GET') return invitationPage(enabled);
+      const enabled = await configured(env, target) && (!recovery || env.CERT_PANEL_VERSION==='20261228144341')
+        && (recovery || env.CERT_PANEL_VERSION!=='20261228144341' || typeof env.CERT_ENROL?.complete==='function');
+      if (request.method === 'GET') return invitationPage(enabled,recovery);
       if (!enabled) return deny(503);
       if (request.method !== 'POST' || request.headers.get('origin') !== origin
           || request.headers.get('sec-fetch-site') !== 'same-origin' || request.headers.has('cookie')
@@ -175,7 +201,7 @@ export function withInvitation(normal, transport = request => fetch(request), ta
       const route = data.ticket?.split('.')[0] ?? crypto.randomUUID().replaceAll('-', '');
       const ns = env.ADMIN_SESSIONS;
       const id = ns.idFromName(sessionPrefix + 'invite:' + await digest(route));
-      const response = await ns.get(id).invitation(data, route, ip);
+      const response = await ns.get(id).invitation(data, route, ip,recovery);
       return await configured(env, target) ? response : deny(503);
     } catch {
       return deny(503);

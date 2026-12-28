@@ -17,7 +17,7 @@ const workflow = '.github/workflows/catalogo.yml';
 const fields = readFileSync(join(web, 'src/lib/supabase.ts'), 'utf8')
   .match(/export const COURSE_PUBLIC_FIELDS = '([^']+)'/)[1];
 const freeKeyPin = 'b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06';
-const headers = '/*\n  X-Robots-Tag: noindex, nofollow\n  Cache-Control: private, no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Content-Security-Policy: connect-src \'self\'; form-action \'self\'; frame-ancestors \'none\'\n';
+const headers = '/*\n  X-Robots-Tag: noindex, nofollow\n  Cache-Control: private, no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: same-origin\n  Content-Security-Policy: connect-src \'self\'; form-action \'self\'; frame-ancestors \'none\'\n';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function requireValid(ok, message) {
@@ -181,13 +181,38 @@ function freeConfig(env, now) {
 const fingerprint = value => sha(JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b, 'en'))) : item));
 
-// La compilación normal carece de lector privado hasta integrar el canal autorizado.
-// Solo el permiso vacío puede prescindir de una lectura vigente de 006.
+// Las vistas H2 continúan cerradas en 007. Una selección positiva requiere un
+// corte de servidor, permiso independiente y revalidación viva por Pages.
+function projection(rows) {
+  const maps=[new Map(),new Map(),new Map()];
+  const shapes=[fields,'id,name,slug','id,name'].map(list=>list.split(','));
+  for(const {projection} of rows) {
+    requireValid(Array.isArray(projection) && projection.length===3,'Proyección incompleta');
+    projection.forEach((item,i)=>{
+      const keys=shapes[i];
+      requireValid(item && Object.keys(item).length===keys.length && keys.every(k=>Object.hasOwn(item,k))
+        && (!maps[i].has(item.id) || (i>0 && fingerprint(maps[i].get(item.id))===fingerprint(item))),
+        'Proyección incompatible');
+      maps[i].set(item.id,item);
+    });
+  }
+  return maps.map(map=>[...map.values()]);
+}
 const evidence = new WeakMap();
 export async function readFree(env, send, now = Date.now(), query) {
   const permit = freeConfig(env, now);
-  requireValid(!permit.approved.length || typeof query === 'function', 'Falta el lector privado de 006');
-  const [courses, institutions, categories] = await readH2(free, env.CERT_NUEVA_PUBLICABLE, fields, send);
+  const live = !!permit.approved.length && !query;
+  const cut = env.CERT_NUEVA_CORTE;
+  requireValid(!live || (typeof cut==='string' && sha(cut)===env.CERT_NUEVA_CORTE_SHA256),
+    'Falta el lector privado de 006 y su corte 007');
+  let [courses,institutions,categories] = await readH2(free, env.CERT_NUEVA_PUBLICABLE, fields, send);
+  if (live) {
+    requireValid(!courses.length && !institutions.length && !categories.length,'Doble origen de catálogo');
+    const rows=JSON.parse(cut);
+    requireValid(Array.isArray(rows) && rows.length===permit.approved.length,'Corte incompleto');
+    [courses,institutions,categories]=projection(rows);
+    query=async()=>rows;
+  }
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
   const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
   requireValid([...courses,...institutions,...categories].every(row =>
@@ -219,7 +244,7 @@ export async function readFree(env, send, now = Date.now(), query) {
   const checked = await readApprovals(permit.approved, query, fingerprint, now);
   const pin = env.CERT_NUEVA_PERMISO_SHA256;
   const catalog = { routes, selected, snapshot:fingerprint([pin, courses, institutions, categories, ...checked.values()]) };
-  evidence.set(catalog,{pin,checked});
+  evidence.set(catalog,{pin,checked,live});
   return catalog;
 }
 
@@ -245,7 +270,7 @@ const types = {
   '.ico': 'image/x-icon', '.otf': 'font/otf', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml',
 };
 
-export function verifyExport(folder, catalog, commit) {
+export function verifyExport(folder, catalog, commit, shell=false) {
   requireValid(catalog.selected, 'Solo catálogo Free');
   const files = new Map();
   const pages = new Set(['index.html', 'compare/index.html', 'courses/index.html', 'terminos/index.html',
@@ -277,6 +302,14 @@ export function verifyExport(folder, catalog, commit) {
   requireValid(!pages.size && files.get('_headers')?.toString() === headers && files.size <= 20000, 'Export incompleto');
   const home = files.get('index.html').toString();
   const data = files.get('index.txt').toString();
+  if(shell){
+    requireValid(!catalog.routes.size && !catalog.selected.courses.length && home.includes('Certificación · Free') &&
+      home.includes('certificacion-' + commit + '-') && home.includes('Cargando programas') &&
+      files.get('compare/index.html').toString().includes('Cargando programas') &&
+      !data.includes('"initialCourses"') && !home.includes('application/ld+json') &&
+      ![...files.keys()].some(file=>file.startsWith('courses/')&&file.split('/').length>2),'Plantilla de ediciones inválida');
+    return files;
+  }
   if (!catalog.routes.size) {
     requireValid(!catalog.routes.size && home.includes('Certificación · Free') &&
       home.includes('certificacion-' + commit + '-') && home.includes('No hay programas disponibles') &&
@@ -338,7 +371,7 @@ function deadline(permit, now, catalog, pin) {
 }
 
 export function prepareExport(folder, catalog, id, env, now = Date.now()) {
-  const files = verifyExport(folder, catalog, env.CF_PAGES_COMMIT_SHA);
+  const files = verifyExport(folder, catalog, env.CF_PAGES_COMMIT_SHA,!!env.CERT_NUEVA_EDICIONES_SHA256);
   if (catalog.routes.size) {
     const permit = freeConfig(env, now);
     const until = deadline(permit, now, catalog, env.CERT_NUEVA_PERMISO_SHA256);
@@ -403,7 +436,10 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
     requireValid(type && bytes.length && !Object.hasOwn(assets, path), 'Recurso común inválido');
     assets[path] = { length: bytes.length, sha256:sha(bytes), type };
   }
-  const manifest = JSON.stringify({ id, mode, host, lease, assets, offers, empty:!catalog.routes.size });
+  const scope=env.CERT_NUEVA_EDICIONES_SHA256;
+  if(scope!==undefined)requireValid(/^[0-9a-f]{64}$/.test(scope) && !catalog.routes.size &&
+    !permit.approved.length && !env.CERT_NUEVA_CORTE,'No mezclar el permiso por institución con cortes estáticos');
+  const manifest = JSON.stringify({ id, mode, host, scope, lease, assets, offers, live:evidence.get(catalog)?.live, empty:!catalog.routes.size });
   const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
   const service = readFileSync(new URL('./informacion.mjs', import.meta.url), 'utf8');
   const header = /^import \{ requestInformation \} from '\.\/informacion\.mjs';/;
@@ -453,6 +489,7 @@ async function main() {
       cwd: workspace, stdio: 'inherit', env: {
         PATH: process.env.PATH, HOME: process.env.HOME, NODE_ENV: 'production', NEXT_TELEMETRY_DISABLED: '1',
         NEXT_PUBLIC_CERTIFICACION: 'true',
+        SM_EDITION_SHELL:process.env.CERT_NUEVA_EDICIONES_SHA256?'1':'0',
         NEXT_PUBLIC_CATALOGO_FREE: display,
         STUDIAMATCH_SNAPSHOT_SHA256: sha(display),
         STUDIAMATCH_BUILD_TARGET: target, STUDIAMATCH_BUILD_COMMIT: commit,

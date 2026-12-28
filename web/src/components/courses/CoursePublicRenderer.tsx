@@ -61,6 +61,7 @@ interface CoursePublicRendererProps {
   activeField?: string | null;
   informationReference?: string;
   nativeTabs?: boolean;
+  previewCompare?: boolean;
   isPreview?: boolean;
   compareList?: CompareItem[];
   onToggleCompare?: () => void;
@@ -213,17 +214,19 @@ function ComparePanel({
   compareList,
   onToggleCompare,
   isPreview,
+  inert,
 }: {
   course: PublicCourse;
   compareList?: CompareItem[];
   onToggleCompare?: () => void;
   isPreview: boolean;
+  inert: boolean;
 }) {
   const selected = Boolean(compareList?.some((item) => item.id === course.id));
-  if (!onToggleCompare && !isPreview) return null;
+  if (!onToggleCompare && !isPreview && !inert) return null;
 
   return (
-    <div className="mt-6">
+    <div className="mt-6" inert={inert}>
       <button
         type="button"
         onClick={onToggleCompare}
@@ -233,7 +236,7 @@ function ComparePanel({
           selected
             ? "border-brand-blue bg-brand-blue text-white shadow-lg shadow-brand-blue/20"
             : "border-slate-200 bg-white text-slate-600 shadow-md hover:border-brand-blue hover:text-brand-blue",
-          !onToggleCompare && "cursor-default opacity-70 hover:border-slate-200 hover:text-slate-600",
+          !onToggleCompare && !inert && "cursor-default opacity-70 hover:border-slate-200 hover:text-slate-600",
         )}
       >
         {selected ? "✓ En comparativa" : "+ Agregar a comparativa"}
@@ -260,6 +263,7 @@ export default function CoursePublicRenderer({
   activeField,
   informationReference,
   nativeTabs = false,
+  previewCompare = false,
   isPreview = false,
   compareList,
   onToggleCompare,
@@ -380,7 +384,7 @@ export default function CoursePublicRenderer({
             <Card className="lg:sticky lg:top-24 rounded-[2rem] border-0 border-brand-gray/50 bg-white p-6 shadow-2xl xl:p-9">
               <InformationRequest key={informationReference ?? course.id} course={course.id}
                 reference={informationReference} preview={nativeTabs || isPreview} />
-              <ComparePanel course={course} compareList={compareList} onToggleCompare={onToggleCompare} isPreview={isPreview} />
+              <ComparePanel inert={nativeTabs && previewCompare} course={course} compareList={compareList} onToggleCompare={onToggleCompare} isPreview={isPreview} />
             </Card>
           </div>
         </div>

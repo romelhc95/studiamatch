@@ -2,6 +2,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
+test -s ../compiled/queue.js || { echo "Falta la cola Admin compilada" >&2; exit 1; }
 node=$(command -v node)
 test "$(id -u)" -ne 0
 export PATH=/usr/lib/postgresql/17/bin:/usr/bin:/bin

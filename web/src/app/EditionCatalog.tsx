@@ -13,7 +13,10 @@ import HomeContent from './HomeContent';
 const storage = 'StudIAMatch_editions_v1';
 
 async function load(offset: number, signal: AbortSignal, probe: boolean) {
-  if (process.env.SM_CATALOG_EDITIONS !== '1' || !['127.0.0.1','localhost','[::1]'].includes(location.hostname))
+  const allowed=process.env.SM_CERT_LIVE==='1'
+    ? location.origin==='https://certificacion.studiamatch.com'
+    : ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+  if (process.env.SM_CATALOG_EDITIONS !== '1' || !allowed)
     throw new Error('Origen de ediciones no disponible');
   const url = new URL('/catalog/editions?offset=' + offset, location.origin);
   const response = await fetch(url, {
@@ -31,6 +34,7 @@ export default function EditionCatalog() {
   const [attempt, retry] = useState(0);
   const [state, setState] = useState<Snapshot | 'loading' | 'error'>('loading');
   useEffect(() => watchEditions(load, snapshot => {
+    if(process.env.SM_CERT_LIVE==='1')return true;
     if (location.pathname.replace(/\/$/, '') !== '/compare') return false;
     const params = new URLSearchParams(location.search);
     return !!comparison(snapshot.rows,params,storedRows(snapshot.rows))?.length;
@@ -38,6 +42,8 @@ export default function EditionCatalog() {
   if (state === 'loading') return <p className="catalog-message" role="status">Cargando programas…</p>;
   if (state === 'error') return <div className="catalog-message" role="alert">No se pudo confirmar el catálogo.
     <button onClick={() => retry(attempt+1)}>Reintentar</button></div>;
+  if(process.env.SM_CERT_LIVE==='1' && !state.rows.length && location.pathname==='/')
+    return <p className="catalog-message" role="status">No hay programas disponibles</p>;
   return <Confirmed key={state.digest} snapshot={state}/>;
 }
 

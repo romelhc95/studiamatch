@@ -37,7 +37,8 @@ function validate(ref: unknown, course: string, preview?: Draft): Reference {
   if (preview) {
     record(values);
     check(preview.mode === 'preview' && preview.course === course && preview.start === date
-      && version === preview.version && revision === version && preview.institution === institution
+      && version === preview.version && (preview.edition ? preview.edition===edition && preview.revision===revision && preview.proof===proof
+        : revision===version) && preview.institution === institution
       && name === preview.values.name && draftKeys.every(key => values[key] === preview.values[key]));
   }
   return { action, course, version, revision, edition, date, proof, name, institution };
@@ -79,7 +80,7 @@ export async function inspect(port: Decisions, course: string, preview?: Draft) 
 export async function confirm(port: Decisions, ref: Reference, form: URLSearchParams) {
   check(form.get('move') === ref.action);
   const reason = form.get('reason')!.replace(/\r\n?/g, '\n').trim();
-  if (Array.from(reason).length < 8 || reason.length > 1000 || reason.includes('\0')) {
+  if (Array.from(reason).length < 8 || Array.from(reason).length > 1000 || reason.includes('\0')) {
     return { invalid: true, inputReason: form.get('reason')!.replace(/\r\n?/g, '\n') };
   }
   // The implementing transaction must compare the complete reference under lock,
@@ -89,7 +90,10 @@ export async function confirm(port: Decisions, ref: Reference, form: URLSearchPa
   if (receipt.conflict === true && receipt.committed === false) return { conflict: true };
   const { reference, at } = receipt;
   record(reference);
-  check(receipt.committed === true && receipt.version === ref.version + 1
+  check(receipt.committed === true && (receipt.decisionId === undefined
+      ? receipt.version === ref.version + 1
+      : typeof receipt.decisionId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(receipt.decisionId)
+        && receipt.version === ref.version)
     && typeof at === 'string' && Number.isFinite(Date.parse(at))
     && Object.entries(ref).every(([key, value]) => reference[key] === value));
   return { done: ref.action, at: new Date(at).toISOString() };

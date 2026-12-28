@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { lstatSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { bundlePath, inspectBundle, inspectHistory, nativeRoot } from '../../db/free-nueva.mjs';
+import {serviceScope} from '../../db/free-nueva/contrato.mjs';
 import { privateSQL, receiptSQL, inventorySQL } from '../../db/free-nueva/perfiles.mjs';
 import { displayCourse } from '../../web/src/lib/catalog-h2.cjs';
 import { evidenceSQL } from '../../web/scripts/evidencia-certificacion.mjs';
@@ -30,7 +31,7 @@ const read = path => readFileSync('../../'+path, 'utf8');
 const files = readdirSync('../../db',{recursive:true}).filter(p=>lstatSync('../../db/'+p).isFile()).map(p=>'db/'+p);
 const base = 'db/free-nueva/';
 const versions = inspectBundle(files,read);
-assert.equal(versions.length,6);
+assert.equal(versions.length,7);
 const file = row => nativeRoot + 'migrations/' + row.version + '_' + row.name + '.sql';
 assert.deepEqual(plan(files,read),JSON.parse(read('db/migraciones.json')).migrations);
 for (const path of files.filter(bundlePath)) {
@@ -95,13 +96,15 @@ const observation = `
           AND (NOT has_table_privilege('postgres',t.oid,'SELECT') OR has_table_privilege('postgres',t.oid,
                'SELECT WITH GRANT OPTION,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')))
         AND NOT EXISTS (SELECT FROM private_tables t JOIN pg_attribute a ON a.attrelid=t.oid WHERE a.attacl IS NOT NULL)
-        AND NOT EXISTS (SELECT FROM private_tables t,LATERAL aclexplode(t.relacl) a WHERE a.grantee<>t.relowner)
+        AND NOT EXISTS (SELECT FROM private_tables t,LATERAL aclexplode(t.relacl) a WHERE a.grantee<>t.relowner
+          AND NOT (to_regclass('catalogo_privado.pair_event') IS NOT NULL AND t.oid=to_regclass('catalogo_privado.decision')
+            AND a.grantee=to_regrole('sm_admin_reader') AND a.privilege_type='SELECT' AND NOT a.is_grantable))
         AND NOT EXISTS (SELECT FROM pg_namespace n,LATERAL aclexplode(n.nspacl) a
                         WHERE n.nspname='admin_privado' AND a.grantee<>n.nspowner)
     ) END AS data
   ), layout AS (
     SELECT json_build_object('names',coalesce(json_agg(oid::regclass::text ORDER BY oid::regclass::text COLLATE "C"),'[]'),
-      'inventory',CASE WHEN count(*)>=7 THEN ${inventorySQL} END,
+      'inventory',CASE WHEN count(*)>=7 THEN ${inventorySQL} END, 'serviceScope',CASE WHEN count(*)=26 THEN ${serviceScope} END,
       'tables',count(*),'forced',count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity),
       'admin',(SELECT data FROM admin),
       'anonMarker',EXISTS (SELECT FROM pg_class m WHERE m.oid=to_regclass('public.studiamatch_version_certificacion')
@@ -301,7 +304,7 @@ function copy002(name) {
   assert.deepEqual(snapshot(),exact);
 }
 copy002('version_lab');
-const [marker,privateVersion,flow]=versions.slice(3);
+const [marker,privateVersion,flow,pilot]=versions.slice(3);
 const initial=observe();
 applyNext(marker,true);
 assert.equal(observe(),initial);
@@ -316,7 +319,7 @@ assert.deepEqual(snapshot(),exact);
 applyNext(marker);
 const ready=snapshot();
 assert.deepEqual(ready.history.slice(0,3),exact.history);
-assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version,flow.version]});
+assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version,flow.version,pilot.version]});
 assert.deepEqual(ready.layout.admin,exact.layout.admin);
 assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
   SELECT version FROM public.studiamatch_version_certificacion;
@@ -331,7 +334,7 @@ assert.equal(sql(`SELECT has_table_privilege('anon','public.studiamatch_version_
 denied('SET ROLE authenticated; SELECT * FROM public.studiamatch_version_certificacion;','42501');
 const committed=observe();
 assert.throws(()=>applyNext(marker));
-assert.deepEqual(inspect().pending,[privateVersion.version,flow.version]);
+assert.deepEqual(inspect().pending,[privateVersion.version,flow.version,pilot.version]);
 assert.equal(observe(),committed);
 assert.throws(()=>inspect(modified('REVOKE SELECT ON public.studiamatch_version_certificacion FROM anon;',false)));
 assert.throws(()=>inspect(modified(`CREATE OR REPLACE VIEW public.studiamatch_version_certificacion
@@ -342,15 +345,15 @@ applyNext(privateVersion,true);
 assert.deepEqual(snapshot(),ready);
 applyNext(privateVersion);
 const template005=snapshot();
-assert.deepEqual(inspect(),{state:'partial',count:5,pending:[flow.version]});
+assert.deepEqual(inspect(),{state:'partial',count:5,pending:[flow.version,pilot.version]});
 applyNext(flow);
 const template006=snapshot();
-assert.equal(inspect().state,'exact');
+assert.deepEqual(inspect().pending,[pilot.version]);
 copy002('replay_lab');
 applyNext(marker,false,true);
 const registered=snapshot();
 assert.equal(registered.history[3].bytes,3838);
-assert.deepEqual(inspect(registered).pending,[privateVersion.version,flow.version]);
+assert.deepEqual(inspect(registered).pending,[privateVersion.version,flow.version,pilot.version]);
 for (const patch of [{bytes:3839},{sha256:sha(read(file(marker)).slice(0,-1))},{statements:2}]) {
   const obs=structuredClone(registered);
   Object.assign(obs.history[3],patch);
@@ -394,7 +397,7 @@ assert.equal(observe(),frozen005);
 applyNext(flow,true);
 assert.equal(counters(),'2');
 assert.equal(observe(),frozen005);
-assert.deepEqual(inspect().pending,[flow.version]);
+assert.deepEqual(inspect().pending,[flow.version,pilot.version]);
 const early=profileCut();
 denied(privateSQL(early,sha(early)),'Carga privada rechazada');
 assert.equal(JSON.parse(sql(receiptSQL(sha(early)))).verified,false);
@@ -438,7 +441,7 @@ fields(241);
 console.log('OK contadores privados, deriva y dependencia rechazadas, rollback conserva ambos y 006 deja 241 campos');
 assert.deepEqual(installed.history.slice(0,4),registered.history);
 assert.deepEqual(installed.layout,template006.layout);
-assert.deepEqual(inspect(),{state:'exact',count:6,pending:[]});
+assert.deepEqual(inspect(),{state:'partial',count:6,pending:[pilot.version]});
 assert.throws(()=>applyNext(privateVersion));
 assert.throws(()=>applyNext(flow));
 assert.equal(sql(`SELECT count(*) FROM pg_proc p CROSS JOIN pg_roles r
@@ -867,3 +870,7 @@ assert.equal(observe(),clean);
 closed(8);
 console.log('OK 29 instituciones, 21 categorías, 352 entradas, 248 simuladas excluidas, 54 activas sin fecha + 50 inactivas pendientes');
 console.log('OK dos pasadas, mismas filas/xmin/ctid, conflicto bloqueado, 0 ediciones inferidas, anon vacío, 8/8 RLS');
+
+// 007 añade cinco grupos NOLOGIN al clúster. Ejecutar después de comprobar la inmutabilidad de la base hermana.
+database='replay_lab';
+await (await import('./operacion.mjs')).testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,modified,pin,pilot,receiptSQL,physical,unchanged});

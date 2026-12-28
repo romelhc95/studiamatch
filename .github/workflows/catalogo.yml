@@ -37,6 +37,12 @@ jobs:
           MIGRACIONES_PRO_SHA256: ${{ vars.MIGRACIONES_PRO_SHA256 }}
         run: node web/scripts/migraciones.mjs
 
+      - name: Compilar la cola obligatoria del recorrido PG17
+        shell: bash
+        run: |
+          npm ci --prefix web --ignore-scripts --no-audit --no-fund
+          bash tests/pg17/compile-queue.sh "$RUNNER_TEMP/compiled"
+
       - name: Simular migraciones y probar el contrato editorial en PostgreSQL 17 sin red
         shell: bash
         run: |
@@ -45,7 +51,11 @@ jobs:
           docker run --rm --network=none --user=postgres --read-only \
             --cap-drop=ALL --security-opt=no-new-privileges \
             --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
+            --mount "type=bind,src=$RUNNER_TEMP/compiled,dst=/lab/tests/compiled,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/certificacion,dst=/lab/scripts/certificacion,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/panel.mjs,dst=/lab/admin/cloudflare/panel.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/draft-fields.mjs,dst=/lab/admin/cloudflare/draft-fields.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/db,dst=/lab/db,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/migraciones.mjs,dst=/lab/web/scripts/migraciones.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/certificacion.mjs,dst=/lab/web/scripts/certificacion.mjs,readonly" \

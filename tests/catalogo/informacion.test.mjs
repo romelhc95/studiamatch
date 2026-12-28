@@ -73,7 +73,10 @@ test('dos clics, registro confirmado y un POST aislado por destinatario',async()
 });
 test('sin configuración, autorización, cuota, referencia o COMMIT no hay correos',async()=>{
   const l=lab();
-  for(const h of [{origin:'https://otro.invalid'},{cookie:'x'},{authorization:'x'},{'sec-fetch-site':'cross-site'}])
+  const missing=make();
+  missing.headers.delete('origin');
+  assert.equal((await l.post(missing)).status,403);
+  for(const h of [{origin:'null'},{origin:'https://otro.invalid'},{cookie:'x'},{authorization:'x'},{'sec-fetch-site':'cross-site'}])
     assert.equal((await l.post(make(data,h))).status,403);
   for (const b of [{email:'a,b@c.test'},{email:'a@x.test\r\nb@x.test'},{email:'a'.repeat(1100)},
     {consent:false},{consent:null},{message:'x'},{reference:1},{to:'otro@example.invalid'}])

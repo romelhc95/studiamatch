@@ -6,6 +6,8 @@ export type SaveDraft = (args: {
 }) => Promise<unknown>;
 type Values = Record<string, string | number | null>;
 export type Draft = {
+  source?: string; edition?: string; revision?: number; proof?: string;
+  changes?: unknown[]; lastDecision?: unknown; pending?: boolean;
   course: string; version: number; institution: string; status: string;
   values: Values; start: string | null; saved?: string; mode: 'edit' | 'saved' | 'preview';
 };
@@ -41,18 +43,21 @@ async function detail(read: Read, course: string): Promise<Draft> {
   const start = row.current_values.start_date;
   requireValid(start === null || typeof start === 'string');
   return { course, version: row.version, status: row.editorial_status, institution: row.institution_name,
+    source: row.source, edition:row.edition, revision:row.revision, proof:row.proof,
+    changes:row.changes,lastDecision:row.last_decision,pending:row.has_unpublished_changes && row.revision>1,
     values, start, mode: 'edit' };
 }
 
 function screen(state: Draft, attempt?: URLSearchParams) {
   const { mode, values, institution, version, saved } = state;
   // Only redisplay the submitting editor's input on validation failure.
-  // Keep the persisted baseline for the next comparison and never return audit data.
+  // Keep the persisted baseline for the next comparison and never return internal audit IDs.
   const retry = attempt && {
     values: Object.fromEntries(draftKeys.map(key => [key, normalize(attempt.get(key)!)])),
     inputReason: normalize(attempt.get('reason')!),
   };
-  return { state, view: { mode, values, institution, version, saved, invalid: !!attempt, ...retry } };
+  return { state, view: { revision:state.revision, mode, values, institution, version, saved, source:state.source, pending:state.pending,
+    changes:state.changes,lastDecision:state.lastDecision, invalid: !!attempt, ...retry } };
 }
 
 export async function openDraft(read: Read, course: string) {
@@ -65,11 +70,11 @@ const conflict = { state: undefined, view: { mode: 'conflict' } } as const;
 export async function revise(read: Read, save: SaveDraft, prior: Draft, form: URLSearchParams) {
   const action = form.get('move');
   requireValid(action === 'save' ? prior.mode === 'edit'
-    : action === 'preview' ? prior.mode === 'saved' : action === 'edit' && prior.mode !== 'edit');
+    : action === 'preview' ? (prior.mode === 'saved' || (prior.mode==='edit' && prior.pending)) : action === 'edit' && prior.mode !== 'edit');
   const fresh = await detail(read, prior.course);
   const sameContext = (d: Draft) => d.institution === prior.institution && d.status === prior.status
-    && d.start === prior.start;
-  if (fresh.version !== prior.version || !sameContext(fresh)
+    && d.start === prior.start && d.edition===prior.edition && d.source===prior.source;
+  if (fresh.proof!==prior.proof || fresh.revision!==prior.revision || fresh.version !== prior.version || !sameContext(fresh)
       || draftKeys.some(key => fresh.values[key] !== prior.values[key])) return conflict;
   if (action !== 'save') return screen({ ...prior, mode: action === 'preview' ? 'preview' : 'edit' });
 
@@ -81,7 +86,11 @@ export async function revise(read: Read, save: SaveDraft, prior: Draft, form: UR
     if (!value.trim() || value.includes('\0') || (key === 'price_pen' && !/^[0-9]+(?:\.[0-9]+)?$/.test(value))) {
       return screen(prior, form);
     }
-    patch[key] = value;
+    if (key === 'price_pen') {
+      if (!/^[0-9]{1,10}(?:\.[0-9]{1,2})?$/.test(value)) return screen(prior, form);
+      if (String(Number(value)) === String(prior.values[key])) continue;
+      patch[key] = String(Number(value));
+    } else patch[key] = value;
   }
   if (!Object.keys(patch).length || Array.from(reason).length < 8 || reason.length > 1000
       || reason.includes('\0')) return screen(prior, form);
@@ -108,7 +117,9 @@ export async function revise(read: Read, save: SaveDraft, prior: Draft, form: UR
     && Object.keys(patch).every(key => event.new_values.editorial_fields[key] === patch[key]
       && event.old_values?.editorial_fields?.[key] === prior.values[key]));
   const updated = await detail(read, course);
-  requireValid(updated.version === receipt.new_version && sameContext(updated)
-    && draftKeys.every(key => updated.values[key] === (patch[key] ?? prior.values[key])));
+  requireValid(updated.version === receipt.new_version && sameContext(updated.status === 'draft' && prior.status === 'pending_review'
+    ? { ...updated, status:prior.status } : updated)
+    && draftKeys.every(key => (key === 'price_pen' && patch[key] !== undefined
+      ? String(updated.values[key]) === patch[key] : updated.values[key] === (patch[key] ?? prior.values[key]))));
   return screen({ ...updated, mode: 'saved', saved: new Date(event.created_at).toISOString() });
 }

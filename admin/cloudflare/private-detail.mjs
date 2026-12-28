@@ -1,6 +1,6 @@
 // Adaptador SSR de la composición local. Se empaqueta desde la misma compilación Next.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createElement as h } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -8,7 +8,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const require = createRequire(import.meta.url);
 const { Header } = require('./detail/components/Header.js');
 const { Footer } = require('./detail/components/Footer.js');
-const { EditionBar } = require('./detail/components/courses/EditionBar.js');
+
+const EditionBar = existsSync(new URL('./detail/components/courses/EditionBar.js',import.meta.url))
+  ? require('./detail/components/courses/EditionBar.js').EditionBar : null;
 const Renderer = require('./detail/components/courses/CoursePublicRenderer.js').default;
 const css = readFileSync(new URL('./detail/public.css',import.meta.url),'utf8') + `
 section:has(input[value=info]:checked) [data-panel=requisitos],
@@ -31,11 +33,12 @@ label:has(input[type=radio]:focus-visible) {outline:3px solid #164cc7;outline-of
 const pin=createHash('sha256').update(css).digest('base64');
 
 // No hidratar Next ni trasladar enlaces, navegación, descargas o acciones al navegador.
-export function privateDetail(course,controls) {
+export function privateDetail(course,controls,local=true) {
   const detail=renderToStaticMarkup(h('div',{className:'flex flex-col min-h-full',id:'ficha'},
-    h(Header),h('p',{className:'bg-amber-100 p-2 text-center text-xs'},'Laboratorio local · Datos ficticios'),
-    h('div',{className:'flex-1'},h(EditionBar,{selected:course}),
-      h(Renderer,{course,activeTab:'info',nativeTabs:true})),h(Footer)))
+    !local && h('p',{className:'bg-amber-50 px-3 py-1 text-center text-xs font-medium text-amber-950'},'Certificación · Free'),
+    h(Header),local && h('p',{className:'bg-amber-100 p-2 text-center text-xs'},'Laboratorio local · Datos ficticios'),
+    h('div',{className:'flex-1'},EditionBar && h(EditionBar,{selected:course}),
+      h(Renderer,{course,activeTab:'info',nativeTabs:true,previewCompare:!EditionBar})),h(Footer)))
     .replace(/<a\b[^>]*>/g,tag=>tag.replace(/ (href|target|rel)="[^"]*"/g,'').replace('<a','<a inert'));
   if (/<(?:form|script|iframe|img|link)\b|<[^>]+ (?:href|src|action)=/i.test(detail)) throw Error('Ficha no verificable');
   return new Response(`<!doctype html><html lang="es" class="h-full antialiased"><head>
@@ -48,4 +51,10 @@ export function privateDetail(course,controls) {
       'Content-Security-Policy':`default-src 'none'; style-src 'sha256-${pin}'; font-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
       'X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'same-origin',
     }});
+}
+
+// Servicio de render privado, sin credenciales de sesión ni formularios en la petición.
+export async function render(display,marker) {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(marker)) throw Error('Marcador inválido');
+  return {html:await privateDetail(display,marker,false).text(),style:pin};
 }

@@ -1,5 +1,6 @@
 // Only a local Next server can mount the same-origin, edition-aware reader.
 // Choose once per build. Neither the request nor a public URL selects a source.
+const live = process.env.STUDIAMATCH_BUILD_TARGET==='certificacion' && process.env.SM_EDITION_SHELL==='1';
 const editions = process.env.STUDIAMATCH_BUILD_TARGET === 'local-ediciones';
 if (editions && ['CF_PAGES', 'STUDIAMATCH_BUILD_COMMIT', 'STUDIAMATCH_SNAPSHOT_SHA256',
   'NEXT_PUBLIC_CERTIFICACION', 'NEXT_PUBLIC_CATALOGO_PRO', 'NEXT_PUBLIC_CATALOGO_FREE',
@@ -11,7 +12,7 @@ if (editions && ['CF_PAGES', 'STUDIAMATCH_BUILD_COMMIT', 'STUDIAMATCH_SNAPSHOT_S
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   ...(editions ? {} : { output: 'export' }),
-  env: { SM_CATALOG_EDITIONS: editions ? '1' : '0' },
+  env: { SM_CERT_LIVE: live ? '1' : '0', SM_CATALOG_EDITIONS: (editions||live) ? '1' : '0' },
   trailingSlash: true,
   devIndicators: false,
   typescript: {
@@ -53,7 +54,7 @@ const nextConfig = {
         throw new Error('Invalid release snapshot configuration.');
       }
       const data = JSON.parse(raw);
-      if (!data || Object.keys(data).length !== 3 || !Array.isArray(data.courses) ||
+      if ((live && Object.values(data).some(x=>x.length)) || !data || Object.keys(data).length !== 3 || !Array.isArray(data.courses) ||
           !Array.isArray(data.institutions) || !Array.isArray(data.categories) ||
           (prod && !data.courses.length)) throw new Error('Invalid release snapshot.');
       return `${target}-${commit}-${randomUUID()}`;

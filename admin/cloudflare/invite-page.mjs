@@ -21,6 +21,7 @@ const closedScript = `(() => {
   ${watchNavigation}
 })();`;
 const script = `(() => {
+  const recover = location.search==='?recuperar=1';
   let fragment = location.hash;
   ${clearFragment}
   let token = '';
@@ -96,7 +97,11 @@ const script = `(() => {
         if (response.status !== 200 || response.redirected || response.url !== location.origin + '/admin/login?alta=1') return failed();
         const next = await response.json();
         if (stopped) return;
-        if (step === 'totp' && next.step === 'done') {
+        if (recover && step==='password' && next.step==='done') {
+          step='done';
+          return end('Contraseña actualizada','Cierra esta página. Vuelve a iniciar sesión con tu contraseña y Authenticator.');
+        }
+        if (!recover && step === 'totp' && next.step === 'done') {
           step = 'done';
           return end('Authenticator confirmado', 'Ya puedes cerrar esta página. La autorización de acceso se revisa por separado.');
         }
@@ -104,13 +109,21 @@ const script = `(() => {
         ticket = next.ticket;
         if (next.retry && step === next.step && step !== 'invite') {
           notice.textContent = step === 'password' ? 'Elige otra contraseña más segura.' : 'Código incorrecto. Usa el siguiente código de Authenticator.';
-        } else if (step === 'invite' && next.step === 'password') {
+        } else if (recover && step==='invite' && next.step==='totp') {
+          step='totp';
+          byId('title').textContent='Confirma tu identidad';
+          byId('message').textContent='Introduce el código de tu Authenticator actual.';
+          byId('qr').hidden=true;
+          byId('factor').hidden=byId('factor').disabled=false;
+          action.textContent='Comprobar código';
+        } else if (step === (recover?'totp':'invite') && next.step === 'password') {
+          byId('factor').hidden=byId('factor').disabled=true;
           step = 'password';
           byId('title').textContent = 'Crea tu contraseña';
           byId('message').textContent = 'Usa al menos 12 caracteres y una contraseña exclusiva para esta cuenta.';
           byId('credentials').hidden = byId('credentials').disabled = false;
-          action.textContent = 'Guardar y configurar Authenticator';
-        } else if (step === 'password' && next.step === 'totp') {
+          action.textContent = recover?'Guardar contraseña':'Guardar y configurar Authenticator';
+        } else if (!recover && step === 'password' && next.step === 'totp') {
           step = 'totp';
           byId('credentials').disabled = byId('credentials').hidden = true;
           byId('title').textContent = 'Vincula Authenticator';
@@ -145,12 +158,15 @@ async function hash(text) {
   return "'sha256-" + btoa(String.fromCharCode(...new Uint8Array(bytes))) + "'";
 }
 
-export async function invitationPage(enabled) {
-  const js = enabled ? script : closedScript;
+export async function invitationPage(enabled,recovery=false) {
+  const raw = enabled ? script : closedScript;
+  const js = recovery ? raw.replaceAll('?alta=1','?recuperar=1').replaceAll('type=invite','type=recovery')
+    .replaceAll('invitación','solicitud de recuperación').replaceAll('Invitación','Recuperación')
+    .replace('el alta','el cambio') : raw;
   const policy = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; " +
     "connect-src 'self'; script-src " + await hash(js) + "; style-src " + await hash(css);
-  const content = enabled ? `<h1 tabindex="-1" id="title">Acepta tu invitación</h1>
-  <p id="message">Continúa solo si esperabas esta invitación de StudiaMatch. El enlace es de un solo uso. Ten Authenticator a mano para terminar en cinco minutos.</p>
+  const content = enabled ? `<h1 tabindex="-1" id="title">${recovery?'Recupera tu contraseña':'Acepta tu invitación'}</h1>
+  <p id="message">Continúa solo si esperabas ${recovery?'este enlace de recuperación':'esta invitación'} de StudiaMatch. El enlace es de un solo uso. Ten Authenticator a mano para terminar en cinco minutos.</p>
   <noscript>Necesitas JavaScript para aceptar la invitación.</noscript>
   <form id="setup" hidden autocomplete="off">
     <fieldset id="credentials" disabled hidden>
@@ -162,7 +178,7 @@ export async function invitationPage(enabled) {
       <label>Código de Authenticator<input id="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label>
     </fieldset>
     <p role="alert" id="notice"></p>
-    <button type="submit" id="action">Aceptar invitación</button>
+    <button type="submit" id="action">${recovery?'Comprobar enlace':'Aceptar invitación'}</button>
   </form>` : '<h1>Alta no disponible</h1><p>Conserva el correo y consulta al responsable antes de continuar.</p>';
   return new Response(`<!doctype html><html lang="es"><head><meta charset="utf-8"><script>${js}</script>
   <meta name="viewport" content="width=device-width,initial-scale=1"><title>Invitación · StudiaMatch</title>
