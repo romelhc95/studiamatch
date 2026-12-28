@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { certificationVersion } from '../../db/free-nueva.mjs';
+import { confirm, source } from './version-certificacion.mjs';
 import { checkDeployment } from './migraciones.mjs';
 import { validStart, expireCatalog, keepReferences } from './pages-detalle.mjs';
 import { readH2 } from '../src/lib/catalog-h2.cjs';
@@ -13,7 +15,7 @@ const repositoryId = 1510608913;
 const workflow = '.github/workflows/catalogo.yml';
 const fields = readFileSync(join(web, 'src/lib/supabase.ts'), 'utf8')
   .match(/export const COURSE_PUBLIC_FIELDS = '([^']+)'/)[1];
-const freeKeyPin = 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8';
+const freeKeyPin = 'b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06';
 const headers = '/*\n  X-Robots-Tag: noindex, nofollow\n  Cache-Control: private, no-store\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  Content-Security-Policy: connect-src \'self\'; form-action \'self\'; frame-ancestors \'none\'\n';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
@@ -39,7 +41,6 @@ function validatePages(env) {
 
 export function validate(env) {
   const commit = validatePages(env);
-  requireValid(env.CERT_FREE_KEY_SHA256 === freeKeyPin, 'Huella Free ajena');
   freeConfig(env, Date.now());
   return commit;
 }
@@ -143,7 +144,7 @@ export async function verifyCI(env, send, wait = () => pause(20000), { previous,
   throw new Error('Plazo de CI agotado');
 }
 
-const free = 'https://aqrldlmlszjtgpqiegaa.supabase.co';
+const free = 'https://qulwlgpjoqkkwzinqsjh.supabase.co';
 
 function utc(value) {
   requireValid(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(value) && Number.isFinite(Date.parse(value))
@@ -152,14 +153,15 @@ function utc(value) {
 }
 
 function freeConfig(env, now) {
-  const key = env.CERT_FREE_PUBLICABLE;
-  requireValid(env.CERT_FREE_URL === free && /^sb_publishable_[a-zA-Z0-9_-]{20,}$/.test(key)
-    && sha(key) === env.CERT_FREE_KEY_SHA256, 'Origen o clave publicable Free sin acreditar');
-  requireValid(env.CERT_FREE_PERMISO && sha(env.CERT_FREE_PERMISO) === env.CERT_FREE_PERMISO_SHA256,
+  requireValid(env.CERT_NUEVA_KEY_SHA256 === freeKeyPin, 'Huella Free ajena');
+  const key = env.CERT_NUEVA_PUBLICABLE;
+  requireValid(env.CERT_NUEVA_URL === free && /^sb_publishable_[a-zA-Z0-9_-]{20,}$/.test(key)
+    && sha(key) === env.CERT_NUEVA_KEY_SHA256, 'Origen o clave publicable Free sin acreditar');
+  requireValid(env.CERT_NUEVA_PERMISO && sha(env.CERT_NUEVA_PERMISO) === env.CERT_NUEVA_PERMISO_SHA256,
     'Permiso editorial sin referencia independiente');
-  const permit = JSON.parse(env.CERT_FREE_PERMISO);
+  const permit = JSON.parse(env.CERT_NUEVA_PERMISO);
   requireValid(permit?.origin === free && Number.isSafeInteger(permit.version) && permit.version > 0
-    && String(permit.version) === env.CERT_FREE_VERSION && Array.isArray(permit.approved)
+    && String(permit.version) === env.CERT_NUEVA_VERSION && Array.isArray(permit.approved)
     && utc(permit.since) <= now && now < utc(permit.until), 'Permiso editorial ausente o vencido');
   const ids = new Set();
   const editions = new Set();
@@ -187,7 +189,12 @@ const fingerprint = value => sha(JSON.stringify(value, (_, item) => item && type
 
 export async function readFree(env, send, now = Date.now()) {
   const permit = freeConfig(env, now);
-  const [courses, institutions, categories] = await readH2(free, env.CERT_FREE_PUBLICABLE, fields, send);
+  const [courses, institutions, categories] = await readH2(free, env.CERT_NUEVA_PUBLICABLE, fields, send);
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+  const slug = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  requireValid([...courses,...institutions,...categories].every(row =>
+    uuid.test(row.id) && typeof row.name === 'string' && row.name.trim()) &&
+    institutions.every(row => typeof row.slug === 'string' && slug.test(row.slug)), 'Directorio o curso inválido');
   const paths = new Set();
   const routes = new Map();
   const approved = new Map(permit.approved.map(item => [item.id, item]));
@@ -195,8 +202,8 @@ export async function readFree(env, send, now = Date.now()) {
   for (const course of courses) {
     const institution = institutions.find(entry => entry.id === course.institution_id);
     const category = categories.find(entry => entry.id === course.category_id);
-    requireValid(institution?.name?.trim() && course.name?.trim() && (!course.category_id || category?.name?.trim())
-      && [institution.slug, course.slug].every(slug => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)), 'Relación o ruta inválida');
+    requireValid(institution && (course.category_id === null || category)
+      && typeof course.slug === 'string' && slug.test(course.slug), 'Relación o ruta inválida');
     const route = 'courses/' + institution.slug + '/' + course.slug + '/index.html';
     requireValid(!paths.has(route), 'Ruta repetida');
     paths.add(route);
@@ -211,7 +218,7 @@ export async function readFree(env, send, now = Date.now()) {
     if (category && !selected.categories.includes(category)) selected.categories.push(category);
   }
   requireValid(routes.size === approved.size, 'Falta una ficha autorizada');
-  return { routes, selected, snapshot:fingerprint([env.CERT_FREE_PERMISO_SHA256, courses, institutions, categories]) };
+  return { routes, selected, snapshot:fingerprint([env.CERT_NUEVA_PERMISO_SHA256, courses, institutions, categories]) };
 }
 
 export async function confirmFree(env, send, snapshot) {
@@ -253,7 +260,7 @@ export function verifyExport(folder, catalog, commit) {
     requireValid(bytes.length > 0 && bytes.length <= 25 * 1024 * 1024, 'Tamaño no admitido');
     if (['.js','.txt','.html'].includes(extname(file))) {
       requireValid(!/certificacion-ensayo-|Simulación · datos ficticios|11111111-1111-4111-8111-111111111111|22222222-2222-4222-8222-222222222222/.test(bytes.toString()), 'Muestra de ensayo');
-      requireValid(!/h3-mock-build|sb_publishable_[a-zA-Z0-9_-]{8,}|127\.0\.0\.1:3210|aqrldlmlszjtgpqiegaa\.supabase\.co/.test(bytes.toString()), 'Fuente externa o mock detectado');
+      requireValid(!/h3-mock-build|sb_publishable_[a-zA-Z0-9_-]{8,}|127\.0\.0\.1:3210|[a-z0-9-]+\.supabase\.co/.test(bytes.toString()), 'Fuente externa o mock detectado');
     }
     if (file.endsWith('.html')) {
       requireValid(pages.delete(file), 'HTML fuera de rutas');
@@ -351,7 +358,7 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
   requireValid(env.CERTIFICACION_MODO === mode && id.startsWith(prefix) &&
     /^[a-f0-9-]{36}$/.test(id.slice(prefix.length)), 'Versión de fichas discordante');
   const lease = {
-    pin: env.CERT_FREE_PERMISO_SHA256, version: String(permit.version),
+    pin: env.CERT_NUEVA_PERMISO_SHA256, version: String(permit.version),
     from: utc(permit.since), until: utc(permit.until), deadline:deadline(permit, now),
   };
   const assets = {};
@@ -413,6 +420,8 @@ async function main() {
   const before = await verifyCI(process.env, fetch, undefined, { budget });
   const tree = git('rev-parse','HEAD^{tree}');
   const schema = checkDeployment('develop',commit,tree,process.env);
+  const receipt = source(process.env);
+  await confirm(certificationVersion, receipt, fetch);
   const catalog = await readFree(process.env, fetch);
   const workspace = catalog.routes.size ? web : emptyWorkspace();
   const stage = join(workspace, '.next/free-verificado');
@@ -436,6 +445,7 @@ async function main() {
   const {files, artifacts} = prepareExport(stage, catalog, id, process.env);
   for (const [file, bytes] of Object.entries(artifacts)) writeFileSync(join(stage, file), bytes, { flag: 'wx' });
   await confirmFree(process.env, fetch, catalog.snapshot);
+  await confirm(certificationVersion, receipt, fetch);
   const after = await verifyCI(process.env, fetch, undefined, { previous: before, budget });
   requireValid(JSON.stringify(before) === JSON.stringify(after) && git('rev-parse','--verify','HEAD') === commit,
     'Revisión o intento modificado durante la compilación');

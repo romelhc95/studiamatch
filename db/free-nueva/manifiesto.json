@@ -16,6 +16,11 @@
       "version": "20261227190040",
       "name": "studiamatch_rol_admin",
       "sha256": "448b83bfc72ef1270674ef25c3d5ee3ca4b08afcf87f5b58d22bd790213a7941"
+    },
+    {
+      "version": "20261228023127",
+      "name": "studiamatch_version_certificacion",
+      "sha256": "1309982ef062418da0f29a61ee7be5d40b21652b9842fc034e665fe838d91eab"
     }
   ],
   "proposal": [
@@ -34,8 +39,9 @@
   ],
   "native": {
     "configSha256": "48f3ebdc60b1cffd6b9b41d95059b64f081067f1de0d30e76c86749a09e1537b",
-    "version": "20261228023127",
-    "name": "studiamatch_version_certificacion",
-    "sha256": "1309982ef062418da0f29a61ee7be5d40b21652b9842fc034e665fe838d91eab"
-  }
+    "version": "20261228031406",
+    "name": "studiamatch_perfiles_instituciones",
+    "sha256": "8519ef2ed10a93b234fc3e3b77323299df53f4bcd29954f18d8976a9dc6bc014"
+  },
+  "privateSha256": "00fcd426ba75f1d61f09772cd606fd99733fe4b70c37c266314adb7224a26106"
 }

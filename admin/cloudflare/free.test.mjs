@@ -81,7 +81,7 @@ function fixture(t, profile = certificationTarget) {
   const custody = (prod ? '9' : 'c').repeat(64);
   const keyId = prod ? 'prueba-2' : 'prueba-1';
   const factorId = prod ? '66666666-6666-4666-8666-666666666666' : factor;
-  const quotaKey = value => sign(quota, (prod ? 'pro:' : '') + value);
+  const quotaKey = value => sign(quota, profile.sessionPrefix + value);
   const objects = new Map();
   const counters = [];
   const admissions = [];
@@ -222,6 +222,9 @@ test('configuración incompleta, ajena, repetida o caducada cierra antes del cli
   for (const key of Object.keys(f.env)) denied(await get(f.server({ ...f.env, [key]: undefined })), 503);
   for (const patch of [
     { SUPABASE_FREE_URL: 'https://otro.supabase.co' },
+    { SUPABASE_FREE_URL: 'https://aqrldlmlszjtgpqiegaa.supabase.co' },
+    { SUPABASE_FREE_URL: 'http://127.0.0.1:54321' },
+    { SUPABASE_FREE_PUBLISHABLE_KEY_SHA256: 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8' },
     { SUPABASE_FREE_URL: free + '/auth/v1' },
     { SUPABASE_FREE_PUBLISHABLE_KEY: 'sb_secret_ficticia' },
     { ADMIN_RPC_SIGNING_SECRET: 'a'.repeat(63) },
@@ -242,19 +245,19 @@ test('el ingreso vincula IP y cuenta normalizada, y MFA usa el sujeto verificado
   const pendingA = await page(await post(server, 'login', entry, {
     email: ' a@EXAMPLE.INVALID ', password: 'ficticia',
   }, { 'CF-Connecting-IP': ip, 'X-Forwarded-For': '192.0.2.9', 'X-Real-IP': '192.0.2.8' }));
-  const shard = sign(f.env.ADMIN_QUOTA_SECRET, 'login-ip:' + ip);
+  const shard = sign(f.env.ADMIN_QUOTA_SECRET, certificationTarget.sessionPrefix + 'login-ip:' + ip);
   assert.deepEqual(f.admissions, [[
     { kind: 'login-ip', digest: shard },
-    { kind: 'login-account-ip', digest: sign(f.env.ADMIN_QUOTA_SECRET, 'login-account-ip:a@example.invalid:' + ip), shard },
+    { kind: 'login-account-ip', digest: sign(f.env.ADMIN_QUOTA_SECRET, certificationTarget.sessionPrefix + 'login-account-ip:a@example.invalid:' + ip), shard },
   ]]);
   assert.equal((await finish(server, pendingA)).status, 303);
   await login(server, 'b');
-  assert.deepEqual(f.admissions[1], [{ kind: 'mfa', digest: sign(f.env.ADMIN_QUOTA_SECRET, 'mfa:' + subjects.a) }]);
+  assert.deepEqual(f.admissions[1], [{ kind: 'mfa', digest: sign(f.env.ADMIN_QUOTA_SECRET, certificationTarget.sessionPrefix + 'mfa:' + subjects.a) }]);
   assert.deepEqual(f.admissions[2], [
     { kind: 'login-ip', digest: shard },
-    { kind: 'login-account-ip', digest: sign(f.env.ADMIN_QUOTA_SECRET, 'login-account-ip:b@example.invalid:' + ip), shard },
+    { kind: 'login-account-ip', digest: sign(f.env.ADMIN_QUOTA_SECRET, certificationTarget.sessionPrefix + 'login-account-ip:b@example.invalid:' + ip), shard },
   ]);
-  assert.deepEqual(f.admissions[3], [{ kind: 'mfa', digest: sign(f.env.ADMIN_QUOTA_SECRET, 'mfa:' + subjects.b) }]);
+  assert.deepEqual(f.admissions[3], [{ kind: 'mfa', digest: sign(f.env.ADMIN_QUOTA_SECRET, certificationTarget.sessionPrefix + 'mfa:' + subjects.b) }]);
 });
 
 test('solo se admite IP válida de ingreso directo y la representación IPv6 es canónica', async t => {
@@ -284,7 +287,7 @@ test('solo se admite IP válida de ingreso directo y la representación IPv6 es 
     await page(await post(server, 'login', entry, fields, { 'CF-Connecting-IP': value }));
   }
   assert.deepEqual(f.admissions[0], f.admissions[1]);
-  assert.equal(f.admissions[0][0].digest, sign(f.env.ADMIN_QUOTA_SECRET, 'login-ip:2001:db8::1'));
+  assert.equal(f.admissions[0][0].digest, sign(f.env.ADMIN_QUOTA_SECRET, certificationTarget.sessionPrefix + 'login-ip:2001:db8::1'));
 });
 
 test('login denegado sin Auth y MFA denegada con un solo cierre, sin reutilización del reto', async t => {
@@ -362,7 +365,7 @@ test('SDK oficial, AAL2, doble firma y cuota por sujeto en cada verificación', 
   assert.ok(!view.html.includes(subjects.a));
   assert.equal(f.nonces.size, 6);
   assert.deepEqual(f.counters, ['a', 'a', 'b', 'b', 'b', 'a'].map(
-    name => sign(f.env.ADMIN_QUOTA_SECRET, 'rpc-read:' + subjects[name])));
+    name => sign(f.env.ADMIN_QUOTA_SECRET, certificationTarget.sessionPrefix + 'rpc-read:' + subjects[name])));
   const row = f.objects.get(digest(a)).row();
   assert.deepEqual(Object.keys(row).sort(), ['binding', 'expires', 'phase', 'revision', 'slot']);
   assert.equal(row.expires, time + 1800000);
@@ -732,7 +735,15 @@ test('las entradas quedan cerradas por defecto y rechazan cruces de perfil y mat
   const proAdmin = direct(null, productionTarget);
   assert.equal(productionTarget.origin, 'https://admin.studiamatch.com');
   assert.equal(productionTarget.keyPin, '996ae5c19e4e2071e6041e80bce773b1a5c572320d1cb0ce88f96ba0c0607a93');
-  assert.equal(certificationTarget.keyPin, 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8');
+  assert.equal(certificationTarget.keyPin, 'b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06');
+  assert.equal(createHash('sha256').update(free).digest('hex'), '68d17ce5c633860eddc2808ab10a5f6892252ea196b4093012211906a7087700');
+  assert.equal(certificationTarget.sessionPrefix, 'cert:' + certificationTarget.project + ':');
+  const prior = 'aqrldlmlszjtgpqiegaa';
+  const { env: material, target: current } = freeAdmin;
+  const stale = createHash('sha256').update(JSON.stringify([prior, material.ADMIN_RPC_SIGNING_KEY_ID,
+    material.ADMIN_RPC_SIGNING_SECRET, material.ADMIN_SESSION_SECRET, material.ADMIN_QUOTA_SECRET])).digest('hex');
+  assert.equal(await configured({ ...material, ADMIN_MATERIAL_SHA256: stale }, current), false);
+  assert.equal(await configured({ ...material, SUPABASE_FREE_URL: 'https://' + prior + '.supabase.co' }, current), false);
   assert.equal(certificationTarget.origin, 'https://admin-certificacion.studiamatch.com');
   assert.equal(createHash('sha256').update('https://' + productionTarget.project + '.supabase.co').digest('hex'),
     'de15fabd5061bc999401c2e91bd7c5a52573c0220732fbe6c45647a817dfda55');
@@ -1570,4 +1581,301 @@ test('la incertidumbre al iniciar el envío nativo nunca habilita un segundo POS
   assert.equal(tab.sent.length, 1);
   assert.equal(tab.notice.hidden, false);
   assert.doesNotMatch(tab.notice.textContent, /Continuar/);
+});
+
+import { withInvitation } from './invite.mjs';
+import { qrRows } from './invite-qr.mjs';
+
+const invitePath = '/admin/login?alta=1';
+const invitation = { step: 'invite', token_hash: 't'.repeat(64) };
+const newPassword = 'ficticia de prueba';
+function onboarding(t) {
+  const f = fixture(t);
+  const { env, state, target } = f;
+  const issuer = free + '/auth/v1';
+  const owners = new Map(), calls = [];
+  const user = { id: subjects.a, email: 'prueba@example.invalid', aud: 'authenticated',
+    role: 'authenticated', invited_at: new Date(time - 1000).toISOString(), email_confirmed_at: new Date(time).toISOString() };
+  const jwt = aal => 'test.' + encode({ aal, exp: time / 1000 + 900, amr: [{ method: 'totp' }],
+    iss: issuer, role: user.role, aud: user.aud, sub: user.id, session_id: subjects.b }) + '.test';
+  async function transport(request) {
+    const body = request.method === 'GET' ? null : await request.json();
+    const route = request.url.slice(issuer.length);
+    calls.push(request.method + ' ' + route);
+    assert.equal(request.url, issuer + route);
+    assert.ok(!route.includes('?') && !route.includes(invitation.token_hash));
+    assert.equal(request.headers.get('apikey'), env.SUPABASE_FREE_PUBLISHABLE_KEY);
+    assert.equal(request.headers.get('X-Supabase-Api-Version'), '2024-01-01');
+    assert.equal(request.credentials, 'omit');
+    assert.equal(request.redirect, 'error');
+    const deny = (code, status = 403) => Response.json({ code }, { status });
+    if (route === '/verify') {
+      assert.equal(request.headers.has('authorization'), false);
+      if (state.used || state.expired || body.token_hash !== invitation.token_hash) return deny('otp_expired');
+      assert.deepEqual(body, { type:'invite', token_hash:invitation.token_hash });
+      state.used = true;
+      return Response.json({ user, access_token: jwt('aal1'), refresh_token: 'never-return' });
+    }
+    assert.equal(request.headers.get('authorization'), 'Bearer ' + jwt(state.finished && !state.low ? 'aal2' : 'aal1'));
+    if (route === '/user' && request.method === 'GET') {
+      if (state.changed) return Response.json({ ...user, id: subjects.b });
+      if (state.unconfirmed) return Response.json({ ...user, email_confirmed_at: null });
+      const factors = state.existing || state.finished
+        ? [{ id: state.other ? subjects.b : factor, factor_type:'totp', status:'verified' }] : [];
+      return Response.json({ ...user, factors });
+    }
+    assert.equal(request.method, route === '/user' ? 'PUT' : 'POST');
+    if (route === '/user') {
+      if (body.password !== newPassword) return deny('weak_password',422);
+      return Response.json(user);
+    }
+    if (route === '/factors') {
+      assert.deepEqual(body, { factor_type: 'totp', issuer: 'StudiaMatch' });
+      return Response.json({ id:factor, type:'totp', totp: { secret:'ABC2'.repeat(8), qr_code:'never-render' } });
+    }
+    if (route === '/factors/' + factor + '/challenge') return Response.json({ id: subjects.a });
+    assert.equal(route, '/factors/' + factor + '/verify');
+    if (body.code !== '012345') return deny('mfa_verification_failed');
+    assert.equal(body.challenge_id, subjects.a);
+    state.finished = true;
+    return Response.json({ access_token: jwt(state.low ? 'aal1' : 'aal2') });
+  }
+  const normal = directAccess(sessionClass(class {}), f.transport, target);
+  const edge = withInvitation(normal, transport, target);
+  env.ADMIN_SESSIONS = {
+    idFromName: name => name,
+    get(name) {
+      if (!name.includes('invite:')) {
+        const ctx = context();
+        return new edge.AdminSession({ storage: ctx.storage, waitUntil() {} }, env);
+      }
+      assert.ok(name.startsWith(target.sessionPrefix + 'invite:'));
+      if (!owners.has(name)) owners.set(name, new edge.AdminSession({ storage: context().storage }, env));
+      return owners.get(name);
+    },
+  };
+  async function send(data, { url = origin + invitePath, settings = env, source = origin } = {}) {
+    const req = new Request(url, { method: data ? 'POST' : 'GET', body: data && JSON.stringify(data),
+      headers: { 'CF-Connecting-IP': ip, 'sec-fetch-site':'same-origin', origin: source, 'content-type':'application/json' } });
+    Object.defineProperty(req, 'cf', { value:{ colo:'LAB' } });
+    return edge.fetch(req, settings);
+  }
+  async function step(body, expected) {
+    const response = await send(body);
+    assert.equal(response.status,200);
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    assert.equal(response.headers.has('set-cookie'),false);
+    const result = await response.text();
+    assert.doesNotMatch(result,/example.invalid|never-|access_token|refresh_token|ABC2|\.test|ficticia/);
+    const next = JSON.parse(result);
+    assert.equal(next.step,expected);
+    return next;
+  }
+  const password = async () => ({ ...await step(invitation,'password'), password: newPassword });
+  const totp = async () => {
+    const {ticket,step: name,qr} = await step(await password(),'totp');
+    assert.deepEqual(qr, qrRows('ABC2'.repeat(8)));
+    return { step:name, ticket, code:'012345' };
+  };
+  return { ...f, send, step, password, totp, calls, owners };
+}
+
+test('alta de certificación, invitación única, contraseña, primer TOTP y AAL2 sin panel', async t => {
+  const f = onboarding(t);
+  const password = await f.password();
+  denied(await f.send(invitation),403);
+  const retry = await f.step({ ...password, password:'otra contraseña' }, 'password');
+  assert.ok(retry.retry && retry.ticket !== password.ticket);
+  denied(await f.send(password),409);
+  const {ticket,qr} = await f.step({ ...password, ticket:retry.ticket },'totp');
+  assert.equal(createHash('sha256').update(qr.join('')).digest('hex'),
+    '171db0ca9ba1eb086fd258e7ff04994e5552c93746bb9530f270868dd70f1e81');
+  const code = { ticket, step:'totp', code:'012345' };
+  const wrong = await f.step({ ...code, code:'999999' },'totp');
+  assert.ok(wrong.retry && wrong.ticket !== ticket);
+  denied(await f.send(code),409);
+  const once = { ...code, ticket:wrong.ticket };
+  const replies = await Promise.all([f.send(once), f.send(once)]);
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,409]);
+  const ok = replies.find(r => r.ok);
+  assert.equal(ok.headers.has('set-cookie'),false);
+  assert.deepEqual(await ok.json(),{step:'done'});
+  denied(await f.send(once),409);
+  assert.equal(f.calls.filter(c=>c==='PUT /user').length,2);
+  assert.equal(f.calls.filter(c=>c==='POST /factors').length,1);
+  assert.equal(f.calls.filter(c=>c.endsWith('/challenge')).length,2);
+  assert.equal(f.calls.some(c=>/logout|rpc|refresh/.test(c)),false);
+  assert.equal(f.counters.length,0);
+  assert.deepEqual(f.admissions.map(batch=>batch[0].kind),['login-ip','login-ip','mfa','mfa','mfa','mfa']);
+});
+
+for (const flag of ['expired','used','existing','unconfirmed','changed','low','other']) {
+  test('alta denegada ante ' + flag, async t => {
+    const f = onboarding(t);
+    f.state[flag] = true;
+    if (['low','other'].includes(flag)) denied(await f.send(await f.totp()),409);
+    else {
+      denied(await f.send(invitation),403);
+      assert.ok(f.calls.length <= 2);
+    }
+    assert.equal(f.counters.length,0);
+  });
+}
+test('alta caduca a los cinco minutos y no recupera Auth tras reinicio', async t => {
+  const f = onboarding(t);
+  const input = await f.password();
+  f.state.now += 300000;
+  denied(await f.send(input),409);
+  f.owners.clear();
+  denied(await f.send(input),409);
+  assert.equal(f.calls.length,2);
+});
+test('alta aislada exige host, configuración, origen, token, cuota y entrada exacta', async t => {
+  const f = onboarding(t);
+  const closed = await f.send(null,{settings:{}});
+  assert.equal(closed.status,503);
+  assert.doesNotMatch(await closed.text(),/Aceptar invitación/);
+  denied(await f.send(invitation,{settings:{}}),503);
+  denied(await f.send(invitation,{url: productionTarget.origin + invitePath}),403);
+  denied(await f.send(invitation,{source:productionTarget.origin}),403);
+  denied(await f.send(invitation,{url: origin + invitePath + '&extra=1'}),403);
+  denied(await f.send({...invitation, type:'recovery'}),400);
+  denied(await f.send({...invitation,token_hash:'corto'}),400);
+  assert.equal(f.calls.length,0);
+  denied(await f.send({...invitation,token_hash:'x'.repeat(64)}),403);
+  f.state.admission = () => new Response(null,{status:429,headers:{'Retry-After':'32'}});
+  denied(await f.send(invitation),429);
+  assert.equal(f.calls.length,1);
+  assert.match((await page(await f.send(null,{url:origin+'/admin/login'}))).html,/Inicia sesión/);
+});
+
+test('alta borra el fragmento antes de cualquier acción y solo usa el mismo origen', async t => {
+  const f = onboarding(t);
+  const response = await f.send();
+  assert.equal(response.status,200);
+  assert.equal(response.headers.has('set-cookie'),false);
+  assert.equal(response.headers.get('referrer-policy'),'no-referrer');
+  const html = await response.text();
+  const js = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  const csp = response.headers.get('content-security-policy');
+  for (const text of [js,css]) assert.ok(csp.includes("'sha256-" + createHash('sha256').update(text).digest('base64') + "'"));
+  assert.match(csp,/default-src 'none'.*form-action 'none'.*connect-src 'self'/);
+  assert.doesNotMatch(html,/https?:|localStorage|sessionStorage|document.cookie|<a |<img |<iframe|unsafe-inline/);
+  const valid = '#type=invite&token_hash=' + invitation.token_hash;
+  for (const hash of ['', valid + '&type=invite', valid + '&token_hash=x', valid + '&next=panel',
+      valid.replace('invite','recovery'), '#type=invite&token_hash=x', valid]) {
+    const listeners = {}, ids = {}, seen = [];
+    let posts = 0;
+    const location = { hash, origin };
+    const byId = id => ids[id] ??= { hidden:true, reset(){}, remove(){this.hidden=true;}, value:'', focus(){},
+      addEventListener(name, fn){listeners[name]=fn;}, getContext(){return {fillRect(){}};} };
+    runInNewContext(js, { location, URLSearchParams, AbortController, setTimeout:()=>{},
+      history:{ replaceState(state,title,path) {
+        assert.equal(path,invitePath);
+        location.hash = '';
+        seen.push('clean');
+      } },
+      window:{ addEventListener(name,fn){listeners[name]=fn;} },
+      document:{ getElementById:byId },
+      async fetch(path,init) {
+        assert.equal(path,invitePath);
+        assert.equal(location.hash,'');
+        assert.equal(init.credentials,'omit');
+        assert.equal(init.referrerPolicy,'strict-origin');
+        assert.equal(init.redirect,'error');
+        const data=JSON.parse(init.body);
+        if (posts++ === 0) assert.deepEqual(data,invitation);
+        const result = await f.send(data);
+        Object.defineProperty(result,'url',{value:origin + invitePath});
+        return result;
+      },
+    });
+    assert.deepEqual(seen,['clean']);
+    listeners.DOMContentLoaded();
+    assert.equal(posts,0);
+    if (hash !== valid) {
+      assert.equal(listeners.submit,undefined);
+      continue;
+    }
+    const submit = (isTrusted=true) => listeners.submit({isTrusted, preventDefault(){}});
+    await submit(false);
+    assert.equal(posts,0);
+    await Promise.all([submit(),submit()]);
+    assert.equal(posts,1);
+    assert.equal(ids.credentials.disabled,false);
+    ids.password.value=newPassword;
+    await submit();
+    assert.equal(posts,1);
+    ids.repeat.value=newPassword;
+    await submit();
+    assert.equal(ids.password.value,'');
+    assert.equal(ids.factor.disabled,false);
+    ids.code.value='012345';
+    await submit();
+    assert.equal(posts,3);
+    assert.equal(ids.code.value,'');
+    assert.equal(ids.setup.hidden,true);
+    assert.equal(ids.title.textContent,'Authenticator confirmado');
+    await submit();
+    assert.equal(posts,3);
+    location.hash = valid;
+    listeners.hashchange();
+    assert.equal(location.hash,'');
+    assert.equal(ids.title.textContent,'Enlace reabierto');
+    assert.match(ids.message.textContent,/ya se confirmó/);
+    await submit();
+    assert.equal(posts,3);
+  }
+});
+
+test('alta en la misma pestaña descarta los dos enlaces y cualquier respuesta tardía', async t => {
+  const f = onboarding(t);
+  for (const phase of ['closed', 'before', 'pending', 'history', 'submit']) {
+    const response = await f.send(null,phase==='closed' ? {settings:{}} : {});
+    assert.equal(response.status,phase==='closed' ? 503 : 200);
+    assert.equal(response.headers.has('set-cookie'),false);
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    const js = (await response.text()).match(/<script>([\s\S]*?)<\/script>/)[1];
+    assert.ok(response.headers.get('content-security-policy').includes(createHash('sha256').update(js).digest('base64')));
+    const location = { hash:'#type=invite&token_hash='+invitation.token_hash, origin };
+    const events = {}, ids = {};
+    let posts = 0, resolve, signal;
+    runInNewContext(js, { location, URLSearchParams, AbortController, setTimeout(){},
+      history:{ replaceState(state,title,path) { assert.equal(path,invitePath); location.hash=''; } },
+      window:{ addEventListener(name,fn){events[name]=fn;} },
+      document:{ getElementById(id){ return ids[id] ??= { hidden:true, value:'', focus(){},
+        reset(){this.cleared=true;}, remove(){this.removed=true;}, addEventListener(name,fn){events[name]=fn;} }; } },
+      fetch(path,init) {
+        posts++;
+        signal = init.signal;
+        return new Promise(done=>{resolve=done;});
+      },
+    });
+    assert.equal(location.hash,'');
+    events.DOMContentLoaded?.();
+    const submit = () => events.submit({isTrusted:true,preventDefault(){}});
+    const pending = phase==='pending' ? submit() : null;
+    if (phase!=='history') location.hash='#type=invite&token_hash='+'z'.repeat(64);
+    if (phase==='submit') await submit();
+    else events[phase==='history' ? 'popstate' : 'hashchange']();
+    assert.equal(location.hash,'');
+    if (phase==='closed') {
+      assert.equal(events.submit,undefined);
+      assert.equal(posts,0);
+      continue;
+    }
+    if (pending) {
+      assert.equal(signal.aborted,true);
+      resolve({status:200,url:origin+invitePath,json:async()=>({step:'password',ticket:'a'.repeat(32)+'.'+'b'.repeat(64)})});
+      await pending;
+    }
+    assert.ok(ids.setup.removed && ids.setup.cleared);
+    assert.equal(ids.qr.width,0);
+    assert.equal(ids.title.textContent,'Enlace reabierto');
+    assert.match(ids.message.textContent,/pestaña nueva/);
+    await submit();
+    assert.equal(posts,phase==='pending' ? 1 : 0);
+  }
+  assert.equal(f.calls.length,0);
 });

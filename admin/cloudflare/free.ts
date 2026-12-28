@@ -331,3 +331,11 @@ export function createCertificationAccess(env: Settings, transport: Transport = 
     return createAccess(options)(request, replacement);
   };
 }
+
+// Same private counter and fixed certification scope as the ordinary login.
+export async function inviteQuota(env: Settings, target: Target, ip: string, subject?: string) {
+  const settings = config(env, target);
+  if (!settings || target.project !== certificationTarget.project || target.origin !== certificationTarget.origin
+      || !await valid(settings) || Date.now() >= settings.expires) return new Response(null, { status: 503 });
+  return checkQuota(settings, subject ? { kind: 'mfa', subject } : { kind: 'login-ip', ip, email: 'invite' });
+}

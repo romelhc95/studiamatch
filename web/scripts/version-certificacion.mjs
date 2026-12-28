@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { priorVersion } from '../../db/free-nueva.mjs';
 import { pushVersion } from './migraciones.mjs';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -22,7 +23,7 @@ export function source(env) {
 export async function confirm(version,{url,key},send,wait=pause,now=()=>performance.now()) {
   check(/^\d{14}$/.test(version));
   const until=now()+50000;
-  let matches=0;
+  let matches=0, seen=false;
   for (let attempt=1; attempt<=6; attempt++) {
     const remaining=Math.floor(until-now());
     check(remaining>0);
@@ -48,8 +49,14 @@ export async function confirm(version,{url,key},send,wait=pause,now=()=>performa
       }
       const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
       const row=/^[ \r\n\t]*\[[ \r\n\t]*\{[ \r\n\t]*"version"[ \r\n\t]*:[ \r\n\t]*"(\d{14})"[ \r\n\t]*\}[ \r\n\t]*\][ \r\n\t]*$/.exec(text);
-      check(row?.[1]===version && !signal.aborted && now()<until);
-      if (++matches===2) return attempt;
+      check(row && !signal.aborted && now()<until);
+      if (row[1]===version) {
+        seen=true;
+        if (++matches===2) return attempt;
+      } else {
+        // Durante la instalación nativa solo puede seguir visible el recibo previo.
+        check(!seen && row[1]===priorVersion);
+      }
     }
     if (attempt<6) await wait(matches ? 1000 : 5000);
   }

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { bundlePath, inspectBundle, inspectHistory, nativeRoot } from '../../db/free-nueva.mjs';
+import { privateSQL, receiptSQL } from '../../db/free-nueva/perfiles.mjs';
 import { plan } from '../../web/scripts/migraciones.mjs';
 
 const host = process.env.PGHOST;
@@ -26,7 +27,7 @@ const read = path => readFileSync('../../'+path, 'utf8');
 const files = readdirSync('../../db',{recursive:true}).filter(p=>lstatSync('../../db/'+p).isFile()).map(p=>'db/'+p);
 const base = 'db/free-nueva/';
 const versions = inspectBundle(files,read);
-assert.equal(versions.length,4);
+assert.equal(versions.length,5);
 const file = row => nativeRoot + 'migrations/' + row.version + '_' + row.name + '.sql';
 assert.deepEqual(plan(files,read),JSON.parse(read('db/migraciones.json')).migrations);
 for (const path of files.filter(bundlePath)) {
@@ -120,7 +121,7 @@ const observation = `
   )
   SELECT json_build_object('layout',(SELECT data FROM layout),'target','Free-nueva','project',encode(sha256(convert_to(current_setting('cluster_name'),'UTF8')),'hex'),
     'total',count(*),'history',coalesce(json_agg(json_build_object('version',version,'name',name,
-    'statements',cardinality(statements),'sha256',encode(sha256(convert_to(statements[1],'UTF8')),'hex'))
+    'statements',cardinality(statements),'bytes',octet_length(statements[1]),'sha256',encode(sha256(convert_to(statements[1],'UTF8')),'hex'))
     ORDER BY version),'[]')) FROM supabase_migrations.schema_migrations;`;
 const snapshot = () => JSON.parse(sql(`BEGIN READ ONLY; SET LOCAL search_path=pg_catalog; ${observation} ROLLBACK;`));
 const inspect = (obs=snapshot())=>inspectHistory(files,read,sha(cluster),obs);
@@ -133,14 +134,15 @@ const observe = () => sql(`BEGIN READ ONLY;
   ROLLBACK;`);
 // Solo en el doble local: el proveedor simulado registra exactamente el original
 // como única sentencia, dentro de la transacción y antes de su COMMIT.
-function applyNext(row, fault=false) {
+function applyNext(row, fault=false, native004=false) {
   assert.equal(inspect().pending[0],row.version);
   const text=read(file(row));
-  const native=row===versions[3];
+  const native=row===versions[3] || row===versions[4];
   assert.ok((native ? text.startsWith('DO $certificacion$') : text.endsWith('COMMIT;\n')) && !text.includes('$history$'));
+  const recorded=native004 && row===versions[3] ? text.slice(0,-2) : text;
   const txn=(native ? 'BEGIN;\n'+text : text.slice(0,-8))+`
     INSERT INTO supabase_migrations.schema_migrations(version,name,statements)
-      VALUES ('${row.version}','${row.name}',ARRAY[$history$${text}$history$]);
+      VALUES ('${row.version}','${row.name}',ARRAY[$history$${recorded}$history$]);
     ${fault?'SELECT 1/0;':''}
     COMMIT;`;
   if (fault) denied(txn,'22012');
@@ -215,7 +217,7 @@ for (const key of Object.keys(exact.layout.admin)) {
   delete obs.layout.admin[key];
   assert.throws(()=>inspect(obs));
 }
-assert.deepEqual(inspect().pending,[versions[3].version]);
+assert.deepEqual(inspect().pending,versions.slice(3).map(x=>x.version));
 assert.equal(observe(),end);
 console.log('OK 002 conforme tras las reversiones, mismas ACL, políticas e historial');
 
@@ -295,7 +297,7 @@ function copy002(name) {
   assert.deepEqual(snapshot(),exact);
 }
 copy002('version_lab');
-const marker=versions[3];
+const [marker,privateVersion]=versions.slice(3);
 const initial=observe();
 applyNext(marker,true);
 assert.equal(observe(),initial);
@@ -310,7 +312,7 @@ assert.deepEqual(snapshot(),exact);
 applyNext(marker);
 const ready=snapshot();
 assert.deepEqual(ready.history.slice(0,3),exact.history);
-assert.deepEqual(inspect(ready),{state:'exact',count:4,pending:[]});
+assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version]});
 assert.deepEqual(ready.layout.admin,exact.layout.admin);
 assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
   SELECT version FROM public.studiamatch_version_certificacion;
@@ -325,22 +327,195 @@ assert.equal(sql(`SELECT has_table_privilege('anon','public.studiamatch_version_
 denied('SET ROLE authenticated; SELECT * FROM public.studiamatch_version_certificacion;','42501');
 const committed=observe();
 assert.throws(()=>applyNext(marker));
-assert.deepEqual(inspect().pending,[]);
+assert.deepEqual(inspect().pending,[privateVersion.version]);
 assert.equal(observe(),committed);
 assert.throws(()=>inspect(modified('REVOKE SELECT ON public.studiamatch_version_certificacion FROM anon;',false)));
 assert.throws(()=>inspect(modified(`CREATE OR REPLACE VIEW public.studiamatch_version_certificacion
   WITH (security_invoker=true,security_barrier=true) AS SELECT 'anterior'::text AS version;`,false)));
 assert.deepEqual(snapshot(),ready);
-// Segunda instalación independiente sobre el prefijo ya existente. Nunca ejecutar los antecedentes.
-copy002('replay_lab');
-const previousRows=()=>sql("SELECT jsonb_agg(jsonb_build_array(version,xmin,ctid) ORDER BY version) FROM supabase_migrations.schema_migrations WHERE version<='20261227190040';");
-const frozen=previousRows();
-assert.deepEqual(inspect().pending,[marker.version]);
-for (const v of inspect().pending) applyNext(versions.find(row=>row.version===v));
-assert.equal(previousRows(),frozen);
+// 004 original y representación nativa acreditada. No recortar otras sentencias.
+applyNext(privateVersion,true);
 assert.deepEqual(snapshot(),ready);
-assert.deepEqual(inspect().pending,[]);
-console.log('OK nativa 001→002→004, clon desde 002 solo 004, historial y esquema incorrectos bloqueados, rollback, anon',marker.version,'0/0/0, relectura sin repetición');
+applyNext(privateVersion);
+assert.equal(inspect().state,'exact');
+const template005=snapshot();
+copy002('replay_lab');
+applyNext(marker,false,true);
+const registered=snapshot();
+assert.equal(registered.history[3].bytes,3838);
+assert.deepEqual(inspect(registered).pending,[privateVersion.version]);
+for (const patch of [{bytes:3839},{sha256:sha(read(file(marker)).slice(0,-1))},{statements:2}]) {
+  const obs=structuredClone(registered);
+  Object.assign(obs.history[3],patch);
+  assert.throws(()=>inspect(obs));
+}
+const frozen004=observe();
+denied(`BEGIN; UPDATE supabase_migrations.schema_migrations SET statements[1]=statements[1]||' ' WHERE version='${marker.version}';
+ ${read(file(privateVersion))}`,'Historial previo incompatible');
+assert.equal(observe(),frozen004);
+applyNext(privateVersion);
+const installed=snapshot();
+assert.deepEqual(installed.history.slice(0,4),registered.history);
+assert.deepEqual(installed.layout,template005.layout);
+assert.deepEqual(inspect(),{state:'exact',count:5,pending:[]});
+assert.throws(()=>applyNext(privateVersion));
+assert.equal(sql('BEGIN READ ONLY; SET LOCAL ROLE anon; SELECT version FROM public.studiamatch_version_certificacion; ROLLBACK;'),privateVersion.version);
+console.log('OK 004 archivo y sentencia de 3838 bytes, deriva bloqueada, 005 solo una vez, versión anon',privateVersion.version);
+
+// 002 instalada sin editar. Simular el contexto de PostgREST en esta base desechable.
+// Ningún alta o nonce sobrevive al ROLLBACK.
+{
+  const project='qulwlgpjoqkkwzinqsjh';
+  const key=randomBytes(32).toString('hex');
+  const actor=randomUUID(), nonce=randomUUID(), kid='local';
+  const issued=String(Math.floor(Date.now()/1000));
+  const sign=parts=>createHmac('sha256',key).update(parts.join('\n')).digest('hex');
+  const endpoint=[project,'POST','admin_signed_rpc'], suffix=[actor,issued,nonce,kid];
+  const operation='admin_current_user_role';
+  const headers={
+    'x-studiamatch-admin-rpc-actor':actor, 'x-studiamatch-admin-rpc-key-id':kid,
+    'x-studiamatch-admin-rpc-issued-at':issued, 'x-studiamatch-admin-rpc-nonce':nonce,
+    'x-studiamatch-admin-rpc-signature':sign(['studiamatch-admin-rpc-v1',...endpoint,...suffix]),
+    'x-studiamatch-admin-rpc-payload-signature':sign(['studiamatch-admin-rpc-payload-v1',...endpoint,operation,...suffix,'{}']),
+  };
+  const role=(iss=project,aal='aal2')=>`
+    SET LOCAL request.jwt.claims='${JSON.stringify({sub:actor,aal,role:'authenticated',
+      iss:'https://'+iss+'.supabase.co/auth/v1',exp:Number(issued)+300})}';
+    SELECT coalesce(to_json(public.admin_signed_rpc('${operation}','{}'::jsonb,'{}'))::text,'null');`;
+  const input=`BEGIN;
+    INSERT INTO auth.users(id) VALUES ('${actor}');
+    INSERT INTO admin_privado.memberships(user_id,active,account_status,role) VALUES ('${actor}',true,'ready','admin');
+    INSERT INTO admin_privado.signing_keys(key_id,project_ref,secret,created_at,valid_until)
+      VALUES ('${kid}','${project}','${key}',to_timestamp(${issued})-interval '1 second',clock_timestamp()+interval '5 minutes');
+    SET LOCAL SESSION AUTHORIZATION authenticator;
+    SET LOCAL ROLE authenticated;
+    SET LOCAL request.method='POST';
+    SET LOCAL request.headers='${JSON.stringify(headers)}';
+    ${role('aqrldlmlszjtgpqiegaa')}
+    ${role(project,'aal1')}
+    ${role()}
+    ${role()}
+    ROLLBACK;`;
+  const result=execFileSync('/usr/lib/postgresql/17/bin/psql',
+    ['-X','-w','-qAt','-d',database,'-U','supabase_admin','-v','ON_ERROR_STOP=1'],
+    {input,timeout:10000,encoding:'utf8',stdio:['pipe','pipe','pipe']});
+  assert.deepEqual(result.trim().split('\n').map(line=>JSON.parse(line)),[null,null,'admin',null]);
+  assert.equal(sql(`SELECT (SELECT count(*) FROM admin_privado.memberships),
+    (SELECT count(*) FROM admin_privado.signing_keys),(SELECT count(*) FROM admin_privado.used_nonces);`),'0|0|0');
+  console.log('OK 005 con RPC 002, origen anterior y AAL1 denegados, doble firma AAL2 admin escalar, repetición denegada, rollback');
+}
+
+// El corte se genera exclusivamente en PG17 con material ficticio y UUID estables.
+function profileCut(label='Perfil') {
+  return sql(`WITH src AS (SELECT n,md5('laboratorio'||n)::uuid id FROM generate_series(1,28) n)
+    SELECT jsonb_build_object(
+      'institutions',jsonb_agg(jsonb_build_object('id',id,'name','${label} '||n,'slug','ejemplo-'||n,
+        'website_url','https://ejemplo.invalid/'||n,'official_website',NULL,'type','Otro',
+        'region',CASE WHEN n>17 THEN 'Centro' END) ORDER BY id),
+      'profiles',jsonb_agg(jsonb_build_object(
+        'institution_id',id,'site_type','ensayo','discovery_mode','manual',
+        'seed_urls',CASE WHEN n<=19 THEN (SELECT jsonb_agg('https://ejemplo.invalid/'||n||'/'||k ORDER BY k)
+          FROM generate_series(1,50) k) ELSE '[]'::jsonb END,
+        'exclusion_patterns',CASE WHEN n%2=0 THEN '[]'::jsonb ELSE '{"ruta":[]}'::jsonb END,
+        'catalog_url_patterns','[]'::jsonb,'catalog_link_selector',CASE WHEN n>24 THEN '.ejemplo' END,
+        'catalog_max_pages',10,'catalog_scroll_iterations',0,'popup_close_selectors','[]'::jsonb,
+        'detail_wait_ms',1500,'section_keywords','{}'::jsonb,'field_defaults','{}'::jsonb,
+        'section_mode_map','{}'::jsonb,'section_course_type_map','{}'::jsonb,
+        'title_prefix_removals','[]'::jsonb,'title_split_separators','[]'::jsonb,
+        'price_regex',CASE WHEN n>24 THEN '[0-9]+' END,'duration_regex',CASE WHEN n>24 THEN 'horas' END,
+        'max_courses_per_run',100,'allowed_url_patterns','[]'::jsonb,'max_consecutive_errors',3,
+        'noise_patterns','[]'::jsonb,'field_selectors','{"description_long":".texto","description":".principal"}'::jsonb,
+        'label_selectors','{"description_label":".etiqueta"}'::jsonb,
+        'url_type_rules','[]'::jsonb,'extraction_transforms','{}'::jsonb,
+        'extraction_confidence','{"titulo":0.9500,"description":"alta"}'::jsonb) ORDER BY id)) FROM src;`);
+}
+// Igual volumen en bytes que el corte acreditado, sin transportar su contenido.
+const small=profileCut();
+const raw=small.replace('".principal"','".principal'+'a'.repeat(61930-Buffer.byteLength(small))+'"');
+assert.equal(Buffer.byteLength(raw),61930);
+const pin=sha(raw);
+const invalid=[
+  d=>{d.staging=[];}, d=>{d.courses=[];}, d=>{d.categories=[];}, d=>{d.users=[];},
+  (_,i)=>{i.slug='h3req1-test-fixture-20261026';}, (_,i)=>{i.official_website='https://ejemplo.invalid';},
+  (_,i)=>{i.contact_email=null;}, (_,i)=>{i.status='active';}, (_,i)=>{i.is_active=false;},
+  (_,i,p)=>{p.institution_id='00000000-0000-0000-0000-000000000000';},
+  (_,i,p)=>{p.detail_wait_ms=2**31;}, (_,i,p)=>{p.catalog_max_pages=1.5;},
+  (_,i,p)=>{p.notes='ensayo';}, (_,i,p)=>{p.seed_urls=null;}, (_,i,p)=>{delete p.price_regex;},
+  (_,i,p)=>{p.exclusion_patterns='valor';}, (_,i,p)=>{p.field_defaults={contact_email:null};},
+  (_,i,p)=>{p.extraction_transforms={script:'texto'};}, (_,i,p)=>{p.url_type_rules=[{proxy:true}];},
+  (_,i,p)=>{p.field_selectors={campo:'<script></script>'};}, d=>{d.profiles.pop();},
+  d=>{d.institutions.reverse();}, d=>{d.profiles.reverse();}, d=>{d.profiles.forEach(p=>p.seed_urls=[]);},
+];
+for (const [field,name] of [['field_selectors','description'],['label_selectors','description_label'],['extraction_confidence','description']]) {
+  invalid.push((_,i,p)=>{p[field][name]='<script>texto</script>';},
+    (_,i,p)=>{p[field][name]={script:'texto'};},(_,i,p)=>{p[field].script='texto';});
+}
+for (const change of invalid) {
+  const data=JSON.parse(raw);
+  change(data,data.institutions[0],data.profiles[0]);
+  const bad=JSON.stringify(data);
+  assert.throws(()=>privateSQL(bad,sha(bad)));
+}
+assert.throws(()=>privateSQL(raw,sha('distinto')));
+assert.throws(()=>receiptSQL(''));
+const proof=hash=>JSON.parse(sql(`BEGIN READ ONLY; ${receiptSQL(hash)}; ROLLBACK;`));
+const untouched=observe();
+assert.equal(sql(`SELECT count(*), count(*) FILTER(WHERE atttypid='jsonb'::regtype),
+    count(*) FILTER(WHERE atttypid='int4'::regtype),
+    count(*) FILTER(WHERE atttypid='text'::regtype),
+    count(*) FILTER(WHERE atttypid='jsonb'::regtype AND NOT attnotnull)
+  FROM pg_attribute WHERE attrelid='catalogo_privado.institution_profiles'::regclass AND attnum>0 AND NOT attisdropped;`),
+  '29|17|5|5|16');
+const physical=()=>sql(['institutions','institution_profiles'].map(t=>
+  `SELECT md5(coalesce(jsonb_agg(jsonb_build_array(x,xmin,ctid) ORDER BY ctid)::text,'')) FROM catalogo_privado.${t} x;`).join('\n'));
+const before=physical();
+const loadOnce=privateSQL(raw,pin);
+assert.ok(Buffer.byteLength(loadOnce)<=98304);
+const rollback=bad=>{
+  assert.notEqual(raw,bad);
+  denied(privateSQL(bad,sha(bad)),'Carga privada rechazada');
+  assert.equal(physical(),before);
+  assert.equal(observe(),untouched);
+};
+// Clave duplicada, slug repetido y error tras el segundo INSERT. Ni siquiera quedan las instituciones.
+rollback(raw.replace('"profiles":','"profiles": [], "profiles":'));
+rollback(raw.replaceAll('"slug": "ejemplo-2"','"slug": "ejemplo-1"'));
+denied(loadOnce.replace('DROP POLICY carga ON catalogo_privado.institution_profiles;', 'RAISE EXCEPTION \'corte de prueba\';'),'Carga privada rechazada');
+denied(loadOnce.replaceAll('{"is_active":false}','{"is_active":true}'),'Carga privada rechazada');
+assert.equal(physical(),before);
+assert.equal(observe(),untouched);
+assert.equal(proof(pin).verified,false);
+const nullable=raw.replaceAll('"catalog_url_patterns": []','"catalog_url_patterns": null')
+  .replaceAll('"field_defaults": {}','"field_defaults": null');
+assert.notEqual(nullable,raw);
+assert.equal(JSON.parse(sql(`BEGIN; ${privateSQL(nullable,sha(nullable))} ${receiptSQL(sha(nullable))}; ROLLBACK;`)).verified,true);
+assert.equal(physical(),before);
+sql(loadOnce);
+const expected={institutions:28,profiles:28,seeded:19,unseeded:9,pairs:28,courses:0,categories:0,sha256:pin,verified:true};
+assert.deepEqual(proof(pin),expected);
+assert.equal(proof(sha('otro')).verified,false);
+assert.equal(sql(`SELECT count(*) FILTER(WHERE region IS NULL), count(*) FILTER(WHERE official_website IS NULL),
+  count(*) FILTER(WHERE catalog_link_selector IS NULL AND price_regex IS NULL AND duration_regex IS NULL),
+  count(*) FILTER(WHERE i.is_active OR p.is_active) FROM catalogo_privado.institutions i
+  JOIN catalogo_privado.institution_profiles p ON p.institution_id=i.id;`),'17|28|24|0');
+const unchanged=physical();
+sql(loadOnce);
+assert.equal(physical(),unchanged);
+const conflict=profileCut('Diferente');
+assert.equal(proof(sha(conflict)).verified,false);
+denied(privateSQL(conflict,sha(conflict)),'Carga privada rechazada');
+assert.equal(physical(),unchanged);
+assert.deepEqual(proof(pin),expected);
+assert.equal(observe(),untouched);
+assert.deepEqual(snapshot(),installed);
+assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
+  SELECT (SELECT count(*) FROM public.institutions),(SELECT count(*) FROM public.categories),
+         (SELECT count(*) FROM public.courses_public_effective); ROLLBACK;`),'0|0|0');
+for (const role of ['anon','authenticated','service_role']) {
+  denied(`SET ROLE ${role}; SELECT count(*) FROM catalogo_privado.institution_profiles;`,'42501');
+}
+console.log('OK validación de entrada, casos rechazados',invalid.length,'JSONB nulos, exclusiones array/objeto, duplicado y rollback');
+console.log('OK carga única, 28 pares inactivos 19+9, sin cursos ni categorías, 7/7 RLS, anon 0/0/0, sin reescritura, conflicto rechazado, bytes JSON/SQL',Buffer.byteLength(raw),Buffer.byteLength(loadOnce));
 database='catalog_lab';
 assert.equal(observe(),beforeClone);
 const draft=name=>read(base+'propuesta/'+name+'.sql');

@@ -1,4 +1,4 @@
-const style = `
+export const style = `
   :root {
     color-scheme: light;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;

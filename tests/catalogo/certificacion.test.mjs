@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { cleanCheckout, validate, verifyCI, readFree, confirmFree, detailArtifacts } from '../../web/scripts/certificacion.mjs';
+import { cleanCheckout, validate, verifyCI, readFree as pinnedReadFree } from '../../web/scripts/certificacion.mjs';
 import nextConfig from '../../web/next.config.js';
 
 const sha = 'ab'.repeat(20);
@@ -58,8 +58,8 @@ test('solo Pages develop, aislamiento y SHA completo',()=>{
   assert.throws(()=>validate(env),/Huella Free/);
   assert.throws(()=>validate({...env,CF_PAGES_URL:'https://studiamatch-certificacion-git.pages.dev'}),/Huella Free/);
   assert.throws(()=>validate(freeEnv()),/Huella Free/);
-  assert.throws(()=>validate({...env,CERT_FREE_KEY_SHA256:'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8',
-    CERT_FREE_URL:freeUrl,CERT_FREE_PUBLICABLE:publicKey}),/clave publicable Free/);
+  assert.throws(()=>validate({...env,CERT_NUEVA_KEY_SHA256:'b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06',
+    CERT_NUEVA_URL:freeUrl,CERT_NUEVA_PUBLICABLE:publicKey}),/clave publicable Free/);
   for (const change of [{CF_PAGES_BRANCH:'main'},{CF_PAGES_COMMIT_SHA:'aabb'},
     {CF_PAGES_URL:'https://another.pages.dev'},{CF_PAGES_URL:'https://studiamatch-certificacion.pages.dev'},
     {CF_PAGES_URL:'https://alias.studiamatch-certificacion-git.pages.dev'},{CERT_PERIMETRO:''},{CERTIFICACION_MODO:'real'},
@@ -263,20 +263,27 @@ test('Pages limpia NODE_OPTIONS antes de npm y node y corta la cadena si falla n
   }
 });
 
-const freeUrl = 'https://aqrldlmlszjtgpqiegaa.supabase.co';
+const freeUrl = 'https://qulwlgpjoqkkwzinqsjh.supabase.co';
 const cutoff = Date.parse('2026-12-25T12:00:00Z');
 const validUntil = '2026-12-26T12:00:00Z';
 const publicKey = 'sb_publishable_' + 'x'.repeat(24);
 const hash = value => createHash('sha256').update(value).digest('hex');
 const fields = readFileSync(new URL('../../web/src/lib/supabase.ts',import.meta.url),'utf8')
   .match(/COURSE_PUBLIC_FIELDS = '([^']+)'/)[1].split(',');
+// El lector real conserva ambos pines. Solo este módulo de prueba usa una clave sintética.
+const script = new URL('../../web/scripts/certificacion.mjs',import.meta.url);
+const code = readFileSync(script,'utf8')
+  .replaceAll('import.meta.url',JSON.stringify(script.href))
+  .replace(/from '([.][^']+)'/g,(_,path)=>"from '"+new URL(path,script).href+"'")
+  .replace('b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06',hash(publicKey));
+const {readFree,confirmFree,detailArtifacts}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const course = {
   ...Object.fromEntries(fields.map(field => [field, null])), id:'ad9a65da-8ab4-4f4c-b76b-2f6d56d3aabc',
-  name:'Programa de prueba', slug:'programa-a', institution_id:'inst-a', category_id:'cat-a',
+  name:'Programa de prueba', slug:'programa-a', institution_id:'ab78fb85-6ed3-471a-ab33-8b5ff3884701', category_id:'ab78fb85-6ed3-471a-ab33-8b5ff3884702',
   start_date:'2027-01-15', url:'https://curso.invalid/a', price_pen:200,
 };
-const institution = {id:'inst-a',name:'Centro',slug:'centro'};
-const category = {id:'cat-a',name:'Datos'};
+const institution = {id:'ab78fb85-6ed3-471a-ab33-8b5ff3884701',name:'Centro',slug:'centro'};
+const category = {id:'ab78fb85-6ed3-471a-ab33-8b5ff3884702',name:'Datos'};
 const proof = {
   course:course.id, edition:'edicion-a', revision:4, round:'ronda-a', start:course.start_date, url:course.url,
   sha256:hash(JSON.stringify([course,institution,category],(_, item)=>item && typeof item==='object' && !Array.isArray(item)
@@ -289,8 +296,8 @@ const grant = { ...proof, id:course.id, route:'courses/centro/programa-a/index.h
 function freeEnv(approved = []) {
   const permit=JSON.stringify({origin:freeUrl,version:5,since:'2026-12-25T11:00:00Z',until:validUntil,approved});
   return {
-    ...env,CERTIFICACION_MODO:'free',CERT_FREE_URL:freeUrl,CERT_FREE_PUBLICABLE:publicKey,
-    CERT_FREE_KEY_SHA256:hash(publicKey),CERT_FREE_PERMISO:permit,CERT_FREE_PERMISO_SHA256:hash(permit),CERT_FREE_VERSION:'5',
+    ...env,CERTIFICACION_MODO:'free',CERT_NUEVA_URL:freeUrl,CERT_NUEVA_PUBLICABLE:publicKey,
+    CERT_NUEVA_KEY_SHA256:hash(publicKey),CERT_NUEVA_PERMISO:permit,CERT_NUEVA_PERMISO_SHA256:hash(permit),CERT_NUEVA_VERSION:'5',
   };
 }
 function source(courses, change = {}) {
@@ -314,10 +321,15 @@ function source(courses, change = {}) {
 
 test('Free sin autorización, origen ajeno o clave privilegiada falla antes de leer', async()=>{
   let calls=0;
+  const former='https://aqrldlmlszjtgpqiegaa.supabase.co';
+  const oldPermit=JSON.stringify({...JSON.parse(freeEnv().CERT_NUEVA_PERMISO),origin:former});
+  await assert.rejects(pinnedReadFree(freeEnv(),async()=>{calls++;},cutoff),/Huella Free/);
   for (const config of [
-    {CERT_FREE_URL:'https://otro.invalid'}, {CERT_FREE_PUBLICABLE:'sb_secret_'+'x'.repeat(25)},
-    {CERT_FREE_PUBLICABLE:'jwt.ficticio.valor'}, {CERT_FREE_KEY_SHA256:'0'.repeat(64)},
-    {CERT_FREE_VERSION:'4'},{CERT_FREE_PERMISO_SHA256:'0'.repeat(64)},{CERT_FREE_PERMISO:undefined}, {CERT_FREE_PERMISO:'{}'},
+    {CERT_NUEVA_URL:former}, {CERT_NUEVA_URL:'http://127.0.0.1:3210'},
+    {CERT_NUEVA_PERMISO:oldPermit,CERT_NUEVA_PERMISO_SHA256:hash(oldPermit)},
+    {CERT_NUEVA_URL:'https://otro.invalid'}, {CERT_NUEVA_PUBLICABLE:'sb_secret_'+'x'.repeat(25)},
+    {CERT_NUEVA_PUBLICABLE:'jwt.ficticio.valor'}, {CERT_NUEVA_KEY_SHA256:'0'.repeat(64)},
+    {CERT_NUEVA_VERSION:'4'},{CERT_NUEVA_PERMISO_SHA256:'0'.repeat(64)},{CERT_NUEVA_PERMISO:undefined}, {CERT_NUEVA_PERMISO:'{}'},
   ]) {
     await assert.rejects(readFree({...freeEnv(),...config},async()=>{calls++;},cutoff));
   }
@@ -334,8 +346,66 @@ test('el lector H2 separa el vacío confirmado de error, recorte y redirección'
   await assert.rejects(readFree(freeEnv(),source([{...course,category_id:'desconocida'}]),cutoff));
 });
 
+test('las tres vistas cerradas requieren 28/3/2 y */0 por separado en Pages y Actions', async()=>{
+  // Sin checkout ni token de repositorio en el job. Se contrasta aquí su programa embebido.
+  const workflow=readFileSync(new URL('../../.github/workflows/evidencia-free.yml',import.meta.url),'utf8');
+  const body=workflow.split("<<'NODE'\n")[1].split('\n          NODE')[0].replace(/^ +import .*$/gm,'');
+  const pin='b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06';
+  const columns={courses_public_effective:fields.join(','),institutions:'id,name,slug',categories:'id,name'};
+  assert.equal(fields.length,28);
+  assert.ok(fields.includes('updated_at'));
+  const empty={courses_public_effective:[],institutions:[],categories:[]};
+  const complete={courses_public_effective:[course],institutions:[institution],categories:[category]};
+  const simulate=async(tables,accepted,{badRange,origin=freeUrl,expected=3,actualPin=false}={})=>{
+    const config={...freeEnv(),CERT_NUEVA_URL:origin,CERT_FREE_URL:'https://anterior.invalid'};
+    const calls=[];
+    const send=async(url,init)=>{
+      const uri=new URL(url);
+      assert.equal(uri.origin,freeUrl);
+      const view=uri.pathname.split('/').at(-1);
+      assert.equal(uri.searchParams.get('select'),columns[view]);
+      assert.equal(init.method,'GET');
+      assert.equal(init.credentials,'omit');
+      assert.equal(init.redirect,'error');
+      assert.equal(init.headers.Prefer,'count=exact');
+      assert.equal(init.headers.apikey,publicKey);
+      calls.push(view);
+      const list=tables[view];
+      const range=badRange===view ? '*/1' : list.length ? '0-'+(list.length-1)+'/'+list.length : '*/0';
+      const res=Response.json(list,{headers:{'content-range':range}});
+      Object.defineProperty(res,'url',{value:url});
+      return res;
+    };
+    const pages=(actualPin?pinnedReadFree:readFree)(config,send,cutoff);
+    if (accepted) assert.equal((await pages).routes.size,0);
+    else await assert.rejects(pages);
+    assert.equal(calls.length,expected);
+    calls.length=0;
+    let summary='';
+    const proc={env:{...config,GITHUB_SHA:sha}};
+    await runInNewContext('(async()=>{'+(actualPin?body:body.replace(pin,hash(publicKey)))+'})()',{
+      process:proc,appendFileSync:(_,data)=>{summary=data;},createHash,fetch:send,TextDecoder,Buffer,AbortSignal,
+    });
+    assert.equal(proc.exitCode,accepted?undefined:1);
+    assert.match(summary,accepted?/Estado: Verificada/:/Estado: Rechazada/);
+    assert.ok(!summary.includes(publicKey) && !summary.includes(course.id) && !summary.includes(course.name));
+    if (accepted) assert.deepEqual(calls,Object.keys(columns));
+    else if (!expected) assert.equal(calls.length,0);
+  };
+  await simulate(empty,true);
+  await simulate(complete,true);
+  await simulate({...complete,courses_public_effective:[{...course,category_id:null}],categories:[]},true);
+  for (const badRange of Object.keys(columns)) await simulate(empty,false,{badRange});
+  const partial={...course};
+  delete partial.updated_at;
+  await simulate({...complete,courses_public_effective:[partial]},false);
+  for (const missing of ['categories','institutions']) await simulate({...complete,[missing]:[]},false);
+  await simulate(empty,false,{origin:'https://aqrldlmlszjtgpqiegaa.supabase.co',expected:0});
+  await simulate(empty,false,{actualPin:true,expected:0});
+});
+
 test('catálogo vacío autorizado excluye toda ficha y relación, incluso tras la segunda lectura', async()=>{
-  const pending = {...course,id:'idat-sintetico',slug:'idat',start_date:null,start_date_text:'5 de enero'};
+  const pending = {...course,id:'ab78fb85-6ed3-471a-ab33-8b5ff3884703',slug:'idat',start_date:null,start_date_text:'5 de enero'};
   const result = await readFree(freeEnv(),source([pending,course]),cutoff);
   assert.deepEqual(result.selected,{courses:[],institutions:[],categories:[]});
   assert.equal(result.routes.size,0);
@@ -347,7 +417,7 @@ test('catálogo vacío autorizado excluye toda ficha y relación, incluso tras l
   }
   await assert.rejects(readFree(freeEnv(),source([course]),Date.parse(validUntil)));
   const permit=JSON.stringify({origin:freeUrl,version:5,since:'2026-12-25T00:00:00Z',until:'2099-12-31T00:00:00Z',approved:[]});
-  const live = {...freeEnv(), CERT_FREE_PERMISO:permit, CERT_FREE_PERMISO_SHA256:hash(permit)};
+  const live = {...freeEnv(), CERT_NUEVA_PERMISO:permit, CERT_NUEVA_PERMISO_SHA256:hash(permit)};
   const current = await readFree(live,source([pending,course]));
   await confirmFree(live,source([pending,course]),current.snapshot);
   for (const rows of [[course],[pending,{...course,price_pen:201}],[],[course,course]]) {
@@ -357,7 +427,7 @@ test('catálogo vacío autorizado excluye toda ficha y relación, incluso tras l
 });
 
 test('solo una edición explícita con decisión y FG3 concordantes',async()=>{
-  const pending={...course,id:'idat-sintetico',slug:'idat',start_date:null,start_date_text:'5 de enero'};
+  const pending={...course,id:'ab78fb85-6ed3-471a-ab33-8b5ff3884703',slug:'idat',start_date:null,start_date_text:'5 de enero'};
   const result=await readFree(freeEnv([grant]),source([pending,course]),cutoff);
   assert.deepEqual(result.selected,{courses:[course],institutions:[institution],categories:[category]});
   assert.deepEqual([...result.routes.keys()],[grant.route]);
@@ -380,8 +450,8 @@ test('la fecha institucional vence al cambiar el día y el vacío conserva su pl
   const until='2027-01-17T05:00:00Z';
   const live={...grant,fg3:{...grant.fg3,until},decision:{...grant.decision,until}};
   const options=approved=>{
-    const value=JSON.stringify({...JSON.parse(freeEnv().CERT_FREE_PERMISO),until,approved});
-    return {...freeEnv(),CERT_FREE_PERMISO:value,CERT_FREE_PERMISO_SHA256:hash(value)};
+    const value=JSON.stringify({...JSON.parse(freeEnv().CERT_NUEVA_PERMISO),until,approved});
+    return {...freeEnv(),CERT_NUEVA_PERMISO:value,CERT_NUEVA_PERMISO_SHA256:hash(value)};
   };
   const before=await readFree(options([live]),source([course]),midnight-1);
   assert.equal(before.routes.size,1);
@@ -407,8 +477,8 @@ async function detailBank(active, overrides = {}) {
   const until = '2027-01-17T05:00:00Z';
   const entry = { ...grant, fg3:{...grant.fg3,until:overrides.fg3 || until},
     decision:{...grant.decision,until:overrides.decision || until} };
-  const permit = JSON.stringify({ ...JSON.parse(freeEnv().CERT_FREE_PERMISO), until:overrides.permit || until, approved:active?[entry]:[] });
-  const config = { ...freeEnv(), CERT_FREE_PERMISO:permit, CERT_FREE_PERMISO_SHA256:hash(permit) };
+  const permit = JSON.stringify({ ...JSON.parse(freeEnv().CERT_NUEVA_PERMISO), until:overrides.permit || until, approved:active?[entry]:[] });
+  const config = { ...freeEnv(), CERT_NUEVA_PERMISO:permit, CERT_NUEVA_PERMISO_SHA256:hash(permit) };
   const catalog = await readFree(config,source([course]),cutoff);
   const files = new Map([
     ['index.html',Buffer.from('portada')], ['index.txt',Buffer.from('hidratación')],
@@ -429,7 +499,7 @@ async function detailBank(active, overrides = {}) {
   const handler = module.createDetailWorker(manifest,pin,()=>state.now);
   const runtime = {
     CERT_PERIMETRO:config.CERT_PERIMETRO, CERTIFICACION_MODO:config.CERTIFICACION_MODO,
-    CERT_FREE_PERMISO_SHA256:config.CERT_FREE_PERMISO_SHA256, CERT_FREE_VERSION:config.CERT_FREE_VERSION,
+    CERT_NUEVA_PERMISO_SHA256:config.CERT_NUEVA_PERMISO_SHA256, CERT_NUEVA_VERSION:config.CERT_NUEVA_VERSION,
     ASSETS:{async fetch(request) {
       state.calls++;
       assert.equal(request.headers.get('cookie'),null);
@@ -443,7 +513,7 @@ async function detailBank(active, overrides = {}) {
       return new Response(files.get(file),{headers:{'Cache-Control':'public, max-age=3600'}});
     }},
   };
-  assert.equal(code.includes(config.CERT_FREE_PUBLICABLE),false);
+  assert.equal(code.includes(config.CERT_NUEVA_PUBLICABLE),false);
   assert.equal(code.includes(course.name),false);
   assert.equal(code.includes(course.id),false);
   assert.equal(code.includes(course.url),false);
@@ -512,7 +582,9 @@ test('activo antiguo, error o cuerpo incompleto no se presentan como ficha vigen
 test('la revisión del export, los bindings, la vigencia y el perímetro bloquean incertidumbre',async()=>{
   const {handler,runtime,manifest,pin,module,state,files,catalog,config}=await detailBank(true);
   const req=new Request(hosts[1]+detailPath);
-  for (const patch of [{CERT_PERIMETRO:undefined},{CERT_FREE_VERSION:'6'},{CERT_FREE_PERMISO_SHA256:'otro'},
+  for (const patch of [{CERT_NUEVA_VERSION:undefined,CERT_FREE_VERSION:runtime.CERT_NUEVA_VERSION},
+    {CERT_NUEVA_PERMISO_SHA256:undefined,CERT_FREE_PERMISO_SHA256:runtime.CERT_NUEVA_PERMISO_SHA256},
+    {CERT_PERIMETRO:undefined},{CERT_NUEVA_VERSION:'6'},{CERT_NUEVA_PERMISO_SHA256:'otro'},
     {CERTIFICACION_MODO:'ensayo'},{ASSETS:undefined}]) {
     assert.equal((await handler.fetch(req,{...runtime,...patch})).status,503);
   }

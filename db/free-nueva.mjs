@@ -5,8 +5,11 @@ const digest = data => createHash('sha256').update(data).digest('hex');
 const prefix = 'db/free-nueva/';
 const manifest = prefix + 'manifiesto.json';
 export const nativeRoot = 'db/certificacion/supabase/';
-export const certificationVersion = '20261228023127';
-const pin = '886d5b7c0339029fe4242acd257e42bcc87c78b55505d78e8b6ed4cda8e7dd19';
+export const priorVersion = '20261228023127';
+export const certificationVersion = '20261228031406';
+const recorded004 = 'c4143a8046dae23a5eda134ff438b3de0458dfc5ed30ca747670700121444c55';
+const pin31 = '886d5b7c0339029fe4242acd257e42bcc87c78b55505d78e8b6ed4cda8e7dd19';
+const pin = '80593aacf4553f4ff960703422e4bc38954a338f21776d39dda02e887802d597';
 const previousPin = '1a8ba01b717e3a35804eea0a78a1d9436fe7cbd5a86e91af690dd025043626b0';
 // Pares ordenados [nombre, format_type] y pg_get_viewdef(oid,false) con search_path pg_catalog.
 const views = {
@@ -56,16 +59,17 @@ const admin002 = {
 function verifyLayout(total, layout) {
   const names = total ? ['catalogo_privado.categories','catalogo_privado.courses','catalogo_privado.institutions'] : [];
   if (total >= 3) names.unshift('admin_privado.memberships','admin_privado.signing_keys','admin_privado.used_nonces');
+  if (total===5) names.splice(5,0,'catalogo_privado.institution_profiles');
   const tables = names.length;
   requireMatch(layout && JSON.stringify(layout.names) === JSON.stringify(names) && layout.tables === tables && layout.forced === tables &&
     isDeepStrictEqual(layout.admin,total >= 3 ? admin002 : null) &&
     layout.adminRpc === (total >= 3) && layout.privateAccess === false &&
-    layout.views && Object.keys(layout.views).length === (total === 4 ? 4 : total ? 3 : 0));
-  if (total === 4) {
+    layout.views && Object.keys(layout.views).length === (total >= 4 ? 4 : total ? 3 : 0));
+  if (total >= 4) {
     const marker = layout.views.studiamatch_version_certificacion;
     requireMatch(marker?.columns === 1 && marker.invoker === true && marker.barrier === true &&
       marker.contract === digest('[["version","text"]]') &&
-      marker.definition === digest(` SELECT '${certificationVersion}'::text AS version;`) &&
+      marker.definition === digest(` SELECT '${total===4 ? priorVersion : certificationVersion}'::text AS version;`) &&
       layout.anonMarker === true);
   }
   if (!total) return;
@@ -95,19 +99,26 @@ export function inspectBundle(paths, read, initial = false) {
     requireMatch(digest(content) === expected);
     return content;
   }
-  const data = JSON.parse(take(manifest, legacy ? previousPin : pin));
+  const pr31 = initial && !legacy && digest(read(manifest))===pin31;
+  const data = JSON.parse(take(manifest, legacy ? previousPin : pr31 ? pin31 : pin));
+  if (!legacy && !pr31) take(prefix+'perfiles.mjs',data.privateSha256);
   const entries = [...data.installed];
   if (!legacy) {
     const {configSha256,...marker} = data.native;
     take(nativeRoot+'config.toml',configSha256);
-    requireMatch(marker.version === certificationVersion && marker.name === 'studiamatch_version_certificacion');
+    requireMatch(pr31 ? marker.version===priorVersion && marker.name==='studiamatch_version_certificacion'
+      : marker.version===certificationVersion && marker.name==='studiamatch_perfiles_instituciones');
     entries.push(marker);
   }
   let prior = '';
   for (const { version, name, sha256 } of entries) {
     requireMatch(/^\d{14}$/.test(version) && version > prior);
     prior = version;
-    take((legacy ? prefix : nativeRoot+'migrations/') + version + '_' + name + '.sql', sha256);
+    const bytes=take((legacy ? prefix : nativeRoot+'migrations/') + version + '_' + name + '.sql', sha256);
+    if (version===priorVersion) {
+      const text=bytes.toString();
+      requireMatch(Buffer.byteLength(text)===3840 && text.endsWith(';\n') && digest(text.slice(0,-2))===recorded004);
+    }
   }
   for (const { file, sha256 } of data.proposal) take(prefix + 'propuesta/' + file, sha256);
   requireMatch(files.size === 0);
@@ -124,7 +135,8 @@ export function inspectHistory(paths, read, trustedProject, observation) {
   for (let i = 0; i < total; i++) {
     const actual = history[i], expected = installed[i];
     requireMatch(actual && actual.version === expected.version && actual.name === expected.name &&
-      actual.statements === 1 && actual.sha256 === expected.sha256);
+      actual.statements === 1 && (actual.sha256===expected.sha256 ||
+        (expected.version===priorVersion && actual.bytes===3838 && actual.sha256===recorded004)));
   }
   verifyLayout(total, observation.layout);
   return { state: total === 0 ? 'initial' : total === installed.length ? 'exact' : 'partial',

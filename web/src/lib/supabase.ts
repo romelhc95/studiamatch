@@ -16,6 +16,9 @@ export const catalogoPro = process.env.NEXT_PUBLIC_CATALOGO_PRO
   ? JSON.parse(process.env.NEXT_PUBLIC_CATALOGO_PRO) as StaticCatalog : null;
 
 export const catalogoEstatico = catalogoFree ?? catalogoPro;
+if (process.env.NEXT_PUBLIC_CERTIFICACION === 'true' && !catalogoFree) {
+  throw new Error('Certificación requiere un catálogo verificado.');
+}
 if (catalogoEstatico && ((catalogoFree && catalogoPro) ||
     (catalogoFree && process.env.NEXT_PUBLIC_CERTIFICACION !== 'true') ||
     (catalogoPro && (process.env.NEXT_PUBLIC_CERTIFICACION || process.env.NODE_ENV !== 'production' || !catalogoPro.courses.length)) ||
