@@ -184,8 +184,8 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
       assert.equal(out.changes.kind,kind);
       assert.equal(out.added,Number(added));
       if (native) {
-        assert.equal(out.changes.files.certificacion,1);
-        assert.equal(out.changes.files.antecedentes,3);
+        assert.equal(out.changes.files.certificacion,2);
+        assert.equal(out.changes.files.antecedentes,4);
         assert.equal(out.changes.files.propuesta,3);
       }
     }
@@ -245,6 +245,7 @@ test('certificación: pines independientes y forma exacta antes del transporte',
   // Solo esta copia de prueba en memoria sustituye las dos referencias por huellas sintéticas.
   const script=new URL('../../web/scripts/version-certificacion.mjs',import.meta.url);
   const text=readFileSync(script,'utf8').replace('./migraciones.mjs',new URL('./migraciones.mjs',script).href)
+    .replace('../../db/free-nueva.mjs',new URL('../../db/free-nueva.mjs',script).href)
     .replace('68d17ce5c633860eddc2808ab10a5f6892252ea196b4093012211906a7087700',digest(env.CERT_NUEVA_URL))
     .replace('b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06',digest(env.CERT_NUEVA_PUBLICABLE));
   const lab=await import('data:text/javascript;base64,'+Buffer.from(text).toString('base64'));
@@ -278,6 +279,20 @@ test('versión: GET limitado, dos coincidencias consecutivas, espera y cierre si
     },async ms=>{clock+=ms;},()=>clock);
   };
   assert.equal(await run([]),2);
+  const old={text:'[{"version":"20261228023127"}]'};
+  const profiles={text:'[{"version":"20261228031406"}]'};
+  assert.equal(await run([old,old]),4);
+  assert.equal(await run([old,profiles]),4);
+  await assert.rejects(run([profiles,old]));
+  await assert.rejects(run([{},profiles]));
+  await assert.rejects(run(Array(6).fill(profiles)));
+  await assert.rejects(confirm('20261228031406',{},()=>assert.fail()));
+  await assert.rejects(run(Array(6).fill(old)));
+  assert.equal(calls,6);
+  await assert.rejects(run([{},old]));
+  assert.equal(calls,2);
+  await assert.rejects(run([{},{status:503},old]));
+  assert.equal(calls,3);
   assert.equal(await run([{status:404},{},{status:503}]),5);
   await assert.rejects(run(Array(6).fill({status:404})));
   assert.equal(calls,6);

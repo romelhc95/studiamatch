@@ -1,6 +1,6 @@
 import { readRows, readH2 } from './catalog-h2.cjs';
 import {
-  SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, catalogoEstatico,
+  SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, COURSE_DISPLAY_FIELDS, catalogoEstatico,
   cleanSlug, normalizeCourseNumbers, type Course,
 } from './supabase';
 
@@ -8,10 +8,11 @@ type InstitutionRow = { id: string; slug: string; name: string };
 type CategoryRow = { id: string; name: string };
 type CourseRow = Course & { institution_id: string };
 
-export async function loadCatalog() {
+export async function loadCatalog(transport?: typeof fetch) {
+  if (process.env.SM_CATALOG_EDITIONS === '1') throw new Error('Edición sin lectura versionada');
   const [courses, institutions, categories]: [CourseRow[], InstitutionRow[], CategoryRow[]] = catalogoEstatico
     ? [catalogoEstatico.courses, catalogoEstatico.institutions, catalogoEstatico.categories]
-    : await readH2(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS);
+    : await readH2(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, typeof window === 'undefined' ? COURSE_PUBLIC_FIELDS : COURSE_DISPLAY_FIELDS, transport);
   const byInstitution = new Map(institutions.map(row => [row.id, row]));
   const byCategory = new Map(categories.map(row => [row.id, row.name]));
   const routes = new Set<string>();

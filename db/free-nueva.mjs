@@ -5,8 +5,13 @@ const digest = data => createHash('sha256').update(data).digest('hex');
 const prefix = 'db/free-nueva/';
 const manifest = prefix + 'manifiesto.json';
 export const nativeRoot = 'db/certificacion/supabase/';
-export const certificationVersion = '20261228023127';
-const pin = '886d5b7c0339029fe4242acd257e42bcc87c78b55505d78e8b6ed4cda8e7dd19';
+export const priorVersion = '20261228023127';
+export const profileVersion = '20261228031406';
+export const certificationVersion = '20261228045454';
+const recorded004 = 'c4143a8046dae23a5eda134ff438b3de0458dfc5ed30ca747670700121444c55';
+const pin31 = '886d5b7c0339029fe4242acd257e42bcc87c78b55505d78e8b6ed4cda8e7dd19';
+const pin32 = '80593aacf4553f4ff960703422e4bc38954a338f21776d39dda02e887802d597';
+const pin = 'bbbaf81bfe88850458a83089f282cbed7ee5aec24c85f0d7f2fc320e5df06d91';
 const previousPin = '1a8ba01b717e3a35804eea0a78a1d9436fe7cbd5a86e91af690dd025043626b0';
 // Pares ordenados [nombre, format_type] y pg_get_viewdef(oid,false) con search_path pg_catalog.
 const views = {
@@ -53,19 +58,54 @@ const admin002 = {
   owner:true, dependency:true, access:true,
 };
 
+// El prefijo 002–005 sigue exigiendo la RPC sin auditoría de 006.
+const admin006 = {
+  ...admin002,
+  functions: [
+    admin002.functions[0],
+    ['admin_privado.record_cascade()',
+      '90014cf8d3ca37bd3eea4896c3e824f474d062f9a8e965d436b071d26a2999fb',
+      owner,[ownExecute],[[owner,true]]],
+    ['admin_privado.verify_cascade()',
+      'db8e8b21649b59eee3197805884b41f9f202c618236c94bff5864add4f5cd63a',
+      'postgres',[['postgres','postgres','EXECUTE',false]],[['postgres',true]]],
+    [admin002.functions[1][0],'582b8d6e6b5b58644908def3f7b4d64eb8d94e2502006e293adf432c17fee931',
+      ...admin002.functions[1].slice(2)],
+  ],
+  policies: [
+    ['admin_privado.access_audit','audit_emit','a',true,[owner],null,
+      "(event = ANY (ARRAY['rol_admin'::text, 'baja_auth'::text]))"],
+    ...admin002.policies,
+  ],
+};
+
 function verifyLayout(total, layout) {
   const names = total ? ['catalogo_privado.categories','catalogo_privado.courses','catalogo_privado.institutions'] : [];
   if (total >= 3) names.unshift('admin_privado.memberships','admin_privado.signing_keys','admin_privado.used_nonces');
+  if (total>=5) {
+    names.push('catalogo_privado.institution_profiles');
+    if (total===6) {
+      names.push('admin_privado.access_audit','admin_privado.information_requests','admin_privado.notification_outbox');
+      for (const table of ['course_state','decision','edition','editorial_log','fg1_institution_candidate','flow_attempt',
+        'flow_batch','flow_control','flow_receipt','intake','observation','revision','source_proposal','stage_result']) {
+        names.push('catalogo_privado.'+table);
+      }
+    }
+    names.sort();
+    requireMatch(layout.inventory===(total===5
+      ? 'be5849e56f64d5116fc9dd9dd59a9ff0076201bc4d7d312d056494ebc992e04f'
+      : 'a6b1dedbc60756dcfc0929c8661a0cb80b9b76c5b5d57749fbfc6591e60bf161'));
+  }
   const tables = names.length;
   requireMatch(layout && JSON.stringify(layout.names) === JSON.stringify(names) && layout.tables === tables && layout.forced === tables &&
-    isDeepStrictEqual(layout.admin,total >= 3 ? admin002 : null) &&
+    isDeepStrictEqual(layout.admin,total === 6 ? admin006 : total >= 3 ? admin002 : null) &&
     layout.adminRpc === (total >= 3) && layout.privateAccess === false &&
-    layout.views && Object.keys(layout.views).length === (total === 4 ? 4 : total ? 3 : 0));
-  if (total === 4) {
+    layout.views && Object.keys(layout.views).length === (total >= 4 ? 4 : total ? 3 : 0));
+  if (total >= 4) {
     const marker = layout.views.studiamatch_version_certificacion;
     requireMatch(marker?.columns === 1 && marker.invoker === true && marker.barrier === true &&
       marker.contract === digest('[["version","text"]]') &&
-      marker.definition === digest(` SELECT '${certificationVersion}'::text AS version;`) &&
+      marker.definition === digest(` SELECT '${total===4 ? priorVersion : total===5 ? profileVersion : certificationVersion}'::text AS version;`) &&
       layout.anonMarker === true);
   }
   if (!total) return;
@@ -95,19 +135,36 @@ export function inspectBundle(paths, read, initial = false) {
     requireMatch(digest(content) === expected);
     return content;
   }
-  const data = JSON.parse(take(manifest, legacy ? previousPin : pin));
+  const pr31 = initial && !legacy && digest(read(manifest))===pin31;
+  const pr32 = initial && !legacy && digest(read(manifest))===pin32;
+  const data = JSON.parse(take(manifest, legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
+  if (!legacy && !pr31) take(prefix+'perfiles.mjs',data.privateSha256);
+  if (!legacy && !pr31 && !pr32) take(prefix+'membresia.mjs',data.operatorSha256);
   const entries = [...data.installed];
   if (!legacy) {
     const {configSha256,...marker} = data.native;
     take(nativeRoot+'config.toml',configSha256);
-    requireMatch(marker.version === certificationVersion && marker.name === 'studiamatch_version_certificacion');
-    entries.push(marker);
+    if (pr31 || pr32) entries.push(marker);
+    else {
+      requireMatch(marker.migrations.length===2 && marker.migrations[0].version===profileVersion &&
+        marker.migrations[1].version===certificationVersion);
+      entries.push(...marker.migrations);
+    }
   }
   let prior = '';
-  for (const { version, name, sha256 } of entries) {
+  for (const { version, name, sha256, statement } of entries) {
     requireMatch(/^\d{14}$/.test(version) && version > prior);
     prior = version;
-    take((legacy ? prefix : nativeRoot+'migrations/') + version + '_' + name + '.sql', sha256);
+    const bytes=take((legacy ? prefix : nativeRoot+'migrations/') + version + '_' + name + '.sql', sha256);
+    if (statement) {
+      const text=bytes.toString();
+      requireMatch(text.endsWith(';\n') && Buffer.byteLength(text)===statement.bytes+2 &&
+        digest(text.slice(0,-2))===statement.sha256);
+    }
+    if (version===priorVersion) {
+      const text=bytes.toString();
+      requireMatch(Buffer.byteLength(text)===3840 && text.endsWith(';\n') && digest(text.slice(0,-2))===recorded004);
+    }
   }
   for (const { file, sha256 } of data.proposal) take(prefix + 'propuesta/' + file, sha256);
   requireMatch(files.size === 0);
@@ -124,7 +181,8 @@ export function inspectHistory(paths, read, trustedProject, observation) {
   for (let i = 0; i < total; i++) {
     const actual = history[i], expected = installed[i];
     requireMatch(actual && actual.version === expected.version && actual.name === expected.name &&
-      actual.statements === 1 && actual.sha256 === expected.sha256);
+      actual.statements === 1 && (actual.sha256===expected.sha256 ||
+        (expected.statement && actual.bytes===expected.statement.bytes && actual.sha256===expected.statement.sha256)));
   }
   verifyLayout(total, observation.layout);
   return { state: total === 0 ? 'initial' : total === installed.length ? 'exact' : 'partial',

@@ -13,7 +13,7 @@ export const metadata: Metadata = {
     type: "website",
     locale: "es_PE",
   },
-  ...(process.env.NEXT_PUBLIC_CERTIFICACION === "true" ? {} : {
+  ...(process.env.NEXT_PUBLIC_CERTIFICACION === "true" || process.env.SM_CATALOG_EDITIONS === "1" ? {} : {
     alternates: {
       canonical: "https://studiamatch.com",
     },
@@ -21,6 +21,10 @@ export const metadata: Metadata = {
 };
 
 export default async function Home() {
+  if (process.env.SM_CATALOG_EDITIONS === '1') {
+    const { default: EditionCatalog } = await import('./EditionCatalog');
+    return <EditionCatalog />;
+  }
   const initialCourses = (await loadCatalog()).map(entry => entry.display);
 
   if (process.env.NEXT_PUBLIC_CATALOGO_FREE && !initialCourses.length) return <CatalogEmpty />;

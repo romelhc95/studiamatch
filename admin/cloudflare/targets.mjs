@@ -2,13 +2,13 @@
 export const certificationTarget = Object.freeze({
   origin: 'https://admin-certificacion.studiamatch.com',
   label: 'Entorno de certificación',
-  project: 'aqrldlmlszjtgpqiegaa',
-  keyPin: 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8',
+  project: 'qulwlgpjoqkkwzinqsjh',
+  keyPin: 'b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06',
   enabled: 'ADMIN_CERTIFICATION_ENABLED',
   originKey: 'ADMIN_CERTIFICATION_ORIGIN',
   admin: 'ADMIN_',
   supabase: 'SUPABASE_FREE_',
-  sessionPrefix: '',
+  sessionPrefix: 'cert:qulwlgpjoqkkwzinqsjh:',
 });
 
 export const productionTarget = Object.freeze({

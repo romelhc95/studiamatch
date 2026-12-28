@@ -21,15 +21,16 @@ jobs:
       - name: Verificar lectura anónima y relaciones
         shell: bash
         env:
-          CERT_FREE_PUBLICABLE: ${{ vars.CERT_FREE_PUBLICABLE }}
+          CERT_NUEVA_URL: ${{ vars.CERT_NUEVA_URL }}
+          CERT_NUEVA_PUBLICABLE: ${{ vars.CERT_NUEVA_PUBLICABLE }}
         run: |
           node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
           import { appendFileSync } from 'node:fs';
 
-          const origin = 'https://aqrldlmlszjtgpqiegaa.supabase.co/rest/v1/';
-          const pin = 'bc89c56f7be832ba31cc7082eeebc0c52d2750a0c075fe3c685862c5274d65a8';
-          const key = process.env.CERT_FREE_PUBLICABLE;
+          const origin = process.env.CERT_NUEVA_URL;
+          const pin = 'b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06';
+          const key = process.env.CERT_NUEVA_PUBLICABLE;
           const sha = process.env.GITHUB_SHA;
           const validSha = typeof sha === 'string' && /^[0-9a-f]{40}$/.test(sha);
           const uuid = value => typeof value === 'string' &&
@@ -37,7 +38,7 @@ jobs:
           const check = condition => { if (!condition) throw new Error('Lectura rechazada'); };
 
           async function read(table, fields) {
-            const url = origin + table + '?select=' + fields.join(',') + '&order=id.asc';
+            const url = origin + '/rest/v1/' + table + '?select=' + fields.join(',') + '&order=id.asc';
             const response = await fetch(url, {
               method: 'GET', redirect: 'error', credentials: 'omit', cache: 'no-store',
               signal: AbortSignal.timeout(8000),
@@ -68,14 +69,23 @@ jobs:
           let result = 'Rechazada';
           let counts = '';
           try {
-            check(validSha && typeof key === 'string' && /^sb_publishable_[A-Za-z0-9_-]{20,128}$/.test(key) &&
+            check(validSha && typeof origin === 'string' && /^https:\/\/[a-z]{20}\.supabase\.co$/.test(origin) &&
+              createHash('sha256').update(origin).digest('hex') === '68d17ce5c633860eddc2808ab10a5f6892252ea196b4093012211906a7087700' &&
+              typeof key === 'string' && /^sb_publishable_[A-Za-z0-9_-]{20,128}$/.test(key) &&
               createHash('sha256').update(key).digest('hex') === pin);
-            const courses = await read('courses_public_effective', ['id', 'institution_id', 'category_id']);
-            const institutions = await read('institutions', ['id']);
-            const categories = await read('categories', ['id']);
+            const courses = await read('courses_public_effective', 'id,institution_id,category_id,name,slug,url,price_pen,price_status,mode,duration,description_long,syllabus,target_audience,requirements,certification,benefits,objectives,start_date,start_date_text,course_type,brochure_url,expected_monthly_salary,seniority_level,roi_months,view_count,comparison_count,created_at,updated_at'.split(','));
+            const institutions = await read('institutions', ['id','name','slug']);
+            const categories = await read('categories', ['id','name']);
+            const slug = value => typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+            check([...courses.rows,...institutions.rows,...categories.rows].every(row =>
+              typeof row.name === 'string' && row.name.trim()) && institutions.rows.every(row => slug(row.slug)));
+            const routes = new Set();
             for (const row of courses.rows) {
-              check(institutions.ids.has(row.institution_id) &&
-                (row.category_id === null || categories.ids.has(row.category_id)));
+              const institution = institutions.rows.find(i => i.id === row.institution_id);
+              check(institution && slug(row.slug) && (row.category_id === null || categories.ids.has(row.category_id)));
+              const route = institution.slug + '/' + row.slug;
+              check(!routes.has(route));
+              routes.add(route);
             }
             result = 'Verificada';
             counts = [

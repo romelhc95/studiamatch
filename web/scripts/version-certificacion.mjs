@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { priorVersion, profileVersion, certificationVersion } from '../../db/free-nueva.mjs';
 import { pushVersion } from './migraciones.mjs';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -20,9 +21,9 @@ export function source(env) {
 
 // La espera solo cubre la propagación inicial de la vista. Dos respuestas completas consecutivas.
 export async function confirm(version,{url,key},send,wait=pause,now=()=>performance.now()) {
-  check(/^\d{14}$/.test(version));
+  check(version===certificationVersion);
   const until=now()+50000;
-  let matches=0;
+  let matches=0, latest=priorVersion;
   for (let attempt=1; attempt<=6; attempt++) {
     const remaining=Math.floor(until-now());
     check(remaining>0);
@@ -48,8 +49,12 @@ export async function confirm(version,{url,key},send,wait=pause,now=()=>performa
       }
       const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
       const row=/^[ \r\n\t]*\[[ \r\n\t]*\{[ \r\n\t]*"version"[ \r\n\t]*:[ \r\n\t]*"(\d{14})"[ \r\n\t]*\}[ \r\n\t]*\][ \r\n\t]*$/.exec(text);
-      check(row?.[1]===version && !signal.aborted && now()<until);
-      if (++matches===2) return attempt;
+      check(row && !signal.aborted && now()<until);
+      check([priorVersion,profileVersion,version].includes(row[1]) && row[1]>=latest);
+      latest=row[1];
+      if (latest===version) {
+        if (++matches===2) return attempt;
+      }
     }
     if (attempt<6) await wait(matches ? 1000 : 5000);
   }

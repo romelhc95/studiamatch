@@ -1,9 +1,10 @@
 "use client";
 
+import { notifyComparison } from "@/components/courses/ComparisonNotice";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { loadCatalog } from '@/lib/catalog-export';
-import { catalogoEstatico, catalogoPro, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS } from "@/lib/supabase";
+import { catalogoEstatico, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_DISPLAY_FIELDS } from "@/lib/supabase";
 import CoursePublicRenderer, { type PublicCourse, type CoursePublicTab } from "@/components/courses/CoursePublicRenderer";
 
 export default function CourseDetailClient({ institutionSlug, courseSlug }: { institutionSlug: string; courseSlug: string }) {
@@ -18,7 +19,7 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
 
   useEffect(() => {
     try {
-      if (catalogoPro) localStorage.removeItem("StudIAMatch_courses_cache");
+      if (catalogoEstatico) localStorage.removeItem("StudIAMatch_courses_cache");
       const saved = localStorage.getItem("StudIAMatch_compare_list");
       if (saved) {
         const parsed: unknown = JSON.parse(saved);
@@ -44,6 +45,7 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
   }, [compareList, compareInit]);
 
   const toggleCompare = (selectedCourse: PublicCourse) => {
+    notifyComparison(compareList.some(c => c.id === selectedCourse.id) ? "remove" : compareList.length >= 3 ? "limit" : "add");
     setCompareList((current) => {
       if (current.find((item) => item.id === selectedCourse.id)) return current.filter((item) => item.id !== selectedCourse.id);
       if (current.length >= 3) return current;
@@ -98,19 +100,19 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
         const safeInstitutionId = encodeURIComponent(institution.id);
         const categories: unknown = categoriesResponse.ok ? await categoriesResponse.json() : [];
         const categoryArray = Array.isArray(categories) ? categories as Array<{ id: string; name: string }> : [];
-        const publicUrl = `${SUPABASE_URL}/rest/v1/courses_public_effective?slug=eq.${safeCourseSlug}&institution_id=eq.${safeInstitutionId}&select=${COURSE_PUBLIC_FIELDS}`;
+        const publicUrl = `${SUPABASE_URL}/rest/v1/courses_public_effective?slug=eq.${safeCourseSlug}&institution_id=eq.${safeInstitutionId}&select=${COURSE_DISPLAY_FIELDS}`;
         const response = await fetch(publicUrl, { headers });
         if (!response.ok) throw new Error(`Error en la respuesta del servidor: ${response.status}`);
 
         let data: unknown = await response.json();
         if (!Array.isArray(data) || data.length === 0) {
-          const urlMatch = `${SUPABASE_URL}/rest/v1/courses_public_effective?url=ilike.*${safeCourseSlug}*&institution_id=eq.${safeInstitutionId}&select=${COURSE_PUBLIC_FIELDS}&limit=1`;
+          const urlMatch = `${SUPABASE_URL}/rest/v1/courses_public_effective?url=ilike.*${safeCourseSlug}*&institution_id=eq.${safeInstitutionId}&select=${COURSE_DISPLAY_FIELDS}&limit=1`;
           const urlResponse = await fetch(urlMatch, { headers });
           if (urlResponse.ok) data = await urlResponse.json();
 
           if (!Array.isArray(data) || data.length === 0) {
             const safeKeywords = encodeURIComponent(courseSlug.replace(/-/g, "*"));
-            const likeResponse = await fetch(`${SUPABASE_URL}/rest/v1/courses_public_effective?slug=ilike.*${safeKeywords}*&institution_id=eq.${safeInstitutionId}&select=${COURSE_PUBLIC_FIELDS}&limit=1`, { headers });
+            const likeResponse = await fetch(`${SUPABASE_URL}/rest/v1/courses_public_effective?slug=ilike.*${safeKeywords}*&institution_id=eq.${safeInstitutionId}&select=${COURSE_DISPLAY_FIELDS}&limit=1`, { headers });
             if (likeResponse.ok) data = await likeResponse.json();
           }
         }
@@ -152,7 +154,7 @@ export default function CourseDetailClient({ institutionSlug, courseSlug }: { in
         const headers = { apikey: SUPABASE_PUBLISHABLE_KEY };
         const safeCatId = encodeURIComponent(course.category_id);
         const safeInstitutionId = encodeURIComponent(course.institution_id);
-        const query = `${SUPABASE_URL}/rest/v1/courses_public_effective?category_id=eq.${safeCatId}&institution_id=eq.${safeInstitutionId}&id=neq.${encodeURIComponent(course.id)}&limit=3&select=${COURSE_PUBLIC_FIELDS}`;
+        const query = `${SUPABASE_URL}/rest/v1/courses_public_effective?category_id=eq.${safeCatId}&institution_id=eq.${safeInstitutionId}&id=neq.${encodeURIComponent(course.id)}&limit=3&select=${COURSE_DISPLAY_FIELDS}`;
         const response = await fetch(query, { headers });
         const relatedData: unknown = response.ok ? await response.json() : [];
         if (!Array.isArray(relatedData)) return;

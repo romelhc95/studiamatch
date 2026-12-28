@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { notifyComparison } from "@/components/courses/ComparisonNotice";
+import { useEffect, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -10,8 +11,9 @@ import {
   ChevronLeft, MapPin, Clock, GraduationCap, Plus, DollarSign, X, ArrowRight
 } from "lucide-react";
 import Link from "next/link";
+import { detailPath, pair, price, type Program } from '@/lib/catalog-search';
 import { loadCatalog } from '@/lib/catalog-export';
-import { catalogoEstatico, catalogoPro, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_PUBLIC_FIELDS, cleanSlug, normalizeCourseNumbers, type Course } from "@/lib/supabase";
+import { catalogoEstatico, catalogoPro, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, COURSE_DISPLAY_FIELDS, normalizeCourseNumbers, type Course } from "@/lib/supabase";
 
 // Componente Skeleton para Feedback Inmediato
 const ComparisonSkeleton = () => (
@@ -57,7 +59,7 @@ export default function CompareContent() {
   const [mounted, setMounted] = useState(false);
   const backQuery = new URLSearchParams(searchParams.get('return') || '').toString();
   const returnUrl = backQuery ? '/?' + backQuery : '/';
-  const idsString = searchParams.get("ids") || "";
+  const idsString = searchParams.get("ids");
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -69,7 +71,8 @@ export default function CompareContent() {
     if (!idsString) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setLoading(false);
-      router.push(returnUrl);
+      if (idsString === null) router.push(returnUrl);
+      else setCourses([]);
       return;
     }
 
@@ -98,7 +101,7 @@ export default function CompareContent() {
         const queryIds = ids.join(',');
         const headers = { 'apikey': SUPABASE_PUBLISHABLE_KEY };
         const [response, institutionsResponse, categoriesResponse] = await Promise.all([
-          fetch(`${SUPABASE_URL}/rest/v1/courses_public_effective?id=in.(${queryIds})&select=${COURSE_PUBLIC_FIELDS}`, { headers }),
+          fetch(`${SUPABASE_URL}/rest/v1/courses_public_effective?id=in.(${queryIds})&select=${COURSE_DISPLAY_FIELDS}`, { headers }),
           fetch(`${SUPABASE_URL}/rest/v1/institutions?select=id,name,slug`, { headers }),
           fetch(`${SUPABASE_URL}/rest/v1/categories?select=id,name`, { headers })
         ]);
@@ -137,40 +140,46 @@ export default function CompareContent() {
   const handleRemove = (id: string) => {
     const updatedCourses = courses.filter(c => c.id !== id);
     setCourses(updatedCourses);
+    notifyComparison("remove");
 
     const newIds = updatedCourses.map(c => c.id).join(",");
-    if (newIds) {
-      router.push('/compare?ids=' + newIds + (backQuery ? '&return=' + encodeURIComponent(backQuery) : ''));
-    } else {
-      router.push(returnUrl);
-    }
+    router.push('/compare?ids=' + newIds + (backQuery ? '&return=' + encodeURIComponent(backQuery) : ''), { scroll: false });
     const stored = process.env.NEXT_PUBLIC_CATALOGO_FREE ? updatedCourses.map(({ id }) => ({ id })) : updatedCourses;
-    localStorage.setItem('StudIAMatch_compare_list', JSON.stringify(stored));
+    try { localStorage.setItem("StudIAMatch_compare_list", JSON.stringify(stored)); } catch {}
   };
 
-  const cheapestCourse = useMemo(() => {
-    if (courses.length < 2) return null;
-    const withPrice = courses.filter(c => c.price_pen && c.price_pen > 0);
-    if (withPrice.length === 0) return null;
-    return withPrice.reduce((best, c) => (c.price_pen! < best.price_pen! ? c : best));
-  }, [courses]);
-
   if (!mounted) return null;
+  return <Comparison courses={courses} returnUrl={returnUrl} handleRemove={handleRemove} loading={loading}/>;
+}
+
+export function Comparison({ courses, returnUrl, handleRemove, loading = false }: {
+  courses: Program[]; returnUrl: string; handleRemove: (key: string) => void; loading?: boolean;
+}) {
+  const versioned = courses.some(c => c.edition_id);
+  const Back = versioned ? 'a' : Link;
+  const known = courses.map(price).filter((value): value is number => value !== null);
+  const minimum = known.length >= 2 ? Math.min(...known) : null;
+  const tied = minimum !== null && known.filter(value => value === minimum).length > 1;
+  const programs = new Set(courses.map(c => c.id)).size;
+  const selection = versioned
+    ? (courses.length === 1 ? '1 edición seleccionada' : courses.length + ' ediciones seleccionadas')
+    : (courses.length === 1 ? '1 programa seleccionado' : courses.length + ' programas seleccionados');
 
   return (
     <div className="min-h-screen bg-white dark:bg-brand-slate text-brand-slate dark:text-white font-sans selection:bg-brand-mint/30">
       <main className="mx-auto max-w-7xl px-6 py-12">
         <div className="flex flex-col md:flex-row items-start md:items-end justify-between mb-12 gap-6">
           <div className="animate-in fade-in slide-in-from-left duration-500">
-            <Link href={returnUrl} className="inline-flex items-center text-sm font-bold text-brand-blue hover:translate-x-[-4px] transition-all mb-4 group">
+            <Back href={returnUrl} className="inline-flex items-center text-sm font-bold text-brand-blue hover:translate-x-[-4px] transition-all mb-4 group">
               <ChevronLeft className="h-5 w-5 mr-1 group-hover:stroke-[3px]" /> Volver a la búsqueda
-            </Link>
-            <h1 className="text-4xl font-bold text-brand-slate dark:text-white leading-tight">Comparativa de Programas</h1>
-            <p className="text-slate-500 dark:text-slate-400 mt-2 text-lg">Compara la inversión, la duración y la modalidad de los programas seleccionados.</p>
+            </Back>
+            <h1 className="text-4xl font-bold text-brand-slate dark:text-white leading-tight">{versioned ? 'Comparativa de ediciones' : 'Comparativa de Programas'}</h1>
+            <p className="text-slate-500 dark:text-slate-400 mt-2 text-lg">Compara la inversión, la duración y la modalidad de {versioned ? 'las ediciones seleccionadas' : 'los programas seleccionados'}.</p>
           </div>
           {!loading && (
-            <Badge className="px-5 py-2 text-sm font-bold bg-brand-blue/10 text-brand-blue dark:bg-brand-blue/20 border-0 rounded-xl animate-in zoom-in duration-300">
-              {courses.length} Programas seleccionados
+            <Badge className="max-w-full flex-wrap gap-x-1 whitespace-normal px-5 py-2 text-sm font-bold bg-brand-blue/10 text-brand-blue dark:bg-brand-blue/20 border-0 rounded-xl animate-in zoom-in duration-300">
+              {selection}
+              {versioned && courses.length > 1 && <span>· {programs === 1 ? '1 programa' : programs + ' programas'}</span>}
             </Badge>
           )}
         </div>
@@ -180,16 +189,17 @@ export default function CompareContent() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
             {courses.map((course) => {
-              const isCheapest = cheapestCourse?.id === course.id;
+              const amount = price(course);
+              const isCheapest = minimum !== null && amount === minimum;
               return (
-              <Card key={course.id} className={cn(
+              <Card key={pair(course)} className={cn(
                 "relative overflow-hidden border-brand-gray/50 dark:border-white/10 shadow-premium flex flex-col rounded-3xl bg-white dark:bg-zinc-900/40 hover:shadow-2xl transition-all hover:-translate-y-1",
               )}>
                 {isCheapest && (
                   <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-400 to-teal-500 z-10" />
                 )}
                 <button
-                  onClick={() => handleRemove(course.id)}
+                  onClick={() => handleRemove(pair(course))}
                   className="absolute top-4 right-4 h-8 w-8 rounded-full bg-red-50 text-red-500 flex items-center justify-center hover:bg-red-500 hover:text-white transition-all z-20 shadow-sm"
                   title="Retirar de la comparativa"
                 >
@@ -199,7 +209,7 @@ export default function CompareContent() {
                 <div className="p-8 flex-1 space-y-8">
                   <div className="space-y-4">
                     <div className="flex flex-wrap gap-2">
-                      <Badge variant="secondary" className="bg-brand-blue/10 text-brand-blue dark:bg-brand-blue/20 font-black border-0 px-3 text-[9px] uppercase tracking-widest">
+                      <Badge variant="secondary" className="max-w-full [overflow-wrap:anywhere] bg-brand-blue/10 text-brand-blue dark:bg-brand-blue/20 font-black border-0 px-3 text-[9px] uppercase tracking-widest">
                         {course.institution_name}
                       </Badge>
                       {course.course_type && (
@@ -208,14 +218,14 @@ export default function CompareContent() {
                         </Badge>
                       )}
                     </div>
-                    <div className="flex flex-wrap gap-1.5">
+                    <div className="flex min-h-5 flex-wrap gap-1.5">
                       {isCheapest && (
                         <Badge className="bg-emerald-50 text-emerald-700 border-emerald-200 font-bold text-[9px] px-2 py-0.5 rounded-md flex items-center gap-1">
-                          <DollarSign className="h-3 w-3 text-emerald-500" /> Más accesible
+                          <DollarSign className="h-3 w-3 text-emerald-500" /> {tied ? 'Precio mínimo compartido' : 'Más accesible'}
                         </Badge>
                       )}
                     </div>
-                    <h2 className="text-xl font-bold text-brand-slate dark:text-white leading-snug h-14 overflow-hidden line-clamp-2">
+                    <h2 className="text-xl font-bold text-brand-slate dark:text-white leading-snug min-h-14 [overflow-wrap:anywhere]">
                       {course.name}
                     </h2>
                   </div>
@@ -224,7 +234,7 @@ export default function CompareContent() {
                     <div className="bg-slate-50 dark:bg-zinc-800/50 p-4 rounded-2xl border border-brand-gray/30 dark:border-white/5">
                       <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-1">Inversión</div>
                       <div className="text-lg font-bold text-brand-slate dark:text-white">
-                        {course.price_status === 'consultar' || !course.price_pen || course.price_pen <= 0 ? "A consultar" : `S/ ${course.price_pen.toLocaleString()}`}
+                        {amount === null ? "A consultar" : `S/ ${amount.toLocaleString()}`}
                       </div>
                     </div>
                     <div className="bg-emerald-50 dark:bg-emerald-500/10 p-4 rounded-2xl border border-emerald-100 dark:border-emerald-500/20">
@@ -262,7 +272,7 @@ export default function CompareContent() {
                       </div>
                       <div>
                         <div className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest">Ubicación</div>
-                        <div className="text-sm font-bold line-clamp-1">{course.address || "Por confirmar"}</div>
+                        <div className="text-sm font-bold line-clamp-1">{course.address || course.country || "Por confirmar"}</div>
                       </div>
                     </div>
 
@@ -270,11 +280,12 @@ export default function CompareContent() {
                 </div>
 
                 <div className="p-8 bg-slate-50/50 dark:bg-zinc-800/30 border-t border-brand-gray/30 dark:border-white/10 flex flex-col gap-3 mt-auto">
-                   <Link prefetch={false} href={`/courses/${cleanSlug(course.institution_slug || 'general')}/${course.slug}`} className="w-full">
+                   {course.edition_id ? <a className="text-brand-blue font-semibold" href={detailPath(course) + '&return=' + encodeURIComponent(returnUrl.slice(2))}>Ver detalle</a> :
+                   <Link prefetch={false} href={detailPath(course)} className="w-full">
                     <Button className="w-full bg-brand-mint hover:bg-brand-mint/90 text-brand-slate font-black h-14 rounded-2xl shadow-lg shadow-brand-mint/10 border-0 uppercase tracking-widest text-xs">
                       Ver detalle
                     </Button>
-                  </Link>
+                  </Link>}
                 </div>
               </Card>
             );
@@ -287,13 +298,13 @@ export default function CompareContent() {
                 </div>
                 <div className="space-y-2">
                   <div className="text-xl font-bold text-slate-400">Espacio disponible</div>
-                  <p className="text-sm text-slate-400 max-w-[200px] mx-auto">Agrega otro programa para una comparativa más completa.</p>
+                  <p className="text-sm text-slate-400 max-w-[200px] mx-auto">Agrega {versioned ? 'otra edición' : 'otro programa'} para una comparativa más completa.</p>
                 </div>
-                <Link href="/#programas">
+                <Back href={versioned ? returnUrl : "/#programas"}>
                   <Button variant="outline" className="rounded-xl border-brand-blue text-brand-blue font-bold hover:bg-brand-blue hover:text-white transition-all">
-                    <ArrowRight className="h-4 w-4 mr-1" /> Agregar más programas
+                    <ArrowRight className="h-4 w-4 mr-1" /> Agregar más {versioned ? 'ediciones' : 'programas'}
                   </Button>
-                </Link>
+                </Back>
               </div>
             )}
           </div>

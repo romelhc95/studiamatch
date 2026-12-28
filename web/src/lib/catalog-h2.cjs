@@ -38,4 +38,11 @@ function readH2(origin, key, fields, transport) {
   ]);
 }
 
-module.exports = { readRows, readH2 };
+// The private validation/approval still covers the original 28 columns.
+function displayCourse(row) {
+  const copy = { ...row };
+  delete copy.roi_months;
+  return copy;
+}
+
+module.exports = { readRows, readH2, displayCourse };

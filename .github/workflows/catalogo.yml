@@ -48,6 +48,13 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/db,dst=/lab/db,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/migraciones.mjs,dst=/lab/web/scripts/migraciones.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/certificacion.mjs,dst=/lab/web/scripts/certificacion.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/evidencia-certificacion.mjs,dst=/lab/web/scripts/evidencia-certificacion.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/pages-detalle.mjs,dst=/lab/web/scripts/pages-detalle.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/informacion.mjs,dst=/lab/web/scripts/informacion.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/version-certificacion.mjs,dst=/lab/web/scripts/version-certificacion.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/src/lib/catalog-h2.cjs,dst=/lab/web/src/lib/catalog-h2.cjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/web/src/lib/supabase.ts,dst=/lab/web/src/lib/supabase.ts,readonly" \
             --mount "type=bind,src=$node_bin,dst=/usr/local/bin/node,readonly" \
             --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh
 
@@ -113,7 +120,7 @@ jobs:
             --reuid="$uid" --regid="$gid" --clear-groups \
             --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- \
             /usr/bin/env -i PATH=/usr/bin:/bin CI=true \
-              "$node_bin" --test tests/catalogo/consumo.test.cjs tests/catalogo/certificacion.test.mjs tests/catalogo/produccion-previa.test.mjs tests/catalogo/constructor-pro.test.mjs
+              "$node_bin" --test tests/catalogo/consumo.test.cjs tests/catalogo/certificacion.test.mjs tests/catalogo/informacion.test.mjs tests/catalogo/produccion-previa.test.mjs tests/catalogo/constructor-pro.test.mjs
           perfil="$(mktemp -d "$RUNNER_TEMP/catalogo.XXXXXXXX")"
           sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
             --reuid="$uid" --regid="$gid" --clear-groups \

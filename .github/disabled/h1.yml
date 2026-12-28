@@ -1,0 +1,31 @@
+# Inert reference. Outside workflows/. Requires an isolated PG17 lab image.
+name: H1 sintético
+'on':
+  workflow_dispatch:
+    inputs:
+      station:
+        type: choice
+        required: true
+        options: [FG1, FG2, FG3]
+      rehearsal:
+        type: boolean
+        default: false
+permissions: {}
+concurrency:
+  group: h1-local-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  station:
+    if: ${{ inputs.rehearsal == true && github.ref == 'refs/heads/develop' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Ensayo sin destinos externos
+        env:
+          STATION: ${{ inputs.station }}
+        run: bash scripts/h1/dispatch.sh "$STATION" --synthetic

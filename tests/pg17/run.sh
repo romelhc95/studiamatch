@@ -7,7 +7,8 @@ bin="${PG17_BIN:-/usr/lib/postgresql/17/bin}"
 cd "$(dirname "$0")"
 root="$(mktemp -d /tmp/h2.XXXXXXXX)"
 data="$root/data"
-export PGHOST="$root" PGPORT=55417 PGDATABASE=postgres PGUSER="$(id -un)"
+PGUSER="$(id -un)"
+export PGHOST="$root" PGPORT=55417 PGDATABASE=postgres PGUSER
 export LC_ALL=C TZ=UTC
 "$bin/initdb" -D "$data" --auth-local=peer --auth-host=reject --encoding=UTF8 --locale=C --no-sync --no-instructions
 stop() {

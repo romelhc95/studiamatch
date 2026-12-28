@@ -1,3 +1,4 @@
+import { displayCourse } from '../src/lib/catalog-h2.cjs';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, extname } from 'node:path';
@@ -52,10 +53,11 @@ function embedded(html) {
 
 function validateHome(files, catalog) {
   const html = files.get('index.html').toString();
-  const payload = files.get('index.txt').toString();
   check(html.includes('<link rel="canonical" href="https://studiamatch.com/"/>'), 'portada ajena');
-  for (const text of [embedded(html), payload, files.get('__next.__PAGE__.txt').toString()]) {
-    const rows = hydration(text);
+  for (const source of ['index.html', 'index.txt', '__next.__PAGE__.txt']) {
+    const rows = hydration(source === 'index.html' ? embedded(html) : files.get(source).toString());
+    // Only the segment payload omits undefined metrics instead of encoding "$undefined".
+    const segment = source === '__next.__PAGE__.txt';
     check(Array.isArray(rows) && rows.length === catalog.courses.length &&
       new Set(rows.map(row => row.id)).size === rows.length, 'identidades de portada');
     for (const course of catalog.courses) {
@@ -64,8 +66,8 @@ function validateHome(files, catalog) {
       const area = catalog.categories.find(item => item.id === course.category_id);
       check(row && row.institution_name === center.name && row.institution_slug === center.slug &&
         (row.category === area?.name || (!area && row.category === '$undefined')) &&
-        Object.entries(course).every(([key,value]) => Object.is(row[key],value) ||
-          (value === null && row[key] === '$undefined' &&
+        !Object.hasOwn(row, 'roi_months') && Object.entries(displayCourse(course)).every(([key,value]) => Object.is(row[key],value) ||
+          (value === null && (row[key] === '$undefined' || (segment && !Object.hasOwn(row, key))) &&
             ['expected_monthly_salary','view_count','comparison_count'].includes(key))),
         'contenido de portada distinto del catálogo');
     }
@@ -90,7 +92,7 @@ function validateDetail(files, route, course, center) {
 
 export function publicSnapshot(catalog) {
   return JSON.stringify({
-    courses:catalog.courses, categories:catalog.categories,
+    courses:catalog.courses.map(displayCourse), categories:catalog.categories,
     institutions:catalog.institutions.map(({id,name,slug}) => ({id,name,slug})),
   });
 }
@@ -128,6 +130,7 @@ export function verifyExport(folder, catalog, release, buildId, profile) {
     check(!text.includes(profile.free.url) && !text.includes(profile.production.url) &&
       !/https:\/\/[a-z0-9]{20}\.supabase\.co|sb_publishable_[A-Za-z0-9_-]+/.test(text),
       'origen ajeno en el export');
+    if (name.endsWith('.js')) check(!/"roi_months\\?"\s*:/.test(text), 'campo privado en instantánea');
     const paired = name.endsWith('.js') &&
       [quoted,JSON.stringify(snapshot)].some(literal => text.includes('JSON.parse(' + literal + ')'));
     if (text.includes('local-publishable-key')) {
@@ -143,6 +146,7 @@ export function verifyExport(folder, catalog, release, buildId, profile) {
       check(id === buildId, 'versión mezclada');
     }
     if (name.endsWith('.html') || (name.endsWith('.txt') && !name.startsWith('fonts/'))) {
+      check(!text.includes('roi_months'), 'campo privado en HTML o hidratación');
       check(text.includes(buildId), 'versión ausente');
     }
     if (name.endsWith('index.txt')) {

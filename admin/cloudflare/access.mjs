@@ -1,4 +1,5 @@
-import { accessError, expiredFlow, formPage } from './access-forms.mjs';
+import { draftKeys } from './draft-fields.mjs';
+import { accessError, expiredFlow, formPage, stalePage } from './access-forms.mjs';
 import { certificationTarget } from './targets.mjs';
 import { durableSessions, privateSessions } from './session.mjs';
 
@@ -52,7 +53,7 @@ function setFlow(response, token) {
   return response;
 }
 
-async function parseForm(request, expected, missingCookie = false) {
+async function parseForm(request, expected, missingCookie = false, panel = false) {
   const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (type !== 'application/x-www-form-urlencoded' || !request.body) return null;
   const reader = request.body.getReader();
@@ -63,13 +64,15 @@ async function parseForm(request, expected, missingCookie = false) {
     const { value, done } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > 4096) {
+    if (size > (panel ? 131072 : 4096)) {
       await reader.cancel();
       return null;
     }
     text += decoder.decode(value, { stream: true });
   }
   const form = new URLSearchParams(text + decoder.decode());
+  if (panel && form.get('move') === 'save') expected = ['view', 'move', 'reason', ...draftKeys];
+  if (panel && ['publish','withdraw'].includes(form.get('move'))) expected = ['view', 'move', 'reason'];
   if (missingCookie && expected === fields.login && form.has('deadline')) expected = [...expected, 'deadline'];
   if (form.size !== expected.length || !expected.every(key => form.has(key))) return null;
   return form;
@@ -87,7 +90,7 @@ export async function missingFlow(request, action, label) {
 // the absolute deadline in epoch milliseconds, even without another request.
 // expire(time) must remove every expired reference and return true on success.
 // get/take must never return expired handles. Expiration is local to the provider.
-export function createAccess({ transaction, adapter, provider, sessionPort, firstForm, quota, now = Date.now, waitUntil,
+export function createAccess({ transaction, adapter, provider, sessionPort, firstForm, privateDetail, quota, now = Date.now, waitUntil,
   expectedOrigin = origin, label = defaultLabel } = {}) {
   const ready = typeof transaction === 'function'
     && (quota === undefined || (typeof quota?.login === 'function' && typeof quota?.mfa === 'function'))
@@ -366,14 +369,29 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
         const next = await beginLogin(flow);
         return setFlow(formPage('login', next.csrf, undefined, label, undefined, Boolean(firstForm)), next.token);
       }
-      if (request.method === 'GET' && url.pathname === panelPath) {
+      if (url.pathname === panelPath && (request.method === 'GET' || (privateDetail && request.method === 'POST'))) {
+        let form;
+        if (request.method === 'POST') {
+          if (!sessionPort || source !== expectedOrigin || !session) return empty(403);
+          form = await parseForm(request, ['view', 'move', 'editorial', 'quality', 'institution'], false, true);
+          if (!form || !/^[0-9a-f]{64}$/.test(form.get('view'))) return empty(403);
+        }
         if (!session) return redirect(loginPath);
-        const result = await sessions.read(header);
+        const result = await sessions.read(header, form);
+        if (result.status === 409 && request.headers.get('accept')?.includes('text/html')) {
+          return stalePage(label);
+        }
         if (!sessionPort && result.status === 401) await close(await hash(session)).catch(() => false);
         if (result.status !== 200) return result;
-        const { role } = await result.json();
+        const { role, queue } = await result.json();
         if (role !== 'admin' && quota) return empty(401);
-        return formPage('logout', await hash('logout:' + session), role, label);
+        if (queue === null && form && ['publish','withdraw'].includes(form.get('move'))) {
+          return formPage('logout', await hash('logout:' + session), role, label, undefined, false, null, 'decision');
+        }
+        if (queue === null && form?.get('move') === 'save') {
+          return formPage('logout', await hash('logout:' + session), role, label, undefined, false, null, true);
+        }
+        return formPage('logout', await hash('logout:' + session), role, label, undefined, false, queue, false, privateDetail);
       }
       if (request.method !== 'POST' || source !== expectedOrigin) return empty(403);
       const action = url.pathname.slice('/access/'.length);
