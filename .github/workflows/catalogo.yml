@@ -103,6 +103,10 @@ jobs:
         working-directory: web
         run: npm ci --ignore-scripts --no-audit --no-fund
 
+      - name: Instalar dependencias fijadas de servicios
+        working-directory: scripts/certificacion/services
+        run: npm ci --ignore-scripts --include=dev --include=optional --no-audit --no-fund
+
       - name: Comprobar tipos
         working-directory: web
         run: ./node_modules/.bin/tsc --noEmit --incremental false
@@ -172,4 +176,6 @@ jobs:
                 "$1" "$compiled/cloudflare/session.test.mjs"
                 "$1" "$compiled/cloudflare/access.test.mjs"
                 NODE_PATH="$PWD/web/node_modules" "$1" "$compiled/cloudflare/free.test.mjs"
+                "$1" --test tests/catalogo/servicios.test.mjs
+                "$1" tests/catalogo/paquetes.mjs
               ' _ "$node_bin"

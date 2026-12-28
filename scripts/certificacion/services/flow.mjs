@@ -1,0 +1,25 @@
+import {WorkerEntrypoint} from 'cloudflare:workers';
+import {flowPort} from '../ports.mjs';
+import {runStation} from '../station.mjs';
+import {courseReader,discover,monitorFor} from '../course.mjs';
+import {database} from './postgres.mjs';
+import {instruction} from './order.mjs';
+
+export default class Flow extends WorkerEntrypoint {
+  run(raw){
+    const env=this.env;
+    const {order,rule,grant}=instruction(env,raw,'run');
+    const port=flowPort(database(env,'flow'));
+    return runStation(port,order,{
+      discover,
+      harvester:order.station==='FG2'?courseReader(rule):undefined,
+      verify:order.station==='FG3'?monitorFor(grant):undefined,
+      approveRun:()=>env.CERT_APPROVER.admit(raw),
+      enrich:(engine,fields)=>env.CERT_ENGINE.enrich(engine,fields),
+      read:(url,options)=>{
+        instruction(env,raw,'run');
+        return fetch(url,options);
+      }
+    });
+  }
+}

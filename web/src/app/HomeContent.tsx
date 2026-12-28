@@ -3,8 +3,9 @@
 import { notifyComparison } from "@/components/courses/ComparisonNotice";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { CatalogGuide } from '@/components/CatalogGuide';
 import { useSearchParams } from 'next/navigation';
-import { ShieldCheck, ArrowRight, Bell, BookOpen, Building2, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock, Globe, GraduationCap, MapPin, Search, SlidersHorizontal, Star, X } from 'lucide-react';
+import { ArrowRight, Bell, BookOpen, Building2, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Clock, Globe, GraduationCap, MapPin, Search, SlidersHorizontal, Star, X } from 'lucide-react';
 import { catalogoEstatico, isUpdateCareerGoalCourse } from '@/lib/supabase';
 import { loadCatalog } from '@/lib/catalog-export';
 import { homeGroups, badge, detailPath, programs, pair, availability, choices, durations, facetCounts, labels, matches, orders, price, results, start, type Program } from '@/lib/catalog-search';
@@ -385,9 +386,9 @@ export default function HomeContent({ initialCourses, offline = false, selection
         </div>
       </section>
       <main className="home-content" id="programas">
-        {!home.count ? <p id="instituciones" className="notice section" role="status">{loading ? 'Cargando programas…' :
+        {!home.count ? <p id="instituciones-catalogo" className="notice section" role="status">{loading ? 'Cargando programas…' :
           'No hay programas disponibles por ahora.'}</p> : <>
-          <section className="institutions section" id="instituciones">
+          <section className="institutions section" id="instituciones-catalogo">
             <h2>Instituciones en la plataforma</h2>
             <div>{home.institutions.map(({slug,name,label,count}) => <button key={slug}
               onClick={() => searchAll('inst', label === name ? name : '@'+slug)}>
@@ -409,12 +410,9 @@ export default function HomeContent({ initialCourses, offline = false, selection
               </button>)}</div> : <p className="notice">Países sin confirmar.</p>}
           </section>
         </>}
-        <section id="como-funciona" className="how">
-          <ShieldCheck size={30} aria-hidden/><div><h2>Elige tu próximo programa</h2><p>Creemos que elegir bien tu próximo programa es el primer paso de tu carrera tech. Estamos aquí para que esa decisión sea la correcta.</p></div>
-          <details><summary>Cómo funciona</summary><p>Busca, filtra y selecciona hasta tres programas para compararlos.</p></details>
-        </section>
       </main>
     </>}
+    <CatalogGuide />
     {compareList.length > 0 && <div className="compare-bar">
       {limit && <span role="status">Máximo tres. Retira una opción para agregar otra.</span>}
       <span>{selection ? (compareList.length === 1 ? '1 edición' : compareList.length + ' ediciones') : countLabel(compareList.length)}</span>

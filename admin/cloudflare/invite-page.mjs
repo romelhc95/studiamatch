@@ -103,7 +103,7 @@ const script = `(() => {
         }
         if (!recover && step === 'totp' && next.step === 'done') {
           step = 'done';
-          return end('Authenticator confirmado', 'Ya puedes cerrar esta página. La autorización de acceso se revisa por separado.');
+          return end('Authenticator confirmado', 'Tu cuenta está habilitada. Inicia sesión con tu correo, contraseña y Authenticator.');
         }
         if (!/^[a-f0-9]{32}[.][a-f0-9]{64}$/.test(next.ticket)) return failed();
         ticket = next.ticket;

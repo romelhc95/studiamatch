@@ -1,0 +1,69 @@
+# Paquetes privados de certificación tras 007
+
+Usar junto con [operación y retorno](operacion-007.md) y el [contrato de Admin](../admin/cloudflare/README.md). La preparación no habilita cuentas, origen, firma, cuota, trabajos ni correo. Mantener las rutas públicas existentes. Los servicios auxiliares son módulos RPC privados de Workers, sin ruta, cron, listener HTTP ni workers.dev. No entregar un binding de servicio al navegador. Desactivar el registro de entradas, cabeceras, valores, SQL y errores remotos.
+
+## Compilación y montaje
+
+En una copia de empaquetado, con Node 22, dependencias bloqueadas de web y de scripts/certificacion/services (incluidos los opcionales pg-cloudflare y esbuild de la plataforma) y la misma compilación Next aprobada que sirve la portada, conservar .next, out y las fuentes de ese build. Ejecutar en la raíz, usando como primer argumento del compilador el directorio real del build, incluso cuando se haya creado en un workspace temporal.
+
+```bash
+export NODE_PATH="$PWD/web/node_modules"
+STUDIAMATCH_BUILD_TARGET=certificacion node admin/cloudflare/compilar-previa.cjs web admin/cloudflare
+node scripts/certificacion/services/build.mjs ../paquetes-privados
+```
+
+Usar directorios de salida nuevos. Si la compilación vacía limpia su workspace, empaquetar antes de limpiarlo o repetirla en aislamiento y cotejar los CSS del manifiesto y las tres fuentes. Mantener los módulos fuera de Pages. El panel incluye la maqueta React y el CSS compilado con fuentes locales. Renderizar en la misma modalidad estática o por ediciones que la web.
+
+## Compatibilidad por servicio
+
+Conservar intacto el descriptor de la v12 cerrada, con `compatibility_date = "2026-10-19"` y solo `fetch_redirect_error`. Para homologar los paquetes nuevos preparar descriptores separados con esa misma fecha en cada servicio. Preservar el namespace de `AdminSession`, sus cuotas y sus enlaces. Declarar `nodejs_compat` explícitamente en los paquetes nuevos por el uso de `node:module`. Los cinco clientes PostgreSQL requieren soporte de sockets y el archivo ESM `pg.mjs` junto a su entrada, dentro del mismo paquete.
+
+| Servicio | Entrada | Banderas del paquete nuevo | Hermano `pg.mjs` |
+|---|---|---|---|
+| Admin | `admin.mjs` | `nodejs_compat`, `fetch_redirect_error` | No |
+| Enrol | `enrol.mjs` | `nodejs_compat`, `fetch_redirect_error` | Sí |
+| Flow | `flow.mjs` | `nodejs_compat`, `fetch_redirect_error` | Sí |
+| Panel | `panel.mjs` | `nodejs_compat` | Sí |
+| Approve | `approve.mjs` | `nodejs_compat` | Sí |
+| Site | `site.mjs` | `nodejs_compat` | Sí |
+| Custody | `custody.mjs` | `nodejs_compat` | No |
+
+En la prueba local con workerd del 2026-12-23 y fecha de compatibilidad 2026-10-19, la cuota de Admin admitió el 200 con `fetch_redirect_error` y rechazó 301, 302, 303, 307 y 308 sin seguir ningún salto. Sin esa bandera, incluso con `nodejs_compat`, el constructor rechazó `redirect: 'error'` antes de consultar la cuota. Mantener esa protección también en las llamadas a Auth de Enrol y al origen de Flow.
+
+## Comprobaciones antes de activar
+
+Tras el control de migraciones, `catalogo-ci` ejecuta [las pruebas del cliente PG simulado](../tests/catalogo/servicios.test.mjs) y [la comprobación de paquetes](../tests/catalogo/paquetes.mjs) sin red. Reutiliza los estilos compilados del catálogo de prueba, compila la vista previa y los servicios, exige los ocho archivos previstos y ejecuta `node --check` sobre cada uno.
+
+La compilación y la carga local no acreditan el TLS efectivo del destino. Antes de activar, comprobar desde el runtime previsto la cadena de confianza, el nombre del servidor y la conexión de cada cliente al proyecto fijado. Exigir una transacción de comprobación con `COMMIT` confirmado. En un ensayo aislado con nombre discordante, exigir rechazo TLS y cierre acotado de la espera del cliente. Si falla la preparación del panel o del alta, verificar que se devuelve 503 antes de consumir la invitación. Mantener el servicio cerrado mientras falte evidencia. Confirmar en destino los límites de tamaño comprimido, CPU, subsolicitudes y conexiones, sin contratar ampliaciones automáticas.
+
+## Separación obligatoria
+
+Cada servicio PG exige sus propios CERT_SERVICE, CERT_VERSION (20261228144341), CERT_DB_PASSWORD y CERT_DB_WITNESS. El destino directo está fijado por el proyecto de certificación, puerto 5432 y base postgres. El testigo es el SHA-256 hexadecimal de los cuatro textos UTF-8 unidos por | en este orden, studiamatch-cert-v2, cluster_name, nombre de la base y OID decimal de admin_privado.signing_keys. Cotejarlo por canal independiente. Verificar el historial exacto, inventario y roles según 007 antes de aprovisionar. Cada transacción comprueba identidad, PG17, marcador, membresía del cliente y privilegios relevantes, sin sustituir el control completo de instalación.
+
+Solicitar al custodio por separado los cinco login sm_cert_SCOPE_client con el contrato exacto de serviceScope de db/free-nueva/contrato.mjs. Sustituir SCOPE por el ámbito. Cada login NOINHERIT necesita SET exclusivo a su grupo sin delegación ni otros vínculos. El grupo debe carecer de acceso directo a tablas. No crear clientes desde el portal. Exigir conexión directa disponible desde el runtime y verificación TLS del nombre. Si falla la conectividad IPv6, autorización, CA, testigo o compatibilidad de sockets, detener el alta. Un pooler alternativo requiere revisión independiente. No intercambiar credenciales entre servicios.
+
+| Módulo y ámbito | Consumidor y contrato |
+|---|---|
+| enrol.mjs · enrol | CERT_ENROL de Admin. ready, deadline, send y complete. CERT_AUTH_PUBLICABLE bajo el pin del proyecto, CERT_AUTH_INVITE_KEY solo en el emisor aislado, CERT_AUTH_POLICY y CERT_AUTH_POLICY_SHA256 externos según el contrato del plazo de Auth. Solo invita y comprueba usuario en el Auth fijado. La credencial del emisor puede tener privilegios adicionales en origen y requiere custodia y aprobación específicas. |
+| panel.mjs · panel | CERT_PANEL de Admin. ready, command sobre el cuerpo firmado y render de los campos de ficha con marcador aislado. Sin token de sesión en el SSR. |
+| site.mjs · site | INFORMATION de Pages. CERT_MODE editions para el entrypoint por defecto o static para StaticSite, nunca intercambiarlos. CERT_PERMIT y CERT_PERMIT_SHA256 del permiso independiente correspondiente. El modo por ediciones exige el mismo pin CERT_NUEVA_EDICIONES_SHA256 en Pages. No expone el corte privado. |
+| approve.mjs · approve | El custodio independiente conserva Origin.approve. Solo el entrypoint por defecto con admit puede vincularse como CERT_APPROVER del ejecutor. |
+| flow.mjs · flow | run desde un conductor privado autorizado. Solo manual y con aprobación por orden. Mantener pausado hasta homologación. |
+
+En admin.mjs conservar los ajustes de firma, plazo, sesión, origen, cuota y clave publicable del Worker. Añadir CERT_PANEL_VERSION de 007, CERT_INVITE_TTL y los dos servicios. Si procede enlazar CERT_CUSTODY. El alta exige ambos ready antes de verificar la invitación y el acuse de complete tras MFA. El acuse corresponde al COMMIT de la membresía y la auditoría de 007. Ante cierre incierto conciliar antes de otra actuación. La recuperación con factor existente no consume una reserva. El custodio debe verificar el titular y ejecutar la reserva única por el contrato privado de 007 antes de invocar send. No se añade ruta de administración de Auth.
+
+En site.mjs crear de forma separada el namespace SQLite InquiryQuota como CERT_CONTACT_QUOTA y custodiar CERT_QUOTA_KEY de 32 bytes hexadecimales. Un dueño transaccional permite tres solicitudes por minuto UTC por IP y por correo normalizado en este piloto. Conserva solo contadores por HMAC, descarta las ventanas anteriores en la siguiente consulta. Aprobar el umbral antes de habilitar. Los avisos siguen en el servidor de Pages según operación 007. Se exige registro previo y cada destinatario se reclama por separado. Sin configuración mantener la recepción cerrada.
+
+## Una orden manual
+
+Tras identificar y activar el único par mediante el contrato de doble aprobación de 007, fijar CERT_ORIGIN HTTPS sin ruta, CERT_INSTITUTION, CERT_PAIR y CERT_ORDER_SHA256 por separado en los dos servicios. El custodio verifica los bytes antes de fijar su propio pin. El ejecutor no puede elegirlo. No derivar aprobaciones del cuerpo recibido.
+
+La entrada es la cadena JSON compacta exacta con kind, since y until en milisegundos Unix, order según operación 007 y únicamente los identificadores de extracción o comprobación necesarios. Máximo cinco minutos. Para kind run omitir scheduled. FG1 recibe la semilla exacta. Antes de FG2, usar kind origin con el objeto de approve_origin, incluido el segundo actor y su vencimiento. FG2 añade rule según courseReader y usa la URL de la candidatura aprobada. FG3 añade grant de la edición aprobada para monitorFor y exige en order la decisión y massFailure booleano ya cotejado. La autorización se renueva para cada orden. No repetir el mismo job. Un acuse incierto exige lectura independiente.
+
+El único GET de origen consume datos estructurados, sin credenciales, parámetros ni redirección. Aprobar por fuera las exclusiones del perfil, la URL, DNS y el egreso público en cada ventana. El código no realiza resolución DNS independiente ni rastreo general. La admisión y el recibo se validan por 007. No habilitar lectores ni horarios sin esos controles.
+
+custody.mjs separa el entrypoint de sellado para CERT_CUSTODY del entrypoint Engine para CERT_ENGINE del flujo. Requiere CERT_MASTER de 32 bytes hexadecimales, CERT_PROVIDER y CERT_MODEL autorizados. Si se configuró motor, Engine necesita CERT_EXTRACTOR.extract como adaptador privado del proveedor homologado. Este adaptador recibe el material solo en memoria, debe acotar la salida y excluir registros. No se incluye un proveedor externo. Sin motor configurado se mantiene la extracción estructurada local.
+
+## Retorno
+
+Pausar y conciliar órdenes y avisos pendientes. Desactivar el par con su decisión independiente. Revocar la vigencia del permiso público y volver al catálogo cerrado verificado. Retirar bindings, versión y accesos del piloto tras cerrar los flujos pendientes. Mantener la protección de acceso y la historia de 007. No ejecutar SQL de reversión de instalación. Retirar el parche de código solo en copia limpia. La versión anterior permitía consumir invitaciones sin panel, por lo que no se debe restaurar el alta anterior en servicio.

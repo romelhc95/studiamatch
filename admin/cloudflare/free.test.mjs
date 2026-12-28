@@ -1670,6 +1670,14 @@ function onboarding(t) {
     state.finished = true;
     return Response.json({ access_token: jwt(state.low ? 'aal1' : 'aal2') });
   }
+  const ready=async()=>'20261228144341';
+  Object.assign(env,{CERT_PANEL_VERSION:'20261228144341',
+    CERT_PANEL:{ready,render:assert.fail,command:assert.fail},
+    CERT_ENROL:{ready,deadline:assert.fail,send:assert.fail,async complete(token,id,verified,session){
+      state.completions=(state.completions??0)+1;
+      return state.finished && token===jwt('aal2') && id===subjects.a && verified===factor &&
+        session===subjects.b && !state.noMember;
+    }}});
   const normal = directAccess(sessionClass(class {}), f.transport, target);
   const edge = withInvitation(normal, transport, target);
   env.ADMIN_SESSIONS = {
@@ -1709,6 +1717,29 @@ function onboarding(t) {
   };
   return { ...f, send, step, password, totp, calls, owners };
 }
+
+test('007 sin panel y alta disponibles no se consume el enlace ni se confirma sin membresía',async t=>{
+  const f=onboarding(t);
+  for (const field of ['CERT_PANEL_VERSION','CERT_PANEL','CERT_ENROL']) {
+    const settings={...f.env,[field]:undefined};
+    denied(await f.send(invitation,{settings}),503);
+    assert.equal((await f.send(null,{settings})).status,503);
+  }
+  for(const service of [f.env.CERT_PANEL,f.env.CERT_ENROL]){
+    const ready=service.ready;
+    service.ready=async()=>false;
+    denied(await f.send(invitation),503);
+    service.ready=async()=>{throw Error('Conexión rechazada');};
+    denied(await f.send(invitation),503);
+    service.ready=ready;
+  }
+  assert.equal(f.calls.length,0);
+  f.state.noMember=true;
+  const totp=await f.totp();
+  denied(await f.send(totp),409);
+  denied(await f.send(totp),409);
+  assert.equal(f.state.completions,1);
+});
 
 test('alta de certificación, invitación única, contraseña, primer TOTP y AAL2 sin panel', async t => {
   const f = onboarding(t);
@@ -1779,8 +1810,11 @@ test('alta aislada exige host, configuración, origen, token, cuota y entrada ex
   assert.match((await page(await f.send(null,{url:origin+'/admin/login'}))).html,/Inicia sesión/);
 });
 
-test('alta borra el fragmento antes de cualquier acción y solo usa el mismo origen', async t => {
+for (const noMember of [false, true]) test(noMember
+  ? 'alta sin acuse de membresía no anuncia la habilitación'
+  : 'alta borra el fragmento antes de cualquier acción y solo usa el mismo origen', async t => {
   const f = onboarding(t);
+  f.state.noMember = noMember;
   const response = await f.send();
   assert.equal(response.status,200);
   assert.equal(response.headers.has('set-cookie'),false);
@@ -1846,7 +1880,16 @@ test('alta borra el fragmento antes de cualquier acción y solo usa el mismo ori
     assert.equal(posts,3);
     assert.equal(ids.code.value,'');
     assert.equal(ids.setup.hidden,true);
+    assert.equal(f.state.completions,1);
+    if (noMember) {
+      assert.equal(ids.title.textContent,'No se pudo confirmar el alta');
+      assert.doesNotMatch(ids.message.textContent,/cuenta está habilitada|Inicia sesión/);
+      await submit();
+      assert.equal(posts,3);
+      continue;
+    }
     assert.equal(ids.title.textContent,'Authenticator confirmado');
+    assert.equal(ids.message.textContent,'Tu cuenta está habilitada. Inicia sesión con tu correo, contraseña y Authenticator.');
     await submit();
     assert.equal(posts,3);
     location.hash = valid;
@@ -2166,6 +2209,9 @@ test('007 servicio del panel tras AAL2, firma por operación y bandeja privada s
 
 test('007 recuperación conserva el TOTP, sin sesión, alta, cambio de factor ni repetición',async t=>{
   const f=onboarding(t);
+  delete f.env.CERT_PANEL_VERSION;
+  delete f.env.CERT_PANEL;
+  delete f.env.CERT_ENROL;
   const url=origin+'/admin/login?recuperar=1';
   const send=data=>f.send(data,{url});
   denied(await send(invitation),503);
