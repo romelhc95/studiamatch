@@ -1,6 +1,6 @@
 import { controlFields } from './management.mjs';
 import { draftKeys } from './draft-fields.mjs';
-import { accessError, expiredFlow, formPage, stalePage } from './access-forms.mjs';
+import { accessError, expiredFlow, formPage, stalePage, verifyingAccess } from './access-forms.mjs';
 import { certificationTarget } from './targets.mjs';
 import { durableSessions, privateSessions } from './session.mjs';
 
@@ -12,6 +12,7 @@ const flowName = '__Host-sm-flow';
 const sessionName = '__Host-sm-admin';
 const fiveMinutes = 300000;
 const unavailable = Symbol('unavailable');
+const verifying = Symbol('verifying');
 export const loginPath = '/admin/login';
 export const panelPath = '/admin/';
 
@@ -133,8 +134,8 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
         tx.remove(key);
         return unavailable;
       }
-      if (row.revision !== 0) return null;
       if (action === 'login' ? row.binding !== 'login' : !row.binding.startsWith('totp:')) return null;
+      if (row.revision !== 0) return action === 'totp' ? verifying : null;
       tx.advance(key);
       return { binding: row.binding, expires: row.expires, revision: row.revision + 1 };
     });
@@ -264,8 +265,19 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
     const code = form.get('code');
     form.delete('code');
     const claimed = /^[0-9]{6}$/.test(code) && claim(key, 'totp');
-    if (claimed === unavailable) return unavailable;
+    if (claimed === unavailable || claimed === verifying) return claimed;
     if (!claimed) return empty(403);
+    firstForm?.claimed(key.slice('flow:'.length), claimed.expires);
+    let response;
+    try {
+      response = await verifyCode(key, token, code, claimed);
+      return response;
+    } finally {
+      firstForm?.finishClaim(response?.status === 303);
+    }
+  }
+
+  async function verifyCode(key, token, code, claimed) {
     const handle = await provider.take(key);
     if (!handle) {
       retire(key, claimed);
@@ -434,6 +446,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
         key = (await beginLogin(null, Number(deadline))).key;
       }
       const result = action === 'login' ? await login(key, form, request, firstForm && !switching) : await confirm(key, token, form);
+      if (result === verifying) return html ? verifyingAccess(label) : empty(403);
       if (result === unavailable) return html ? expiredFlow(label) : empty(403);
       // Only a validated form submission may clear the failed flow. Keep stale and
       // malformed requests from changing a newer session or its cookies.

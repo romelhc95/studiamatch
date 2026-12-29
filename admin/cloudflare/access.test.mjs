@@ -148,7 +148,14 @@ async function readPage(response, action, cookie) {
   assert.ok(csp.includes("frame-ancestors 'none'"));
   assert.match(html, new RegExp('method="post" action="/access/' + action + '"'));
   assert.ok(!html.includes(login.password) && !html.includes(login.email));
-  assert.doesNotMatch(html, /<script|<iframe|<img|<link/i);
+  const script = html.match(/<script>([\s\S]*?)<\/script>/);
+  if (action === 'totp') {
+    assert.ok(script);
+    const pin = createHash('sha256').update(script[1]).digest('base64');
+    assert.ok(csp.endsWith("script-src 'sha256-" + pin + "'"));
+    assert.doesNotMatch(csp, /unsafe-|connect-src/);
+  } else assert.equal(script, null);
+  assert.doesNotMatch(html.replace(script?.[0] ?? '', ''), /<script|<iframe|<img|<link/i);
   if (!cookie) {
     const value = response.headers.get('set-cookie');
     assert.match(value, /^__Host-sm-flow=[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=300$/);
