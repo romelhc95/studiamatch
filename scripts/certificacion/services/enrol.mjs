@@ -40,3 +40,5 @@ export default class Enrol extends WorkerEntrypoint {
   send(ticket,email){return enrol(this.env).api.send(ticket,email);}
   complete(token,id,factor,session){return enrol(this.env).api.complete(token,id,factor,session);}
 }
+
+export { Enrol };

@@ -24,3 +24,5 @@ export default class Flow extends WorkerEntrypoint {
     });
   }
 }
+
+export { Flow };

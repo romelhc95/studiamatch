@@ -9,3 +9,5 @@ export default class Panel extends WorkerEntrypoint {
   command(body,signature,context){return panelPort(database(this.env,'panel')).command(body,signature,context);}
   render(display,marker){return render(display,marker);}
 }
+
+export { Panel };
