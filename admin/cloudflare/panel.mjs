@@ -37,7 +37,7 @@ export function panelResult(op, args, row) {
 // El render privado recibe únicamente los campos visibles. El formulario, CSRF y
 // controles de decisión se incorporan en el dueño de la sesión después del SSR.
 export function boundPanel(env) {
-  if(env.CERT_PANEL_VERSION!=='20261228144341') return;
+  if(env.CERT_PANEL_VERSION!=='20261229032727') return;
   const service=env.CERT_PANEL;
   if(typeof service?.command!=='function' || typeof service.render!=='function') throw Error('Falta servicio del panel');
   return {
@@ -45,7 +45,7 @@ export function boundPanel(env) {
     deadline:env.CERT_ENROL?.deadline ? ttl=>env.CERT_ENROL.deadline(ttl) : undefined,
     send:env.CERT_ENROL?.send ? (ticket,address)=>env.CERT_ENROL.send(ticket,address) : undefined,
     seal:env.CERT_CUSTODY?.seal ? (provider,model,key)=>env.CERT_CUSTODY.seal(provider,model,key) : undefined,
-    command:(body,signature)=>service.command(body,signature),
+    command:(body,signature,context)=>service.command(body,signature,context),
     async privateDetail(display,controls){
       const marker=crypto.randomUUID();
       const {html,style}=await service.render(display,marker);

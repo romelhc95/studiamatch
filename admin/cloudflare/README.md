@@ -61,7 +61,7 @@ Desde la raíz, `node admin/cloudflare/worker.test.mjs` comprueba la página, la
 
 ## Primera invitación en certificación
 
-Solo la entrada de certificación atiende el alta en `https://admin-certificacion.studiamatch.com/admin/login?alta=1`. Exige la configuración completa de acceso, la versión exacta de 007 y los dos servicios listos según [preparación privada](../../docs/servicios-007.md). Mantener el registro público desactivado y emitir la invitación únicamente desde Auth de la nueva Free tras autorización. No utilizar enlaces de seguimiento ni incluir direcciones, códigos o credenciales en la consulta.
+Solo la entrada de certificación atiende el alta en `https://admin-certificacion.studiamatch.com/admin/login?alta=1`. Exige la configuración completa de acceso, la versión exacta de 008 y los dos servicios listos según [preparación privada](../../docs/servicios-007.md). Mantener el registro público desactivado y emitir la invitación únicamente desde Auth de la nueva Free tras autorización. No utilizar enlaces de seguimiento ni incluir direcciones, códigos o credenciales en la consulta.
 
 Botón de la plantilla de invitación, en HTML
 
@@ -78,7 +78,7 @@ Las referencias aleatorias de un uso van solo en memoria y cuerpo JSON. El propi
 
 ## Puerto privado opcional de certificación
 
-La configuración de login por sí sola mantiene la cola desconectada. La entrada de certificación acepta exclusivamente el servicio privado `CERT_PANEL` con `CERT_PANEL_VERSION` de 007. No admite elegir destino, actor, función ni credenciales por petición. Véase [instalación, separación de roles y retirada](../../docs/operacion-007.md). La sesión valida identidad y cuota antes de cada operación. El SSR recibe solo el detalle y un marcador de un uso. El dueño de la sesión incorpora el formulario y la protección CSRF.
+La configuración de login por sí sola mantiene la cola desconectada. La entrada de certificación acepta exclusivamente el servicio privado `CERT_PANEL` con `CERT_PANEL_VERSION` de 008. No admite elegir destino, actor, función ni credenciales por petición. Véase [instalación, separación de roles y retirada](../../docs/operacion-007.md). La sesión valida identidad y cuota antes de cada operación. El SSR recibe solo el detalle y un marcador de un uso. El dueño de la sesión incorpora el formulario y la protección CSRF.
 
 
 ### Recuperación y roles de 007

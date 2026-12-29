@@ -1,7 +1,8 @@
 // Solo en el clúster desechable del banco de 007. Roles sin password y sin TCP.
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {identity,grants,connection} from '../../scripts/certificacion/services/identity.mjs';
+import {identity,connection} from './identity007.mjs';
+import {grants} from '../../scripts/certificacion/services/identity.mjs';
 import {serviceScope} from '../../db/free-nueva/contrato.mjs';
 
 export function clients(sql,inspect,witness){
@@ -36,7 +37,7 @@ export function clients(sql,inspect,witness){
     assert.equal(sql('SELECT '+serviceScope),'t');
     check(s);
   }
-  assert.equal(inspect().state,'exact');
+  assert.equal(inspect().state,'partial');
   check('panel',false,'flow');
   check('panel',false,'panel','0'.repeat(64));
   for(const [role,member] of [['sm_cert_panel_client','postgres'],['sm_cert_flow','sm_cert_panel_client']]){
@@ -50,6 +51,6 @@ export function clients(sql,inspect,witness){
       REVOKE ${group(s)} FROM ${user(s)} GRANTED BY postgres; DROP ROLE ${user(s)}; COMMIT;`);
   }
   assert.equal(sql("SELECT md5(string_agg(m::text,'|' ORDER BY oid)) FROM pg_auth_members m"),origin);
-  assert.equal(inspect().state,'exact');
+  assert.equal(inspect().state,'partial');
   console.log('007 clientes PG17, cinco SET ROLE con ADMIN automático, sujeto, testigo, cruce y delegación rechazados, baja íntegra');
 }

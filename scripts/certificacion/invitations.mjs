@@ -59,7 +59,7 @@ export function invitations(connection,{inviteUserByEmail,verifiedUser,authPolic
            jwt.aud!=='authenticated' || jwt.role!=='authenticated'|| !Number.isSafeInteger(jwt.exp) || jwt.exp<=now() ||
            !proof || proof.timestamp>now() || proof.timestamp<=now()-300)return false;
         return uuid(await execute('complete',{subject,authority,recipient:recipient(user.email),aal:jwt.aal,
-          confirmed:true,method:proof.method,verified:proof.timestamp}));
+          confirmed:true,method:proof.method,verified:proof.timestamp},{token,subject,session}));
       }catch{return false;}
     }
   };

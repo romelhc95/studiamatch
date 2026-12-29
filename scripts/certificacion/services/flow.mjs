@@ -2,7 +2,7 @@ import {WorkerEntrypoint} from 'cloudflare:workers';
 import {flowPort} from '../ports.mjs';
 import {runStation} from '../station.mjs';
 import {courseReader,discover,monitorFor} from '../course.mjs';
-import {database} from './postgres.mjs';
+import {database} from './https.mjs';
 import {instruction} from './order.mjs';
 
 export default class Flow extends WorkerEntrypoint {

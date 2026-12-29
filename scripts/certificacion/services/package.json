@@ -2,9 +2,6 @@
   "name": "servicios-certificacion",
   "private": true,
   "type": "module",
-  "dependencies": {
-    "pg": "8.23.0"
-  },
   "devDependencies": {
     "esbuild": "0.28.2"
   }

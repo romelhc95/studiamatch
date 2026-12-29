@@ -21,10 +21,10 @@ try{
   symlinkSync(resolve('web'),join(root,'web'),'dir');
   run('admin/cloudflare/compilar-previa.cjs',resolve('web'),'admin/cloudflare');
   run(services+'/build.mjs',pack);
-  const entries=['admin','approve','custody','enrol','flow','panel','pg','site'].map(name=>name+'.mjs');
+  const entries=['admin','approve','custody','enrol','flow','panel','site'].map(name=>name+'.mjs');
   assert.deepEqual(readdirSync(pack).sort(),entries);
   for(const name of entries)run('--check',join(pack,name));
-  console.log('Ocho módulos de certificación compilados y verificados');
+  console.log('Siete módulos de certificación compilados y verificados');
 }finally{
   rmSync(root,{recursive:true,force:true});
 }

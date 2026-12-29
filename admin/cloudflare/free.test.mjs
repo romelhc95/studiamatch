@@ -135,7 +135,7 @@ function fixture(t, profile = certificationTarget) {
   function session(id, aal) {
     // Synthetic SDK response, never sent to a provider.
     const user = { id, email: 'a@example.invalid', factors: [{ id: factorId, factor_type: 'totp', status: 'verified' }] };
-    const access_token = encode({ test: true }) + '.' + encode({ sub: id, aal }) + '.fixture';
+    const access_token = encode({ test: true }) + '.' + encode({ sub: id, aal, session_id: subjects.b }) + '.fixture';
     const data = { user, access_token, refresh_token: 'fixture', token_type: 'bearer', expires_in: 3600 };
     sessions.set('Bearer ' + access_token, data);
     return Response.json(data);
@@ -1670,8 +1670,8 @@ function onboarding(t) {
     state.finished = true;
     return Response.json({ access_token: jwt(state.low ? 'aal1' : 'aal2') });
   }
-  const ready=async()=>'20261228144341';
-  Object.assign(env,{CERT_PANEL_VERSION:'20261228144341',
+  const ready=async()=>'20261229032727';
+  Object.assign(env,{CERT_PANEL_VERSION:'20261229032727',
     CERT_PANEL:{ready,render:assert.fail,command:assert.fail},
     CERT_ENROL:{ready,deadline:assert.fail,send:assert.fail,async complete(token,id,verified,session){
       state.completions=(state.completions??0)+1;
@@ -2177,10 +2177,15 @@ import { boundPanel } from './panel.mjs';
 test('007 servicio del panel tras AAL2, firma por operación y bandeja privada solo en certificación', async t=>{
   assert.equal(boundPanel({}),undefined);
   const db=dataset(), ops=[], proofs=new Set();
-  const service=boundPanel({CERT_PANEL_VERSION:'20261228144341',CERT_PANEL:{
+  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_PANEL:{
     render:async()=>{throw Error('No se pidió previa');},
-    async command(body,signature){
+    async command(body,signature,context){
       const q=JSON.parse(body);
+      assert.equal(context.subject,subjects.a);
+      assert.equal(context.session,subjects.b);
+      assert.equal(context.token.split('.')[1],encode({sub:subjects.a,aal:'aal2',session_id:subjects.b}));
+      assert.equal(q.sessionProof,createHash('sha256').update(subjects.b).digest('hex'));
+      assert.ok(!body.includes(context.token));
       assert.equal(q.project,certificationTarget.project);
       assert.equal(q.actor,subjects.a);
       assert.match(q.roleProof,/^[0-9a-f]{64}$/);
@@ -2215,7 +2220,7 @@ test('007 recuperación conserva el TOTP, sin sesión, alta, cambio de factor ni
   const url=origin+'/admin/login?recuperar=1';
   const send=data=>f.send(data,{url});
   denied(await send(invitation),503);
-  f.env.CERT_PANEL_VERSION='20261228144341';
+  f.env.CERT_PANEL_VERSION='20261229032727';
   f.state.recovery=f.state.existing=true;
   const html=await (await send()).text();
   assert.match(html,/type=recovery/);
@@ -2237,13 +2242,13 @@ test('007 recuperación conserva el TOTP, sin sesión, alta, cambio de factor ni
   assert(!f.calls.includes('POST /factors'));
 });
 test('007 la recuperación falla sin factor previo', async t=>{
-  const f=onboarding(t);f.state.recovery=true;f.env.CERT_PANEL_VERSION='20261228144341';
+  const f=onboarding(t);f.state.recovery=true;f.env.CERT_PANEL_VERSION='20261229032727';
   denied(await f.send(invitation,{url:origin+'/admin/login?recuperar=1'}),403);
   assert(!f.calls.includes('PUT /user'));
 });
 test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async t=>{
   const db=dataset(),ops=[];
-  const service=boundPanel({CERT_PANEL_VERSION:'20261228144341',CERT_PANEL:{
+  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_PANEL:{
     render:async()=>assert.fail(),
     async command(body){
       const q=JSON.parse(body);ops.push(q.operation);
@@ -2287,7 +2292,7 @@ test('007 enlace de ficha al inicio, cambios y decisión separados, sin enlaces 
 test('007 administración con CSRF rota la vista, reserva antes de enviar y no reintenta una entrega dudosa',async t=>{
   const db=dataset(),log=[];
   const event=crypto.randomUUID();
-  const service=boundPanel({CERT_PANEL_VERSION:'20261228144341',CERT_INVITE_TTL:'90',
+  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_INVITE_TTL:'90',
     CERT_ENROL:{deadline:ttl=>({expires:Math.floor(Date.now()/1000)+ttl,authority:'c'.repeat(64)}),async send(ticket,address){
       assert.equal(ticket,event);assert.equal(address,'alta@example.invalid');log.push('envío');return false;
     }},CERT_PANEL:{

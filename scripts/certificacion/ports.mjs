@@ -1,14 +1,14 @@
 // Las conexiones se configuran por separado. Cada llamada es una consulta parametrizada
 // con COMMIT confirmado. Nunca se devuelve el cliente, SQL ni un error de PostgreSQL al llamador.
-const version='20261228144341';
+const version='20261229032727';
 const project='qulwlgpjoqkkwzinqsjh';
 function adapter(connection) {
   if(connection?.project!==project || connection.version!==version || typeof connection.query!=='function') {
     throw Error('Falta conexión de certificación acreditada');
   }
-  return async (statement,values)=>{
+  return async (statement,values,context)=>{
     try{
-      const result=await connection.query(statement,values);
+      const result=await connection.query(statement,values,context);
       if(result.rows.length===1 && Object.hasOwn(result.rows[0],'value')) return result.rows[0].value;
     }catch{}
     throw Error('Operación privada sin confirmar');
@@ -16,7 +16,7 @@ function adapter(connection) {
 }
 export function panelPort(connection) {
   const call=adapter(connection);
-  return {command:(body,signature)=>call('SELECT catalogo_privado.panel_command($1,$2) AS value',[body,signature])};
+  return {command:(body,signature,context)=>call('SELECT catalogo_privado.panel_command($1,$2) AS value',[body,signature],context)};
 }
 export function flowPort(connection) {
   const call=adapter(connection);
@@ -59,5 +59,5 @@ export function editorialPort(connection,render) {
 // Separado del panel y de la aplicación pública. Solo para el servicio de Auth.
 export function enrolPort(connection){
   const call=adapter(connection);
-  return (action,data)=>call('SELECT catalogo_privado.enrol($1,$2::jsonb) AS value',[action,JSON.stringify(data)]);
+  return (action,data,context)=>call('SELECT catalogo_privado.enrol($1,$2::jsonb) AS value',[action,JSON.stringify(data)],context);
 }

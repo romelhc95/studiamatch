@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { createHash } from 'node:crypto';
-import { database,project } from './postgres.mjs';
+import { database,project } from './https.mjs';
 import { certificationTarget } from '../../../admin/cloudflare/targets.mjs';
 import { invitations } from '../invitations.mjs';
 

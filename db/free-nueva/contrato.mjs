@@ -2,7 +2,8 @@
 import { readFileSync } from 'node:fs';
 import { guard,inventorySQL } from './perfiles.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const {version,name,sha256}=JSON.parse(read('manifiesto.json')).native.migrations[2];
+const [,,pilot,https]=JSON.parse(read('manifiesto.json')).native.migrations;
+const {version,name,sha256}=pilot;
 const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
 const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
   .replace(/'\]\s*$/, "', '"+version+':'+name+':1:'+sha256+"']");
@@ -24,8 +25,22 @@ export const serviceScope = `(SELECT count(*)=5 AND bool_and(
     (to_regnamespace('admin_privado'),to_regnamespace('catalogo_privado')) AND
       has_any_column_privilege(r.oid,t.oid,'SELECT,UPDATE,INSERT,REFERENCES')))
  FROM pg_roles r WHERE r.rolname IN ('sm_cert_site','sm_cert_panel','sm_cert_flow','sm_cert_approve','sm_cert_enrol'))`;
-export const pilotGuard = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}
+const history008=history.replace("'"+version+"')","'"+version+"','"+https.version+"')")
+  .replace(/'\]\s*$/, "', '"+https.version+':'+https.name+':1:'+https.sha256+"']");
+export const httpsScope = `(${serviceScope} AND (SELECT count(*)=5 AND bool_and(
+  (SELECT count(*)=1 AND bool_and(grantor=10 AND member='postgres'::regrole AND admin_option AND NOT inherit_option AND NOT set_option)
+   FROM pg_auth_members WHERE roleid=r.oid))
+ FROM pg_roles r WHERE rolname IN ('sm_cert_enrol','sm_cert_panel','sm_cert_site','sm_cert_flow','sm_cert_approve'))
+ AND (SELECT count(*) IN (0,5) AND coalesce(bool_and(NOT (rolcanlogin OR rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls OR rolinherit)
+   AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
+   AND (SELECT count(*)=1 AND bool_and(grantor=10 AND member='postgres'::regrole AND admin_option AND NOT set_option AND NOT inherit_option)
+        FROM pg_auth_members WHERE roleid=r.oid)),true)
+ FROM pg_roles r WHERE rolname IN ('sm_cert_enrol_client','sm_cert_panel_client','sm_cert_site_client','sm_cert_flow_client','sm_cert_approve_client')))`;
+export const httpsGuard = `(${httpsScope} AND ${inventorySQL}='1196d69664d19d57eeb371156aa19eb2e38ca76b575615a4d3d53670a7ac3402' AND ${history008}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+const guard007 = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${version}')`;
+export const pilotGuard = `(${guard007} OR ${httpsGuard})`;
 export const membershipGuard = `(${guard} OR ${pilotGuard})`;
 export const pairSQL = `DO $pair$
 DECLARE prior pg_auth_members[];

@@ -1,6 +1,6 @@
 import { WorkerEntrypoint,DurableObject } from 'cloudflare:workers';
 import { createHmac } from 'node:crypto';
-import { database } from './postgres.mjs';
+import { database } from './https.mjs';
 import { editions } from '../editions.mjs';
 import { publication } from '../publication.mjs';
 
