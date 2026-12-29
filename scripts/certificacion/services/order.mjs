@@ -1,3 +1,4 @@
+import {direct} from '../direct.mjs';
 // Una autorización externa fija todos los bytes, incluyendo clasificación o evidencia.
 // La admisión PG de un job es de uso único, incluso si falla el GET posterior.
 import {dmc} from '../dmc.mjs';
@@ -16,6 +17,10 @@ export function instruction(env,raw,kind){
   else{
     if(host.origin===dmc.origin){
       check(order.url===(order.station==='FG1'?dmc.index:dmc.url));
+      if(order.station==='FG2')check(item.rule?.url===order.url && item.rule.institution===order.institution);
+    }
+    if(direct.has(host.origin)){
+      check(order.url===direct.get(host.origin));
       if(order.station==='FG2')check(item.rule?.url===order.url && item.rule.institution===order.institution);
     }
     const u=new URL(order.url);

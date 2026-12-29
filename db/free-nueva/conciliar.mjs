@@ -1,10 +1,10 @@
 // Lectura separada del piloto. El corte de partida y los bytes de cada orden
 // ya aprobada los conserva el custodio fuera de la base.
-import { pilotGuard } from './contrato.mjs';
+import { guard010 } from './contrato.mjs';
 import { createHash } from 'node:crypto';
 export function pilotSQL(pin, decisions) {
   if (!/^[a-f0-9]{64}$/.test(pin) || typeof pin!=='string' ||
-      !Array.isArray(decisions) || decisions.length>2) throw Error('Evidencia incompatible');
+      !Array.isArray(decisions) || decisions.length>6) throw Error('Evidencia incompatible');
   const hashes=decisions.map(({raw,approval})=>{
     if(typeof raw!=='string'||createHash('sha256').update(raw).digest('hex')!==approval)
       throw Error('Orden sin cotejo');
@@ -19,11 +19,12 @@ export function pilotSQL(pin, decisions) {
     events AS (SELECT * FROM catalogo_privado.pair_event),
     accepted AS (SELECT e.* FROM events e JOIN pairs p ON e.institution_id=p.id
        JOIN orders o ON o.approval=e.approval_hash
-      WHERE e.order_id::text=q->>'id' AND e.institution_id::text=q->>'institution'
+      WHERE e.order_id::text=q->>'id' AND e.site_type=q->>'site_type' AND e.site_type=p.profile->>'site_type' AND e.institution_id::text=q->>'institution'
         AND q->>'target'=encode(sha256(convert_to(concat_ws('|','sm-pair-v1',current_setting('cluster_name'),
           current_database(),'catalogo_privado.institution_profiles'::regclass::oid::text),'UTF8')),'hex')
         AND encode(e.operator_hash,'hex')=q->>'operator' AND encode(e.approver_hash,'hex')=q->>'approver'
         AND q->>'action'=CASE WHEN e.active THEN 'enable' ELSE 'disable' END
+        AND (q->>'extra_seed') IS NOT DISTINCT FROM e.extra_seed
         AND (q->>'previous') IS NOT DISTINCT FROM e.previous_id::text
         AND e.recorded_at>=to_timestamp((q->>'since')::bigint) AND e.recorded_at<to_timestamp((q->>'until')::bigint)
         AND e.origin=q->>'origin' AND (p.website_url=e.origin OR starts_with(p.website_url,e.origin||'/'))
@@ -38,7 +39,7 @@ export function pilotSQL(pin, decisions) {
         encode(sha256(convert_to(jsonb_build_object('institutions',jsonb_agg(inst ORDER BY id),
           'profiles',jsonb_agg(profile ORDER BY id))::text,'UTF8')),'hex') digest FROM pairs p)
   SELECT jsonb_build_object('pairs',n,'active',active,'events',(SELECT count(*) FROM events),
-    'verified',coalesce((${pilotGuard}) AND n=28 AND consistent AND digest='${pin}'
+    'verified',coalesce((${guard010}) AND n=28 AND active<=3 AND consistent AND digest='${pin}'
       AND (SELECT count(*) FROM catalogo_privado.institutions)=28
       AND (SELECT count(*) FROM catalogo_privado.institution_profiles)=28
       AND (SELECT count(*) FROM events)=${decisions.length}

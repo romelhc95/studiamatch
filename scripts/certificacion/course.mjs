@@ -1,6 +1,7 @@
 // Fichas JSON-LD directas o embebidas en HTML. Sin ejecutar
 // contenido de la fuente. La taxonomía y la zona proceden del revisor del perfil.
-import {dmc,listing,detail} from './dmc.mjs';
+import {direct,directDetail} from './direct.mjs';
+import {dmc,listing,detail,dmcFacts,EvidenceError} from './dmc.mjs';
 import {createHash} from 'node:crypto';
 const hash=data=>createHash('sha256').update(data).digest('hex');
 function check(ok){if(!ok) throw Error('Ficha fuera del contrato');}
@@ -26,6 +27,9 @@ function parse(bytes){
 
 export function discover(bytes,ctx,target){
   if(ctx.origin===dmc.origin)return listing(bytes,ctx,target);
+  if(direct.has(ctx.origin)){
+    return directDetail(bytes,ctx.profile,target,direct.get(ctx.origin),ctx.profile.institution_id).then(()=>[target]);
+  }
   const list=parse(bytes);
   check(list['@type']==='ItemList' && Array.isArray(list.itemListElement));
   const urls=new Set();
@@ -45,6 +49,7 @@ export function courseReader(rule){
   check(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) && /^[1-9][0-9]*$/.test(edition));
   function normalized(body,profile,target){
     if(url===dmc.url)return detail(body,profile,target,rule);
+    if(direct.has(new URL(target).origin))return directDetail(body,profile,target,url,institution);
     const row=parse(body);
     check(profile.institution_id===institution && target===url && row.url===target && row['@type']==='Course'
       && row.about===topic && typeof topic==='string' && topic.trim()
@@ -53,7 +58,7 @@ export function courseReader(rule){
       mode:row.courseMode==null?null:label(row.courseMode),duration:row.timeRequired==null?null:label(row.timeRequired),
       offers:row.offers??null};
   }
-  function enriched({offers,...core}){
+  function enriched({offers,dmc:proof,...core}){
     if(offers!==null) check(offers.priceCurrency==='PEN' && Number.isFinite(offers.price) && offers.price>=0
        && /^[0-9]{1,10}(\.[0-9]{1,2})?$/.test(String(offers.price)));
     return {...core,price_pen:offers?.price??null,price_status:offers?'known':'consultar'};
@@ -68,6 +73,20 @@ export function courseReader(rule){
 // No convertir un HTTP 200 con contenido distinto en verificación de la revisión.
 export function monitorFor(grant){
   const {initial,decision,start,url}=grant;
+  if(url===dmc.url)return async (body,order)=>{
+    if(order.url!==url || order.approval!==decision.approval || initial.round!==decision.round)
+      return {matched:false};
+    try{
+      const facts=await dmcFacts(body);
+      // Solo PG puede acreditar la equivalencia con la captura de la revisión.
+      return {matched:false,dmc:facts,date:facts.start,digest:decision.digest,
+        baseline:{course:grant.id,edition:grant.edition,revision:grant.revision,round:initial.round,
+          capture:initial.capture,raw:initial.rawHash,zone:grant.zone,start}};
+    }catch(error){
+      if(error instanceof EvidenceError)return {matched:false};
+      throw error;
+    }
+  };
   return (body,order)=>{
     const matched=order.approval===decision.approval && order.url===url
       && initial.round===decision.round && hash(body)===initial.rawHash;

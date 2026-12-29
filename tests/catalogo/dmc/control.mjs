@@ -1,5 +1,6 @@
+import {directCases} from './direct.mjs';
 import {Manual} from '../../../scripts/certificacion/services/manual.mjs';
-import {discover,courseReader} from '../../../scripts/certificacion/course.mjs';
+import {discover,courseReader,monitorFor} from '../../../scripts/certificacion/course.mjs';
 import {runStation} from '../../../scripts/certificacion/station.mjs';
 import {instruction} from '../../../scripts/certificacion/services/order.mjs';
 import {createHash} from 'node:crypto';
@@ -40,6 +41,7 @@ function authorize(order){
     CERT_PAIR:pair,CERT_INSTITUTION:institution},raw,'run');
 }
 export default {async test(_ctrl,_env,execution){
+  await directCases(ok,deny,rule);
   ok(JSON.stringify(await listing(index))===JSON.stringify([url]),'índice');
   await deny(()=>detail(body),'DMC_EDITION_LINK');
 
@@ -104,6 +106,35 @@ export default {async test(_ctrl,_env,execution){
   const hit=await run('FG2',bound);
   ok(hit.stages.length===3 && hit.fields.start===data.start && hit.fields.price_pen===null &&
      hit.raw===createHash('sha256').update(bound).digest('hex') && stored===2 && gets===4,'FG2');
+  const grant={id:rule.course,edition:rule.edition,revision:1,zone:rule.zone,url,start:hit.fields.start,
+    initial:{rawHash:hit.raw,round:crypto.randomUUID(),capture:crypto.randomUUID()}};
+  grant.decision={approval:crypto.randomUUID(),digest:pair,round:grant.initial.round};
+  const monitor=(html,target=url)=>runStation(port,{...job('FG3'),url:target,massFailure:false,approval:grant.decision.approval},
+    {verify:monitorFor(grant),approveRun:async()=>true,read:async u=>Object.defineProperty(new Response(html),'url',{value:u})});
+  const vectors={
+    equivalent:bound.replace('<main>','<main class="otro"><!-- ejemplo --><script nonce="variable">throw 0</script>'),
+    product:bound.replace('"@type":"Product"','"@type":"Product","sku":"otro"'),
+    offer:bound.replace('S/</span> 2','S/</span> 3'),
+    structured:bound.replace('"@type":"Product"','"@type":"Product","offers":{"price":5}'),
+    title:bound.replace('MLOps LLMOps</h1>','MLOps LLMOps II</h1>'),
+    mode:bound.replace('</h1>','</h1><p>Modalidad presencial</p>'),
+    date:bound.replaceAll('7 de enero','8 de enero').replace('07/01/2027','08/01/2027'),
+    hours:bound.replaceAll('28 horas','30 horas').replace('28 hrs','30 hrs'),
+    ambiguous:bound.replace('07/01/2027','07/01/2027</p><p>07/01/2027'),
+    wrongUrl:bound.replace('rel="canonical" href="'+url,'rel="canonical" href="'+url+'/')
+  };
+  ok(hit.dmc.version==='dmc-v1' && !('dmc' in hit.fields),'prueba privada de origen');
+  const samples={initial:hit};
+  for(const [name,html] of Object.entries(vectors)){
+    const obs=await monitor(html);
+    samples[name]=obs;
+    ok(obs.raw!==hit.raw && obs.matched===false,'no aprobar en cliente');
+    if(['ambiguous','wrongUrl'].includes(name))ok(!obs.dmc,'incompleta '+name);
+    else ok(obs.dmc && (JSON.stringify(obs.dmc)===JSON.stringify(hit.dmc))===(name==='equivalent'),name);
+  }
+  const foreign=await monitor(bound,url+'/');
+  ok(!foreign.dmc && !foreign.matched,'URL distinta');
+  console.log('FG3 DMC v1. Bytes diferentes, una equivalencia y nueve cierres. PG decide el resultado.');
   const order=job('FG2'),since=Date.now(),raw=JSON.stringify({kind:'run',order,since,until:since+60000,rule});
   const env={CERT_COMMAND:raw,CERT_ORDER_SHA256:createHash('sha256').update(raw).digest('hex'),
     CERT_PAIR:pair,CERT_ORIGIN:origin,CERT_INSTITUTION:institution};

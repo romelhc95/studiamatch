@@ -2,16 +2,16 @@
 
 [Operación 007](operacion-007.md) · [Servicios y transporte 008](servicios-007.md)
 
-## Comprobación previa de 009
+## Comprobación previa de 009 y 010
 
-La integración nativa de certificación aplica [009](../db/certificacion/supabase/migrations/20261229192152_studiamatch_semilla_dmc.sql) una vez sobre 008 exacta antes de habilitar ningún par. La migración preserva las filas de origen. Conservar `CERT_VERSION` y `CERT_PANEL_VERSION` de transporte en `20261229032727`. CI y Pages deben observar el esquema `20261229192152` dos veces consecutivas en la vista nueva. Una ruta ausente o una versión anterior no habilitan el export. El permiso editorial sigue siendo independiente.
+La integración nativa de certificación aplica [009](../db/certificacion/supabase/migrations/20261229192152_studiamatch_semilla_dmc.sql) una vez sobre 008 exacta antes de habilitar ningún par. La migración preserva las filas de origen. Conservar `CERT_VERSION` y `CERT_PANEL_VERSION` de transporte en `20261229032727`. Tras [010](../db/certificacion/supabase/migrations/20261229200357_studiamatch_piloto_tipos.sql), CI y Pages deben observar el esquema `20261229200357` dos veces consecutivas en la vista nueva. Una ruta ausente o una versión anterior no habilitan el export. El permiso editorial sigue siendo independiente.
 
-Antes de consumir la única habilitación, cotejar fuera de Git el destino, el inventario, el recibo del corte, 28 pares inactivos, 19 con semillas, cero decisiones y esta condición de lectura privada. Si algún dato no concuerda, detenerse.
+Antes del primer tipo, cotejar fuera de Git el destino, el inventario, el recibo del corte, 28 pares inactivos, 19 con semillas, cero decisiones y esta condición de lectura privada. Si algún dato no concuerda, detenerse.
 
 ```sql
 BEGIN READ ONLY;
 SELECT count(*)=1 AND bool_and(
-    i.slug='dmc' AND (i.website_url='https://dmc.pe' OR starts_with(i.website_url,'https://dmc.pe/'))
+    i.slug='dmc' AND p.site_type='ecommerce' AND (i.website_url='https://dmc.pe' OR starts_with(i.website_url,'https://dmc.pe/'))
     AND NOT i.is_active AND NOT p.is_active AND p.max_courses_per_run>0
     AND jsonb_array_length(p.seed_urls)=4
     AND (SELECT count(*) FILTER (WHERE u='https://dmc.pe/categoria-producto/cursos/')=1
@@ -43,8 +43,8 @@ La estructura de prueba es reducida y sintética. Para comprobar dos cuerpos ya 
 
 ## Conductor privado
 
-1. Antes del alta comprobar perfiles, consentimiento de lectura, red de salida, exclusiones, formato, estabilidad y permiso editorial. Aplicar solo el procedimiento de doble control de 007 si están acreditados.
+1. Antes del alta comprobar perfiles, consentimiento de lectura, red de salida, exclusiones, formato, estabilidad y permiso editorial. Aplicar solo el procedimiento de doble control actualizado para 010 si están acreditados.
 2. Fijar fuera de banda `CERT_COMMAND` con la orden compacta y los cuatro controles de [una orden manual](servicios-007.md#una-orden-manual). Renovar la autorización por orden. Separar dos montajes de Manual. El ejecutor recibe únicamente `CERT_FLOW` hacia Flow, que usa `CERT_APPROVER` hacia la entrada predeterminada de Approve. El custodio independiente recibe únicamente `CERT_ORIGIN_APPROVAL` hacia la clase Origin de Approve. Sin acceso HTTP ni temporizador. Iniciar cada instancia con `instance_id` igual al job o al UUID de aprobación de origen, omitiendo params.
-3. FG1 devuelve huellas de candidatas. Cotejar la huella exacta antes de aprobar el origen. FG2 exige la propuesta, la regla y la URL aprobadas. Revisar la ficha resultante en Admin. Guardar y publicar son actos distintos. La lectura pública exige el permiso de Site y el enlace de Pages.
-4. Antes de FG3 conservar la evidencia privada de la decisión, con su captura inicial. El monitor exige igualdad de bytes incluso con el mismo inicio. Un 200 distinto puede ocultar la oferta. No normalizar el cuerpo ni forzar una baja. Por cada ronda acreditar también la clasificación de fallo masivo. Una baja por ausencia requiere otro 404/410 no masivo tras más de 72 horas de incidente vigente.
+3. FG1 devuelve la huella de una sola candidata. Cotejar la huella exacta antes de aprobar el origen. FG2 exige la propuesta, la regla y la URL aprobadas. Revisar la ficha resultante en Admin. Guardar y publicar son actos distintos. La lectura pública exige el permiso de Site y el enlace de Pages.
+4. Antes de FG3 conservar la evidencia privada de la decisión, con su captura inicial. Para esta ficha, FG2 guarda la huella bruta en `intake` y la evidencia `dmc-v1` en la etapa clasificada. En cada 200, FG3 conserva la nueva huella bruta y la huella funcional si la extracción fue inequívoca. PG comprueba el par, la URL exacta, curso, edición, zona, revisión, ronda y captura inicial. Contrasta nombre, inicio, duración, modalidad, importe y estado, descripción, tipo, contenido visible, producto y oferta. No acepta un indicador de coincidencia del cliente. Ante ambigüedad o cambio funcional, oculta la oferta. Un 200 conforme posterior no vuelve a publicar por sí solo. Las demás fichas conservan la igualdad de bytes. Por cada ronda acreditar también la clasificación de fallo masivo. Una baja por ausencia requiere otro 404/410 no masivo tras más de 72 horas de incidente vigente.
 5. DENIED bloquea la entrada. BLOCKED indica que faltó evidencia. UNCONFIRMED exige conciliar. Comprobar por lectura independiente el lote y el recibo antes de decidir, sin repetir órdenes. Para detener el piloto cerrar la admisión y seguir el retorno de 007. La desactivación conserva el historial.

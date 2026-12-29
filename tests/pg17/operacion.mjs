@@ -6,7 +6,7 @@ import {adminBank} from './pilot-admin.mjs';
 import {pilotSQL} from '../../db/free-nueva/conciliar.mjs';
 import {pairSQL as act,firstReservationSQL,identifyOwnerSQL} from '../../db/free-nueva/contrato.mjs';
 import {inventorySQL} from '../../db/free-nueva/perfiles.mjs';
-export async function testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,receiptSQL}) {
+export async function testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,receiptSQL}) {
 const bench=(body,ts=['institutions','institution_profiles','flow_control','flow_batch'])=>`BEGIN;
  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
  SET LOCAL ROLE sm_catalog_owner;
@@ -91,7 +91,7 @@ assert.equal(stable(),old);
 assert.equal(sql(receiptSQL(pin)),receipt006);
 applyNext(pilot,false,true);
 await (await import('./clientes.mjs')).clients(sql,inspect,sql(witness));
-await (await import('./https.mjs')).transition({sql,inspect,snapshot,stable,applyNext,https,canonical,denied,read});
+await (await import('./https.mjs')).transition({sql,inspect,snapshot,stable,applyNext,https,canonical,types,denied,read});
 await (await import('./first-race.mjs')).firstRace('replay_lab',witness,first);
 const identify=subject=>`BEGIN; SET LOCAL sm.expected_target='${sql(witness)}';
  SET LOCAL sm.owner_request='${JSON.stringify({subject,workName:first.workName})}';
@@ -112,7 +112,7 @@ const testTables=['institutions','institution_profiles','pair_event'];
 const cutProof=(orders,hash=pin)=>JSON.parse(sql('BEGIN READ ONLY; SET LOCAL search_path=pg_catalog; '+pilotSQL(hash,orders)+'; ROLLBACK;'));
 const proof=(...events)=>{
   const expected=events.map(o=>({raw:JSON.stringify(o),approval:sha(JSON.stringify(o))}));
-  const active=events.length===1?1:0;
+  const active=events.reduce((n,e)=>n+(e.action==='enable'?1:-1),0);
   assert.deepEqual(cutProof(expected),{pairs:28,active,events:events.length,verified:true});
   assert.equal(cutProof(expected,sha('corte ajeno')).verified,false);
   if(events.length){
@@ -130,7 +130,7 @@ const proof=(...events)=>{
       denied(bench(stmt,testTables),'Evento cerrado');
     denied(bench('TRUNCATE '+table+' CASCADE;',testTables),'42501');
   }
-  assert.equal(rest,stable(false));
+  if(events.length<2)assert.equal(rest,stable(false));
   console.log('Corte comprobado, decisiones',events.length,'pares activos',active,'contenido inactivo protegido');
 };
 proof();
@@ -140,15 +140,16 @@ denied(bench(changeP,testTables),'Falta aprobación de par');
 denied(bench(fg+run()),'Estación inactiva');
 const start=Number(sql("SELECT floor(extract(epoch FROM clock_timestamp()))"))-1;
 const approver=sha('aprobador de ensayo');
-const order={id:randomUUID(),action:'enable',target,operator,approver,institution:id,pair:digest,
+const order={id:randomUUID(),action:'enable',site_type:'traditional_ssr',target,operator,approver,institution:id,pair:digest,
              origin:'https://ejemplo.invalid',since:String(start),until:String(start+220)};
-const command=(o,approval=sha(JSON.stringify(o)),statement=act)=>`BEGIN;
+const command=(o,approval=sha(JSON.stringify(o)),statement=act,destination=target)=>`BEGIN;
  SET LOCAL sm.pair_order='${JSON.stringify(o)}';
  SET LOCAL sm.approval='${approval}';
- SET LOCAL sm.expected_target='${target}';
+ SET LOCAL sm.expected_target='${destination}';
  SET LOCAL sm.operator='${operator}';
  SET LOCAL sm.approver='${approver}';
  ${statement} COMMIT;`;
+await (await import('./tipos.mjs')).testTypes({sql,pair,order,command,sha,pin});
 await (await import('./semilla.mjs')).seedTrial({sql,sha,denied,pair,order,command,stable});
 for(const patch of [{operator:approver},{target:sha('otro')},{until:String(start)},{extra:'campo'}]){
   denied(command({...order,...patch}),'Orden no acreditada');
@@ -177,20 +178,31 @@ const cuts=sql(readFileSync(new URL('./gracia007.sql',import.meta.url),'utf8')).
 assert.equal(sql('SELECT count(*) FROM catalogo_privado.courses'),'0');
 console.log('007 histórico virtual 503, 404, 259199 y 259200 sin baja, admit_station y run_station a 259201 con baja, auditoría y recibo, rollback');
 const {journey}=await import('./journey.mjs');
-await journey({id,actor,digest,operator,approver,sql,sha,cuts});
+const institution=sql("SELECT md5('laboratorio4')::uuid");
+const secondPair={...order,id:randomUUID(),institution,pair:pair(institution),site_type:'spa_js_heavy',origin:'https://spa.invalid'};
+const others=()=>sql(`SELECT md5(string_agg(ROW(i.xmin,i.ctid,p.xmin,p.ctid)::text,',' ORDER BY i.id))
+ FROM catalogo_privado.institutions i JOIN catalogo_privado.institution_profiles p ON p.institution_id=i.id
+ WHERE i.id NOT IN ('${id}','${institution}')`);
+const original=others();
+sql(command(secondPair));
+await journey({id,secondPair,actor,digest,operator,approver,sql,sha,cuts});
 const off={...order,id:randomUUID(),previous:order.id,action:'disable'};
 denied(command({...off,previous:randomUUID()}),'Par, origen o estado incompatible');
 sql(command(off));
-proof(order,off);
+proof(order,secondPair,off);
+assert.equal(sql("SELECT id FROM catalogo_privado.institutions WHERE is_active"),institution);
+const stop={...secondPair,id:randomUUID(),previous:secondPair.id,action:'disable'};
+sql(command(stop));
+proof(order,secondPair,off,stop);
 cycle('Desactivado',true);
 denied(command(off),'Par, origen o estado incompatible');
 denied(command({...order,id:randomUUID()}),'Par, origen o estado incompatible');
 assert.equal(inventory(),extended);
 assert.equal(inspect().state,'exact');
-  assert.equal(rest,stable(false));
+  assert.equal(original,others());
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.institutions WHERE is_active'),'0');
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.institution_profiles WHERE is_active'),'0');
   assert.equal(sql("SET ROLE anon;SELECT count(*) FROM (SELECT 1 FROM public.institutions UNION ALL SELECT 1 FROM public.categories UNION ALL SELECT 1 FROM public.courses_public_effective) v;"),'0');
-  assert.equal(sql('SELECT count(*) FROM catalogo_privado.pair_event'),'2');
-console.log('007 cerrada con 27 intactos, 28 inactivos y 2 decisiones');
+  assert.equal(sql('SELECT count(*) FROM catalogo_privado.pair_event'),'4');
+console.log('010 cerrada con 26 intactos, 28 inactivos y 4 decisiones');
 }
