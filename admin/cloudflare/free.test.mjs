@@ -1426,6 +1426,242 @@ function loginDocument(first, location, fetch, onSend = () => {}) {
   return { submit, document, events, sent, clock, notice, button, source };
 }
 
+function verifyTotpDocument(html, csp) {
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.equal(scripts.length, 1);
+  const source = scripts[0][1];
+  const hash = createHash('sha256').update(source).digest('base64');
+  assert.ok(csp.endsWith("script-src 'sha256-" + hash + "'"));
+  assert.doesNotMatch(csp, /unsafe-|connect-src/);
+  assert.match(html, /id="totp-status" role="status" aria-live="polite"/);
+  const button = { disabled: false };
+  const status = { textContent: '' };
+  let submit;
+  const form = {
+    querySelector(selector) { assert.equal(selector, 'button'); return button; },
+    addEventListener(name, listener) { assert.equal(name, 'submit'); submit = listener; },
+  };
+  runInNewContext(source, { document: {
+    querySelector(selector) { assert.equal(selector, 'form'); return form; },
+    getElementById(id) { assert.equal(id, 'totp-status'); return status; },
+  } });
+  const attempt = isTrusted => {
+    let allowed = true;
+    submit({ isTrusted, preventDefault() { allowed = false; } });
+    return allowed;
+  };
+  assert.equal(attempt(false), false);
+  assert.equal(button.disabled, false);
+  assert.equal(attempt(true), true);
+  assert.equal(button.disabled, true);
+  assert.equal(status.textContent, 'Verificando tu acceso…');
+  assert.equal(attempt(true), false);
+  assert.equal(attempt(true), false);
+}
+
+const returnToLogin = (f, cookie, path = '/admin/login') => f.send(new Request(f.target.origin + path, {
+  headers: { accept: 'text/html', 'sec-fetch-site': 'same-origin', cookie },
+}));
+
+async function recoveredForm(f, old) {
+  const response = await returnToLogin(f, old.cookie);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.getSetCookie().length, 1);
+  const entry = await page(response);
+  const anchor = createHash('sha256').update('login:' + old.cookie.split('.')[1]).digest('hex');
+  assert.match(response.headers.get('set-cookie'), /^__Host-sm-renew=[a-f0-9]{32}\.[a-f0-9]{64}\.[a-f0-9]{64}; Path=\/; Secure; HttpOnly; SameSite=Strict; Max-Age=300$/);
+  assert.equal(entry.cookie.split('.')[2], anchor);
+  assert.notEqual(guestRoute(old), guestRoute(entry));
+  assert.notEqual(entry.csrf, old.csrf);
+  assert.match(entry.html, /Paso 1 de 2/);
+  assert.doesNotMatch(entry.html, /Panel de administración|Rol activo|example\.invalid|name="code"/);
+  assert.ok(!entry.html.includes(old.csrf) && !entry.html.includes(old.cookie.split('.')[1]));
+  return { ...entry, aux: entry.cookie, cookie: old.cookie + '; ' + entry.cookie };
+}
+
+test('Retorno TOTP tras perder el 303, credenciales voluntarias, con y sin JS, sin reenvío', async t => {
+  const f = direct(t);
+  for (const script of [true, false]) {
+    const original = await enter(f.send);
+    const { flow, route } = original;
+    const seen = () => [f.requests.length, f.admissions.length, f.nonces.size];
+    const before = seen();
+    if (!script) f.owners.delete(route);
+    const entry = await recoveredForm(f, flow);
+    const auxRoute = guestRoute({ cookie: entry.aux });
+    f.owners.delete(auxRoute);
+    if (script) {
+      const tab = loginDocument(entry, f.target, async path => {
+        const response = await checkForm(f, entry);
+        assert.equal(response.status, 200);
+        assert.equal(response.headers.has('set-cookie'), false);
+        Object.defineProperty(response, 'url', { value: f.target.origin + path });
+        return response;
+      });
+      await Promise.all([tab.submit(), tab.submit()]);
+      assert.deepEqual(tab.sent, [entry.csrf]);
+    }
+    denied(await post(f.send, 'login', { ...entry, csrf: flow.csrf }, credentials), 403);
+    assert.deepEqual(seen(), before);
+    assert.equal(f.objects.get(route).row().phase, 'active');
+    const results = await Promise.all([1, 2].map(() => post(f.send, 'login', entry, credentials)));
+    assert.equal(results.filter(r => r.status === 200).length, 1);
+    const refused = results.find(r => r.status !== 200);
+    assert.ok([401, 403, 409].includes(refused.status));
+    assert.equal(refused.headers.has('set-cookie'), false);
+    const next = await page(results.find(r => r.status === 200));
+    assert.equal(guestRoute(next), auxRoute);
+    assert.match(next.html, /Paso 2 de 2/);
+    assert.equal(f.requests.slice(before[0]).filter(p => p.endsWith('/token')).length, 1);
+    assert.equal(f.requests.slice(before[0]).filter(p => p.endsWith('/verify')).length, 0);
+    assert.equal(f.admissions.length, before[1] + 1);
+    assert.equal(f.nonces.size, before[2]);
+    assert.equal((await finish(f.send, next)).status, 303);
+    if (script) assert.equal((await get(f.send, original.cookie)).status, 200);
+  }
+});
+
+test('Retorno TOTP tardío no sustituye una sesión ni otro reto y no acepta consultas ajenas', async t => {
+  const f = direct(t);
+  const flow = await pending(f.send);
+  let mark, release;
+  const started = new Promise(resolve => { mark = resolve; });
+  const wait = new Promise(resolve => { release = resolve; });
+  f.state.pause = () => { mark(); return wait; };
+  const first = finish(f.send, flow);
+  await Promise.race([started, first.then(() => assert.fail('Faltó la pausa del rol'))]);
+  const delayed = await recoveredForm(f, flow);
+  f.state.pause = null;
+  release();
+  const result = await first;
+  assert.equal(result.status, 303);
+  const session = result.headers.getSetCookie()[0].split(';')[0];
+  const altered = flow.cookie.slice(0, -1) + (flow.cookie.endsWith('a') ? 'b' : 'a');
+  const before = [f.requests.length, f.admissions.length];
+  denied(await returnToLogin(f, altered), 409);
+  denied(await returnToLogin(f, flow.cookie, '/admin/login?old'), 409);
+  denied(await checkForm(f, flow), 409);
+  denied(await checkForm(f, { ...delayed, cookie: flow.cookie }), 409);
+  const raced = { ...delayed, cookie: session + '; ' + delayed.aux };
+  denied(await checkForm(f, raced), 409);
+  denied(await post(f.send, 'login', raced, credentials), 403);
+  assert.deepEqual([f.requests.length, f.admissions.length], before);
+  assert.equal((await get(f.send, raced.cookie)).status, 200);
+  const newer = await pending(f.send);
+  const stale = { ...delayed, cookie: newer.cookie + '; ' + delayed.aux };
+  denied(await checkForm(f, stale), 409);
+  denied(await post(f.send, 'login', stale, credentials), 403);
+  assert.equal((await finish(f.send, { ...newer, cookie: stale.cookie })).status, 303);
+  assert.equal((await get(f.send, session)).status, 200);
+  assert.equal(f.requests.filter(p => p.endsWith('/logout')).length, 0);
+});
+
+test('Retorno TOTP conserva el vínculo al renovar cerca del vencimiento', async t => {
+  const f = direct(t);
+  const { flow } = await enter(f.send);
+  const entry = await recoveredForm(f, flow);
+  f.state.now += 290000;
+  const probe = await checkForm(f, entry);
+  assert.equal(probe.status, 200);
+  const next = probe.headers.get('set-cookie').split(';')[0];
+  assert.notEqual(next, entry.aux);
+  assert.equal(next.split('.')[2], entry.aux.split('.')[2]);
+  const renewed = { csrf: await probe.text(), cookie: flow.cookie + '; ' + next };
+  assert.notEqual(renewed.csrf, entry.csrf);
+  const step = await page(await post(f.send, 'login', renewed, credentials));
+  assert.match(step.html, /Paso 2 de 2/);
+  assert.equal(f.requests.filter(path => path.endsWith('/verify')).length, 1);
+});
+
+test('Retorno TOTP con credenciales rechazadas no borra cookies ni repite el intento', async t => {
+  const f = direct(t);
+  const { flow, cookie } = await enter(f.send);
+  const entry = await recoveredForm(f, flow);
+  const invalid = await post(f.send, 'login', entry, { ...credentials, password: 'contraseña-errónea' },
+    { 'CF-Connecting-IP': ip, accept: 'text/html' });
+  assert.equal(invalid.status, 401);
+  assert.equal(invalid.headers.has('set-cookie'), false);
+  assert.match(await invalid.text(), /Volver al inicio/);
+  const count = f.requests.length;
+  denied(await post(f.send, 'login', entry, credentials), 401);
+  assert.equal(f.requests.length, count);
+  const panel = await page(await get(f.send, cookie), cookie);
+  assert.equal((await post(f.send, 'logout', panel, {})).status, 204);
+  assert.equal(f.objects.get(guestRoute(flow)).storage.sql.exec(
+    'SELECT binding, expires FROM totp_return WHERE slot = 1').toArray().length, 0);
+});
+
+test('Retorno TOTP exige referencia exacta y vigente aun después de reconstruir el propietario', async t => {
+  const f = direct(t);
+  const { route, flow } = await enter(f.send);
+  const previous = f.objects.get(route).row();
+  f.owners.delete(route);
+  const foreign = flow.cookie.split('.')[0] + '.' + '0'.repeat(64);
+  denied(await returnToLogin(f, foreign), 409);
+  denied(await finish(f.send, flow), 409);
+  denied(await returnToLogin(f, '__Host-sm-flow=' + 'f'.repeat(32) + '.' + 'a'.repeat(64)), 409);
+  denied(await checkForm(f, { cookie: foreign, csrf: createHash('sha256').update('login:' + '0'.repeat(64)).digest('hex') }), 409);
+  f.state.now += 299999;
+  await recoveredForm(f, flow);
+  f.state.now++;
+  denied(await returnToLogin(f, flow.cookie), 409);
+  assert.deepEqual(f.objects.get(route).row(), previous);
+  assert.equal(f.requests.filter(p => p.endsWith('/verify')).length, 1);
+});
+
+test('TOTP concurrente sin JS conserva el primer acceso, un solo reto y salida', async t => {
+  const f = direct(t);
+  const html = { 'CF-Connecting-IP': ip, accept: 'text/html' };
+  for (const stage of ['cuota', 'rol']) {
+    const flow = await pending(f.send);
+    const before = f.requests.length;
+    const quota = f.admissions.length;
+    const signed = f.nonces.size;
+    let mark, release;
+    const entered = new Promise(resolve => { mark = resolve; });
+    const wait = new Promise(resolve => { release = resolve; });
+    if (stage === 'cuota') f.state.admission = async () => { mark(); await wait; return Response.json({ allowed: true }); };
+    else f.state.pause = async () => { if (f.nonces.size === signed + 2) { mark(); await wait; } };
+    const submit = () => post(f.send, 'totp', flow, { code: '000000' }, html);
+    const first = submit();
+    await Promise.race([entered, first.then(() => assert.fail('Faltó la pausa de ' + stage))]);
+    const duplicate = await submit();
+    assert.equal(duplicate.status, 403);
+    assert.equal(duplicate.headers.has('set-cookie'), false);
+    assert.equal(duplicate.headers.has('location'), false);
+    assert.match(duplicate.headers.get('cache-control'), /no-store/);
+    assert.equal(f.admissions.length, quota + 1);
+    assert.equal(f.nonces.size, signed + (stage === 'cuota' ? 0 : 2));
+    assert.match(duplicate.headers.get('content-type'), /^text\/html/);
+    assert.doesNotMatch(duplicate.headers.get('content-security-policy'), /script-src|connect-src|unsafe-/);
+    const message = await duplicate.text();
+    assert.match(message, /role="alert">Ya recibimos el primer envío/);
+    assert.match(message, /href="\/admin\/"/);
+    assert.doesNotMatch(message, /<script|<form|<input|refresh|000000|example\.invalid/i);
+    assert.ok(!message.includes(flow.csrf) && !message.includes(flow.cookie.split('=')[1]));
+    denied(await finish(f.send, flow), 403);
+    denied(await post(f.send, 'totp', { ...flow, csrf: 'x' }, { code: '000000' }, html), 403);
+    assert.equal(f.admissions.length, quota + 1);
+    f.state.admission = f.state.pause = null;
+    release();
+    const active = await first;
+    assert.equal(active.status, 303);
+    assert.equal(active.headers.get('location'), '/admin/');
+    assert.equal(f.nonces.size, signed + 2);
+    assert.equal(f.admissions.filter(x => x[0].kind === 'mfa').length, stage === 'cuota' ? 1 : 2);
+    assert.equal(f.requests.slice(before).filter(path => path.endsWith('/verify')).length, 1);
+    assert.equal(f.requests.slice(before).filter(path => path.endsWith('/logout')).length, 0);
+    const cookie = active.headers.getSetCookie()[0].split(';')[0];
+    const panel = await page(await get(f.send, cookie), cookie);
+    assert.match(panel.html, /Sesión verificada en el servidor/);
+    assert.match(panel.html, /Rol activo · Administrador/);
+    const exit = await post(f.send, 'logout', panel, {}, html);
+    assert.equal(exit.status, 303);
+    assert.equal(exit.headers.get('location'), '/admin/login');
+    assert.equal(f.objects.get(cookie.split('=')[1].split('.')[0]).row().phase, 'closed');
+  }
+});
+
 test('Enter y clic comparten un solo submit nativo incluso al volver de suspensión, ambos destinos', async t => {
   const entries = [direct(t, certificationTarget), direct(null, productionTarget)];
   for (const f of entries) {
@@ -1479,11 +1715,10 @@ test('Enter y clic comparten un solo submit nativo incluso al volver de suspensi
       assert.deepEqual([f.requests.length, f.admissions.length], before);
       const entry = { cookie, csrf: tab.sent[0] };
       const result = await post(f.send, 'login', entry, credentials);
-      assert.doesNotMatch(result.headers.get('content-security-policy'), /script-src|connect-src/);
       if (ms !== 15000) assert.match(result.headers.getSetCookie()[1], /^__Host-sm-renew=; .*Max-Age=0$/);
       const second = await page(result);
       assert.match(second.html, /Paso 2 de 2/);
-      assert.doesNotMatch(second.html, /<script/);
+      verifyTotpDocument(second.html, result.headers.get('content-security-policy'));
       assert.ok([401,403,409].includes((await post(f.send, 'login', entry, credentials)).status));
       assert.equal(f.admissions.length, before[1] + 1);
       assert.equal(f.requests.slice(before[0]).filter(path => path === '/auth/v1/token').length, 1);
@@ -2205,6 +2440,7 @@ test('007 servicio del panel tras AAL2, firma por operación y bandeja privada s
   const view=await page(await get(f.send,cookie),cookie);
   assert.deepEqual(ops,['identity',facets,pendingRpc,count,'contacts']);
   assert.match(view.html,/Ficha en consulta/);
+  assert.match(view.html,/Alba Norte · SM-1234567890/);
   assert.match(view.html,/Curso de ensayo 1/);
   assert.doesNotMatch(view.html,/roleProof|actor_label|manual_overrides/);
   f.state.role=null;

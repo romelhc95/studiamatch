@@ -314,6 +314,8 @@ type FirstForm = {
   save(binding: string, expires: number, previous: string | null): Promise<void>;
   take(binding: string): number | null;
   flush(): Promise<void>;
+  claimed(binding: string, expires: number): void;
+  finishClaim(success: boolean): void;
 };
 type Editorial = {
   send?: (ticket:string,address:string)=>Promise<boolean>;

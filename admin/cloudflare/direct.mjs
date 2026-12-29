@@ -18,21 +18,50 @@ function checked(proof) {
   } });
 }
 
-// Only the first anonymous ticket survives eviction. A session row in any
-// phase (including closed) permanently disqualifies the owner for recovery.
+// Only the first anonymous ticket can resume after eviction. A session row
+// permanently disqualifies this owner from accepting another first ticket.
 function firstForm(storage) {
   const sql = storage.sql;
   sql.exec(`CREATE TABLE IF NOT EXISTS login_form (
     slot INTEGER PRIMARY KEY CHECK (slot = 1),
     binding TEXT NOT NULL CHECK (length(binding) = 64), expires INTEGER NOT NULL
   )`);
+  // Receipt only. It cannot reconstruct the challenge or the resulting session.
+  sql.exec(`CREATE TABLE IF NOT EXISTS totp_return (
+    slot INTEGER PRIMARY KEY CHECK (slot = 1),
+    binding TEXT NOT NULL CHECK (length(binding) = 64), expires INTEGER NOT NULL
+  )`);
+  let pending;
+  const receipt = () => sql.exec('SELECT binding, expires FROM totp_return WHERE slot = 1').toArray()[0];
+  const clearReceipt = () => sql.exec('DELETE FROM totp_return WHERE slot = 1');
   const read = () => sql.exec('SELECT binding, expires FROM login_form WHERE slot = 1').toArray()[0];
-  const occupied = () => sql.exec('SELECT phase FROM session WHERE slot = 1').toArray().length !== 0;
+  const phase = () => sql.exec('SELECT phase FROM session WHERE slot = 1').toArray()[0]?.phase;
   const clear = () => sql.exec('DELETE FROM login_form WHERE slot = 1');
   return {
+    phase,
+    claimed(binding, expires) {
+      pending = { binding, expires };
+    },
+    finishClaim(success) {
+      const row = pending;
+      pending = undefined;
+      if (success && row) {
+        sql.exec('INSERT INTO totp_return (slot, binding, expires) VALUES (1, ?, ?)', row.binding, row.expires);
+      }
+    },
+    returned(binding) {
+      const row = pending ?? receipt();
+      if (!row) return false;
+      if (row.expires <= Date.now()) {
+        clearReceipt();
+        return false;
+      }
+      return row.binding === binding;
+    },
+    clearReceipt,
     current() {
       const row = read();
-      if (row && occupied()) throw new Error('Conflicting owner state');
+      if (row && phase()) throw new Error('Conflicting owner state');
       if (row && row.expires <= Date.now()) {
         clear();
         return null;
@@ -42,7 +71,7 @@ function firstForm(storage) {
     async save(binding, expires, previous) {
       storage.transactionSync(() => {
         const row = read();
-        if (occupied() || (row && row.binding !== previous)) throw new Error('Stale form');
+        if (phase() || (row && row.binding !== previous)) throw new Error('Stale form');
         sql.exec(`INSERT INTO login_form (slot, binding, expires) VALUES (1, ?, ?)
           ON CONFLICT(slot) DO UPDATE SET binding = excluded.binding, expires = excluded.expires`, binding, expires);
       });
@@ -101,8 +130,17 @@ export function directAccess(Session, transport, target = certificationTarget, e
       this.#access = createCertificationAccess(env, transport, this, target, this.#first, resolve(env));
     }
 
+    async revoke() {
+      const result = await super.revoke();
+      this.#first.clearReceipt();
+      return result;
+    }
+
     async alarm() {
-      if (!await this.#first.expire()) await super.alarm();
+      if (!await this.#first.expire()) {
+        await super.alarm();
+        this.#first.clearReceipt();
+      }
     }
 
     async serve(request, ip, replacement = false) {
@@ -120,11 +158,17 @@ export function directAccess(Session, transport, target = certificationTarget, e
         if (!anonymous || firstPost || (this.#started && this.#credential !== credential)) return reject(409);
         const expected = await digest(input.slice('__Host-sm-flow='.length));
         const row = this.#first.current();
-        if (row && row.binding !== expected) return reject(409);
+        if (this.#first.phase() || this.#first.returned(expected) || (row && row.binding !== expected)) return reject(409);
         return reject(row && row.expires > Date.now() + 15000 ? 204 : 410);
       }
-      const binding = anonymous && !this.#started ? await digest(input.slice('__Host-sm-flow='.length)) : null;
+      const binding = anonymous ? await digest(input.slice('__Host-sm-flow='.length)) : null;
+      if (binding && !firstPost && request.headers.get('accept')?.includes('text/html')) {
+        // Internal signal, never issued for probes or another flow on this owner.
+        if (this.#first.returned(binding)) return reject(410);
+        if (!this.#started && !this.#first.current() && !this.#first.phase()) return reject(409);
+      }
       if (input && !this.#started && !replacement) {
+        if (input.startsWith('__Host-sm-flow=') && this.#first.phase() === 'active') return reject(409);
         const row = this.#first.current();
         if (row) {
           if (binding !== row.binding) {
@@ -196,7 +240,7 @@ export function directAccess(Session, transport, target = certificationTarget, e
       if (proof !== null) {
         if (!get || request.url !== origin + loginPath || site !== 'same-origin'
             || request.headers.has('authorization') || !/^[a-f0-9]{64}$/.test(proof)) return reject(403);
-        if (session || (match && await digest('login:' + match[3]) !== proof)) return reject(409);
+        if (session) return reject(409);
       }
       const navigation = request.headers.get('sec-fetch-mode') === 'navigate'
         && request.headers.get('sec-fetch-dest') === 'document';
@@ -212,15 +256,16 @@ export function directAccess(Session, transport, target = certificationTarget, e
       // A late renewal must never overwrite an MFA or session cookie. Route it
       // only on login and only while the original anonymous flow still matches
       // or has expired. The owner checks the new CSRF and consumes it once.
-      let renewed = false;
-      if (post && url.pathname === '/access/login' && !session) {
+      let renewed;
+      if (proof !== null || (post && url.pathname === '/access/login' && !session)) {
         const candidates = cookies.filter(v => v.startsWith('__Host-sm-renew='));
         const next = renewal.exec(candidates[0]);
         if (candidates.length > 1 || (candidates.length && !next)) return reject(403);
-        if (next && (!match || await digest('login:' + match[3]) === next[3])) {
+        const prior = match && await digest('login:' + match[3]);
+        if (next && (!match || prior === next[3]) && (proof === null || proof === await digest('login:' + next[2]))) {
           match = [next[0], '__Host-sm-flow', next[1], next[2]];
-          renewed = true;
-        }
+          renewed = next[3];
+        } else if (proof !== null && match && prior !== proof) return reject(409);
       }
       if (post && !match) {
         return browser ? missingFlow(request, url.pathname.slice('/access/'.length), target.label) : reject(403);
@@ -241,6 +286,21 @@ export function directAccess(Session, transport, target = certificationTarget, e
           : new Request(changeAccount && !replacement ? request.clone() : request, { headers, redirect: 'error' });
         return owner.serve(inner, ip, replacement);
       };
+      // A late response can set only the auxiliary cookie bound to the prior
+      // flow. It is ignored as soon as a different challenge or session exists.
+      const freshLogin = async (anchor, asPage) => {
+        headers.delete(checkHeader);
+        headers.delete('cookie');
+        route = crypto.randomUUID().replaceAll('-', '');
+        const fresh = await serve();
+        const values = fresh.headers.getSetCookie();
+        const next = issued.exec(values[0]);
+        if (fresh.status !== 200 || values.length !== 1 || next?.[1] !== '__Host-sm-flow'
+            || !await configured(env, target)) return reject(503);
+        const result = asPage ? fresh : checked(await digest('login:' + next[2]));
+        result.headers.set('Set-Cookie', values[0].replace(issued, '__Host-sm-renew=' + route + '.$2.' + anchor + ';'));
+        return result;
+      };
       if (proof !== null) {
         if (match) {
           headers.set(checkHeader, proof);
@@ -248,21 +308,16 @@ export function directAccess(Session, transport, target = certificationTarget, e
           if (!await configured(env, target)) return reject(503);
           if (check.status === 204) return checked(proof);
           if (check.status !== 410) return reject(check.status === 409 ? 409 : 503);
-          headers.delete(checkHeader);
-          headers.delete('cookie');
-          route = crypto.randomUUID().replaceAll('-', '');
         }
-        const fresh = await serve();
-        const values = fresh.headers.getSetCookie();
-        const next = issued.exec(values[0]);
-        if (fresh.status !== 200 || values.length !== 1 || next?.[1] !== '__Host-sm-flow'
-            || !await configured(env, target)) return reject(503);
-        const result = checked(await digest('login:' + next[2]));
-        result.headers.set('Set-Cookie', values[0].replace(issued, '__Host-sm-renew=' + route + '.$2.' + proof + ';'));
-        return result;
+        return freshLogin(renewed ?? proof, false);
       }
       let response = await serve();
       if (!await configured(env, target)) return reject(503);
+      if (response.status === 410) {
+        if (!browser || !get || request.url !== origin + loginPath || request.headers.has('authorization')
+            || match?.[1] !== '__Host-sm-flow') return reject(409);
+        return freshLogin(await digest('login:' + match[3]), true);
+      }
       if (changeAccount && response.status === 204) {
         // A terminal Durable Object cannot be reissued. Only a validated, closed
         // prior session authorizes this handoff, with a new private route.
@@ -296,9 +351,11 @@ export function directAccess(Session, transport, target = certificationTarget, e
       response.headers.delete('set-cookie');
       for (const value of values) {
         if (!issued.test(value) && !value.endsWith('Max-Age=0')) return reject(503);
+        // A failed auxiliary POST has no authority to expire a primary cookie.
+        if (renewed && response.status >= 400) continue;
         response.headers.append('Set-Cookie', value.replace(issued, '$1=' + route + '.$2;'));
       }
-      if (renewed && values.length) {
+      if (renewed && response.status === 200 && values.length) {
         response.headers.append('Set-Cookie', '__Host-sm-renew=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0');
       }
       return response;

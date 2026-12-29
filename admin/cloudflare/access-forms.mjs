@@ -194,7 +194,23 @@ const checkLogin = `(() => {
   });
 })();`;
 
-function render(title, label, content, status = 200, renew = false) {
+const checkTotp = `(() => {
+  const form = document.querySelector('form');
+  const button = form.querySelector('button');
+  const notice = document.getElementById('totp-status');
+  let busy = false;
+  form.addEventListener('submit', event => {
+    if (busy || !event.isTrusted) {
+      event.preventDefault();
+      return;
+    }
+    busy = true;
+    button.disabled = true;
+    notice.textContent = 'Verificando tu acceso…';
+  });
+})();`;
+
+function render(title, label, content, status = 200, script = '') {
   const page = `<!doctype html>
 <html lang="es">
 <head>
@@ -211,14 +227,15 @@ function render(title, label, content, status = 200, renew = false) {
       <span class="environment">${label}</span>
     </header>
     ${content}
-  </main>${renew ? `<script>${checkLogin}</script>` : ''}
+  </main>${script ? `<script>${script}</script>` : ''}
 </body>
 </html>`;
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
     'Content-Security-Policy': "default-src 'none'; style-src 'sha256-5BryNOk5iDia/LpHgb7osjhPqkAEOIDKb194dZ/X6wI='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
-      + (renew ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'" : ""),
+      + (script === checkLogin ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'"
+        : script === checkTotp ? "; script-src 'sha256-n4FZkqq2KH2W3Lspgn5hODrse1BnKpoerxC/15hAKMQ='" : ""),
     'X-Robots-Tag': 'noindex, nofollow',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
@@ -416,11 +433,20 @@ export function formPage(action, csrf, role, label, deadline, renew = false, que
       ${content}
       <button type="submit">${form.button}</button>
     </form>
+    ${action === 'totp' ? '<div id="totp-status" role="status" aria-live="polite" aria-atomic="true"></div>' : ''}
     ${renew ? `<noscript>El formulario vence en 5 minutos. Si vence, vuelve al inicio.</noscript>
     <p id="login-notice" role="alert" hidden></p>` : ''}
     ${uncertain === 'decision' ? '<p role="alert">No se pudo confirmar la decisión. Consulta el historial antes de continuar.</p>' : uncertain ? '<p role="alert">No se pudo confirmar el guardado. Comprueba la versión y el historial antes de editar de nuevo.</p>' : ''}
     ${action === 'logout' && (role === 'admin' || (role==='user' && queue?.memberRole==='user')) ? pendingReview(queue) : ''}
-    ${action === 'logout' ? '' : back}`, queue === null ? 503 : queue?.draft?.mode === 'conflict' || queue?.notice === 'conflict' ? 409 : queue?.draft?.invalid ? 422 : 200, renew);
+    ${action === 'logout' ? '' : back}`, queue === null ? 503 : queue?.draft?.mode === 'conflict' || queue?.notice === 'conflict' ? 409 : queue?.draft?.invalid ? 422 : 200,
+    action === 'totp' ? checkTotp : renew ? checkLogin : '');
+}
+
+export function verifyingAccess(label) {
+  const title = 'Verificación en curso';
+  return render(title, label, `<h1>${title}</h1>
+    <p role="alert">Ya recibimos el primer envío. Espera a que termine sin volver a enviar el código.</p>
+    <a href="/admin/">Comprobar acceso al panel</a>`, 403);
 }
 
 export function expiredFlow(label) {

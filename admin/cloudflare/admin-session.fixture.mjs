@@ -33,11 +33,23 @@ function sqliteStorage() {
 }
 
 function memoryStorage() {
-  let row, first;
+  let row, first, receipt;
   return {
     sql: {
       exec(sql, ...args) {
         if (sql.startsWith('CREATE TABLE')) return;
+        if (sql.startsWith('SELECT binding, expires FROM totp_return')) {
+          return { toArray: () => receipt ? [{ ...receipt }] : [] };
+        }
+        if (sql.startsWith('INSERT INTO totp_return')) {
+          assert.equal(receipt, undefined);
+          receipt = { binding: args[0], expires: args[1] };
+          return;
+        }
+        if (sql.startsWith('DELETE FROM totp_return')) {
+          receipt = undefined;
+          return;
+        }
         if (sql.startsWith('SELECT binding, expires FROM login_form')) {
           return { toArray: () => first ? [{ ...first }] : [] };
         }
