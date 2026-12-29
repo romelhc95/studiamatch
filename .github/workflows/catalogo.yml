@@ -46,6 +46,7 @@ jobs:
       - name: Simular migraciones y probar el contrato editorial en PostgreSQL 17 sin red
         shell: bash
         run: |
+          set -o pipefail
           node_bin="$(command -v node)"
           test "$node_bin" = "$RUNNER_TOOL_CACHE/node/20.20.2/x64/bin/node"
           docker run --rm --network=none --user=postgres --read-only \
@@ -66,7 +67,28 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE/web/src/lib/catalog-h2.cjs,dst=/lab/web/src/lib/catalog-h2.cjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/web/src/lib/supabase.ts,dst=/lab/web/src/lib/supabase.ts,readonly" \
             --mount "type=bind,src=$node_bin,dst=/usr/local/bin/node,readonly" \
-            --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh
+            --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh | tee "$RUNNER_TEMP/catalogo-pg17.log"
+
+      - name: FG1 · descubrimiento en laboratorio PG17
+        if: (github.base_ref || github.ref_name) == 'develop'
+        shell: bash
+        run: |
+          test "$(grep -Fxc 'LAB-PG17 FG1 recibo verificado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          printf '%s\n' '### FG1 · descubrimiento · solo laboratorio PG17' 'Listado sintético y propuesta vinculada a su recibo.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: FG2 · captura en laboratorio PG17
+        if: (github.base_ref || github.ref_name) == 'develop'
+        shell: bash
+        run: |
+          test "$(grep -Fxc 'LAB-PG17 FG2 recibo verificado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          printf '%s\n' '### FG2 · captura · solo laboratorio PG17' 'Captura sintética, tres etapas confirmadas y curso pendiente.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: FG3 · vigilancia en laboratorio PG17
+        if: (github.base_ref || github.ref_name) == 'develop'
+        shell: bash
+        run: |
+          test "$(grep -Fxc 'LAB-PG17 FG3 recibo verificado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          printf '%s\n' '### FG3 · vigilancia · solo laboratorio PG17' 'Ocultación tras 404 y prueba separada de baja tras más de 72 h virtuales.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Confirmar versión de la nueva Free por lectura anónima
         if: >-
@@ -176,6 +198,6 @@ jobs:
                 "$1" "$compiled/cloudflare/session.test.mjs"
                 "$1" "$compiled/cloudflare/access.test.mjs"
                 NODE_PATH="$PWD/web/node_modules" "$1" "$compiled/cloudflare/free.test.mjs"
-                "$1" --test tests/catalogo/servicios.test.mjs
+                "$1" --test tests/catalogo/servicios.test.mjs tests/catalogo/dmc.test.mjs
                 "$1" tests/catalogo/paquetes.mjs
               ' _ "$node_bin"

@@ -1,5 +1,6 @@
 // Fichas JSON-LD directas o embebidas en HTML. Sin ejecutar
 // contenido de la fuente. La taxonomía y la zona proceden del revisor del perfil.
+import {dmc,listing,detail} from './dmc.mjs';
 import {createHash} from 'node:crypto';
 const hash=data=>createHash('sha256').update(data).digest('hex');
 function check(ok){if(!ok) throw Error('Ficha fuera del contrato');}
@@ -23,7 +24,8 @@ function parse(bytes){
   return found[0];
 }
 
-export function discover(bytes,ctx){
+export function discover(bytes,ctx,target){
+  if(ctx.origin===dmc.origin)return listing(bytes,ctx,target);
   const list=parse(bytes);
   check(list['@type']==='ItemList' && Array.isArray(list.itemListElement));
   const urls=new Set();
@@ -42,6 +44,7 @@ export function courseReader(rule){
   const {course,slug,category,category_name,edition,topic,authority,zone,institution,url}=rule;
   check(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) && /^[1-9][0-9]*$/.test(edition));
   function normalized(body,profile,target){
+    if(url===dmc.url)return detail(body,profile,target,rule);
     const row=parse(body);
     check(profile.institution_id===institution && target===url && row.url===target && row['@type']==='Course'
       && row.about===topic && typeof topic==='string' && topic.trim()

@@ -16,7 +16,7 @@ Usar directorios de salida nuevos. Si la compilación vacía limpia su workspace
 
 ## Compatibilidad por servicio
 
-Conservar el descriptor cerrado anterior. Preparar siete módulos ESM autónomos con `compatibility_date = "2026-10-19"` y `nodejs_compat`. En Admin, Enrol, Panel, Flow, Approve y Site añadir `fetch_redirect_error` para rechazar redirecciones antes de transmitir una segunda petición. Custody solo necesita `nodejs_compat`. Conservar los namespaces SQLite y cuotas de Admin y Site. Quitar enlaces de base anteriores. No montar controladores PostgreSQL, cadenas de conexión ni rutas alternativas.
+Conservar el descriptor cerrado anterior. Preparar ocho módulos ESM autónomos con `compatibility_date = "2026-10-19"` y `nodejs_compat`. En Admin, Enrol, Panel, Flow, Approve y Site añadir `fetch_redirect_error` para rechazar redirecciones antes de transmitir una segunda petición. Custody y Manual solo necesitan `nodejs_compat`. Conservar los namespaces SQLite y cuotas de Admin y Site. Quitar enlaces de base anteriores. No montar controladores PostgreSQL, cadenas de conexión ni rutas alternativas.
 
 ## Transporte 008
 
@@ -29,7 +29,7 @@ Conservar el descriptor cerrado anterior. Preparar siete módulos ESM autónomos
 
 ## Comprobaciones antes de activar
 
-Tras las migraciones, `catalogo-ci` ejecuta [pruebas HTTPS](../tests/catalogo/servicios.test.mjs) y [empaquetado](../tests/catalogo/paquetes.mjs), compila la vista previa, comprueba los siete módulos y su sintaxis. PG17 prueba la transición y reversión en `migraciones-free`. Ninguno de esos trabajos acredita la forma del gateway alojado ni el TLS del segundo tramo. Comprobarlos por separado antes de habilitar servicios.
+Tras las migraciones, `catalogo-ci` ejecuta [pruebas HTTPS](../tests/catalogo/servicios.test.mjs) y [empaquetado](../tests/catalogo/paquetes.mjs), compila la vista previa, comprueba los ocho módulos y su sintaxis. PG17 prueba la transición y reversión en `migraciones-free`. Ninguno de esos trabajos acredita la forma del gateway alojado ni el TLS del segundo tramo. Comprobarlos por separado antes de habilitar servicios.
 
 ## Separación obligatoria
 
@@ -46,6 +46,8 @@ En admin.mjs conservar los ajustes de firma, plazo, sesión, origen, cuota y cla
 En site.mjs crear de forma separada el namespace SQLite InquiryQuota como CERT_CONTACT_QUOTA y custodiar CERT_QUOTA_KEY de 32 bytes hexadecimales. Un dueño transaccional permite tres solicitudes por minuto UTC por IP y por correo normalizado en este piloto. Conserva solo contadores por HMAC, descarta las ventanas anteriores en la siguiente consulta. Aprobar el umbral antes de habilitar. Los avisos siguen en el servidor de Pages según operación 007. Se exige registro previo y cada destinatario se reclama por separado. Sin configuración mantener la recepción cerrada.
 
 ## Una orden manual
+
+[Procedimiento de estaciones y prueba de DMC](piloto-dmc.md). El módulo manual.mjs se empaqueta por separado. Instanciar Manual solo como Workflow privado y sin rutas públicas.
 
 Tras identificar y activar el único par mediante el contrato de doble aprobación de 007, fijar CERT_ORIGIN HTTPS sin ruta, CERT_INSTITUTION, CERT_PAIR y CERT_ORDER_SHA256 por separado en los dos servicios. El custodio verifica los bytes antes de fijar su propio pin. El ejecutor no puede elegirlo. No derivar aprobaciones del cuerpo recibido.
 

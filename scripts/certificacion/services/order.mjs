@@ -1,5 +1,6 @@
 // Una autorización externa fija todos los bytes, incluyendo clasificación o evidencia.
 // La admisión PG de un job es de uso único, incluso si falla el GET posterior.
+import {dmc} from '../dmc.mjs';
 import {createHash} from 'node:crypto';
 export function instruction(env,raw,kind){
   function check(v){if(!v)throw Error('Orden fuera de alcance');}
@@ -13,6 +14,10 @@ export function instruction(env,raw,kind){
     && order.pair===env.CERT_PAIR && order.scheduled===undefined);
   if(kind==='origin')check(order.origin===host.origin);
   else{
+    if(host.origin===dmc.origin){
+      check(order.url===(order.station==='FG1'?dmc.index:dmc.url));
+      if(order.station==='FG2')check(item.rule?.url===order.url && item.rule.institution===order.institution);
+    }
     const u=new URL(order.url);
     check(u.href===order.url && u.origin===host.origin && !u.username && !u.password && !u.hash && !u.search
       && ['FG1','FG2','FG3'].includes(order.station));

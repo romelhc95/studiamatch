@@ -184,7 +184,7 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
       assert.equal(out.changes.kind,kind);
       assert.equal(out.added,Number(added));
       if (native) {
-        assert.equal(out.changes.files.certificacion,4);
+        assert.equal(out.changes.files.certificacion,5);
         assert.equal(out.changes.files.antecedentes,4);
         assert.equal(out.changes.files.propuesta,3);
       }
@@ -249,7 +249,7 @@ test('certificación: pines independientes y forma exacta antes del transporte',
     .replace('68d17ce5c633860eddc2808ab10a5f6892252ea196b4093012211906a7087700',digest(env.CERT_NUEVA_URL))
     .replace('b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06',digest(env.CERT_NUEVA_PUBLICABLE));
   const lab=await import('data:text/javascript;base64,'+Buffer.from(text).toString('base64'));
-  assert.deepEqual(lab.source(env),{url:env.CERT_NUEVA_URL+'/rest/v1/studiamatch_version_certificacion?select=version&limit=2',key:env.CERT_NUEVA_PUBLICABLE});
+  assert.deepEqual(lab.source(env),{url:env.CERT_NUEVA_URL+'/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2',key:env.CERT_NUEVA_PUBLICABLE});
   for (const patch of [{CERT_NUEVA_URL:env.CERT_NUEVA_URL.replace('z','b')},{CERT_NUEVA_URL:env.CERT_NUEVA_URL+'/'},
     {CERT_NUEVA_PUBLICABLE:env.CERT_NUEVA_PUBLICABLE+'x'},{CERT_NUEVA_PUBLICABLE:''}]) {
     assert.throws(()=>lab.source({...env,...patch}));
@@ -257,7 +257,7 @@ test('certificación: pines independientes y forma exacta antes del transporte',
 });
 
 test('versión: GET limitado, dos coincidencias consecutivas, espera y cierre sin datos',async()=>{
-  const url='https://ensayo.invalid/rest/v1/studiamatch_version_certificacion?select=version&limit=2';
+  const url='https://ensayo.invalid/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2';
   const ok=JSON.stringify([{version:certificationVersion}]);
   let calls,clock;
   const run=responses=>{
@@ -282,7 +282,10 @@ test('versión: GET limitado, dos coincidencias consecutivas, espera y cierre si
   const old={text:'[{"version":"20261228023127"}]'};
   const profiles={text:'[{"version":"20261228031406"}]'};
   const pilot={text:'[{"version":"20261228144341"}]'};
-  assert.equal(await run([pilot,pilot]),4);
+  const transport={text:'[{"version":"20261229032727"}]'};
+  await assert.rejects(run([pilot,pilot]));
+  await assert.rejects(run([transport,transport]));
+  assert.equal(await run([{status:404},{status:503}]),4);
   await assert.rejects(run([{},pilot]));
   await assert.rejects(run(Array(6).fill(pilot)));
   await assert.rejects(run([old,old]));
@@ -296,7 +299,7 @@ test('versión: GET limitado, dos coincidencias consecutivas, espera y cierre si
   await assert.rejects(run(Array(6).fill(profiles)));
   await assert.rejects(confirm('20261228031406',{},()=>assert.fail()));
   await assert.rejects(run(Array(6).fill(pilot)));
-  assert.equal(calls,6);
+  assert.equal(calls,1);
   await assert.rejects(run([{},old]));
   assert.equal(calls,2);
   await assert.rejects(run([{},{status:503},old]));

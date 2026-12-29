@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {httpsGuard} from '../../db/free-nueva/contrato.mjs';
 
 // Solo en el clúster sin escucha del banco PG17. Nunca suministra claves.
-export function transition({sql,inspect,snapshot,stable,applyNext,https,denied,read}) {
+export function transition({sql,inspect,snapshot,stable,applyNext,https,canonical,denied,read}) {
   assert.equal(sql("SELECT current_database()='replay_lab' AND current_setting('listen_addresses')='' AND session_user='postgres'"),'t');
   const prior=snapshot(), pairs=stable();
-  assert.deepEqual(inspect().pending,[https.version]);
+  assert.deepEqual(inspect().pending,[https.version,canonical.version]);
   const text=read('db/certificacion/supabase/migrations/'+https.version+'_'+https.name+'.sql');
   const names=['panel','site','flow','approve','enrol'];
   const members=()=>sql("SELECT md5(string_agg(m::text,'|' ORDER BY oid)) FROM pg_auth_members m");
@@ -24,7 +24,7 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,denied,r
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
   const state=snapshot();
-  assert.equal(inspect(state).state,'exact');
+  assert.deepEqual(inspect(state),{state:'partial',count:8,pending:[canonical.version]});
   const verify=changes=>sql('BEGIN; SET LOCAL search_path=pg_catalog; '+changes+' SELECT '+httpsGuard+'; ROLLBACK;');
   assert.equal(verify(''),'t');
   assert.equal(verify('ALTER ROLE sm_cert_flow_client LOGIN;'),'f');
@@ -38,7 +38,39 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,denied,r
     denied('SET ROLE '+role+'; SELECT * FROM admin_privado.'+table,'42501');
   assert.throws(()=>applyNext(https));
   checkClaims(sql);
-  console.log('008 PG17 sin superusuario, rollback sin clientes, cinco NOLOGIN intactos, deriva de permisos e historial rechazada. Sin claves, API cerrada.');
+  console.log("008 PG17 sin superusuario, rollback sin clientes, cinco NOLOGIN intactos, deriva de permisos e historial rechazada. Sin claves, API cerrada.");
+  // Cinco entradas efímeras de ensayo, sin transmitir material al cliente ni abrir red.
+  sql(`BEGIN;
+    GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+    SET LOCAL ROLE sm_admin_reader;
+    INSERT INTO admin_privado.https_keys
+      SELECT s,sha256(uuid_send(gen_random_uuid())),now(),now()+interval '1 hour'
+      FROM unnest(ARRAY['enrol','panel','flow','site','approve']) s;
+    SET LOCAL ROLE NONE;
+    REVOKE sm_admin_reader FROM postgres GRANTED BY postgres;
+    COMMIT;`);
+  const slots=()=>sql('SELECT scope,xmin,ctid,starts,expires FROM admin_privado.https_keys ORDER BY scope');
+  const original=slots();
+  assert.equal(original.split('\n').length,5);
+  const migration=read('db/certificacion/supabase/migrations/'+canonical.version+'_'+canonical.name+'.sql');
+  denied('BEGIN; ALTER ROLE sm_cert_panel_client LOGIN;'+migration,'Se exige 008');
+  denied("BEGIN; UPDATE supabase_migrations.schema_migrations SET statements[1]='otro';"+migration,'Se exige 008');
+  applyNext(canonical,true,true);
+  assert.deepEqual(snapshot(),state);
+  assert.equal(slots(),original);
+  assert.equal(members(),closed);
+  applyNext(canonical,false,true);
+  assert.equal(inspect().state,'exact');
+  assert.equal(slots(),original);
+  assert.equal(members(),closed);
+  assert.equal(stable(),pairs);
+  assert.equal(verify(''),'t');
+  assert.equal(verify('GRANT SELECT ON public.studiamatch_esquema_certificacion TO authenticated;'),'f');
+  assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),canonical.version);
+  assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
+  assert.throws(()=>applyNext(canonical));
+  checkClaims(sql);
+  console.log('009 PG17 sobre 008, rollback, inventario, historial, 28 pares idénticos y cinco NOLOGIN. Cinco filas HTTPS con xmin/ctid y plazos intactos.');
 }
 
 // El CI sin TCP ejercita el mismo predicado privado de 008 sin sustituir el control TLS.
