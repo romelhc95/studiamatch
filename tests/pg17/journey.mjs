@@ -15,7 +15,7 @@ import {panelResult} from '../../admin/cloudflare/panel.mjs';
 import {publication,fingerprint} from '../../scripts/certificacion/publication.mjs';
 
 const project='qulwlgpjoqkkwzinqsjh';
-const version='20261228144341';
+const version='20261229032727';
 const now=()=>Math.floor(Date.now()/1000);
 const key=randomBytes(32).toString('hex');
 const sign=text=>createHmac('sha256',key).update(text).digest('hex');

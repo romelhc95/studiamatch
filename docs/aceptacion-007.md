@@ -1,6 +1,6 @@
 # Protocolo de aceptación · Portal y certificación 007
 
-Aplicar a una única copia del candidato. Iniciar con PG17 desechable, las seis migraciones exactas, 28 perfiles de prueba inactivos y el recibo anterior. Instalar 007 y comprobar las 26 tablas con RLS forzada. Usar datos sintéticos, reloj simulado solo para las rondas, dos sesiones aisladas y un visitante separado. Los puertos de Auth, cuota, lectura web, enriquecimiento y correo se prueban con dobles. Nunca usar el ensayo con una base de servicio.
+Aplicar a una única copia del candidato. Iniciar con PG17 desechable, las seis migraciones exactas, 28 perfiles de prueba inactivos y el recibo anterior. Instalar 007 y comprobar las 26 tablas con RLS forzada. Instalar 008 antes de conectar los servicios. Exigir 28 tablas protegidas y verificar los cinco ámbitos según [transporte 008](servicios-007.md#transporte-008). Usar datos sintéticos, reloj simulado solo para las rondas, dos sesiones aisladas y un visitante separado. Los puertos de Auth, cuota, lectura web, enriquecimiento y correo se prueban con dobles. Nunca usar el ensayo con una base de servicio.
 
 Registrar por caso la versión de código, resultado HTTP, estado leído de nuevo en PG, eventos y capturas saneadas. En los rechazos comprobar también la ausencia de efectos. Esta lista define las comprobaciones para QA. El informe de cada ejecución indica la cobertura efectiva.
 

@@ -1,6 +1,6 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { createHash } from 'node:crypto';
-import { database,project } from './postgres.mjs';
+import { database,project } from './https.mjs';
 import { certificationTarget } from '../../../admin/cloudflare/targets.mjs';
 import { invitations } from '../invitations.mjs';
 
@@ -30,6 +30,7 @@ function enrol(env){
 
 // Solo servicio privado de alta. La capacidad de envío no se entrega a Admin.
 export default class Enrol extends WorkerEntrypoint {
+  databaseReady(){return database(this.env,'enrol').ready();}
   async ready(){
     const {db,api}=enrol(this.env);
     api.deadline(1);

@@ -184,7 +184,7 @@ test('Git aislado: PR y push distinguen antecedentes, código, documentación, B
       assert.equal(out.changes.kind,kind);
       assert.equal(out.added,Number(added));
       if (native) {
-        assert.equal(out.changes.files.certificacion,3);
+        assert.equal(out.changes.files.certificacion,4);
         assert.equal(out.changes.files.antecedentes,4);
         assert.equal(out.changes.files.propuesta,3);
       }
@@ -281,17 +281,21 @@ test('versión: GET limitado, dos coincidencias consecutivas, espera y cierre si
   assert.equal(await run([]),2);
   const old={text:'[{"version":"20261228023127"}]'};
   const profiles={text:'[{"version":"20261228031406"}]'};
-  assert.equal(await run([old,old]),4);
-  assert.equal(await run([old,profiles]),4);
+  const pilot={text:'[{"version":"20261228144341"}]'};
+  assert.equal(await run([pilot,pilot]),4);
+  await assert.rejects(run([{},pilot]));
+  await assert.rejects(run(Array(6).fill(pilot)));
+  await assert.rejects(run([old,old]));
+  await assert.rejects(run([old,profiles]));
   const flow={text:'[{"version":"20261228045454"}]'};
-  assert.equal(await run([old,profiles,flow]),5);
+  await assert.rejects(run([old,profiles,flow]));
   await assert.rejects(run([flow,profiles]));
   await assert.rejects(run(Array(6).fill(flow)));
   await assert.rejects(run([profiles,old]));
   await assert.rejects(run([{},profiles]));
   await assert.rejects(run(Array(6).fill(profiles)));
   await assert.rejects(confirm('20261228031406',{},()=>assert.fail()));
-  await assert.rejects(run(Array(6).fill(old)));
+  await assert.rejects(run(Array(6).fill(pilot)));
   assert.equal(calls,6);
   await assert.rejects(run([{},old]));
   assert.equal(calls,2);

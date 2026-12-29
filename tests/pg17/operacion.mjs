@@ -6,7 +6,7 @@ import {adminBank} from './pilot-admin.mjs';
 import {pilotSQL} from '../../db/free-nueva/conciliar.mjs';
 import {pairSQL as act,firstReservationSQL,identifyOwnerSQL} from '../../db/free-nueva/contrato.mjs';
 import {inventorySQL} from '../../db/free-nueva/perfiles.mjs';
-export async function testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,receiptSQL}) {
+export async function testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,receiptSQL}) {
 const bench=(body,ts=['institutions','institution_profiles','flow_control','flow_batch'])=>`BEGIN;
  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
  SET LOCAL ROLE sm_catalog_owner;
@@ -79,7 +79,7 @@ const check=expected=>{
   assert.equal(rest,stable(false));
   assert.equal(digest,pair(id));
   assert.equal(sql(`SELECT count(*),bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class WHERE relkind='r'
-    AND relnamespace IN ('catalogo_privado'::regnamespace,'admin_privado'::regnamespace);`),'26|t');
+    AND relnamespace IN ('catalogo_privado'::regnamespace,'admin_privado'::regnamespace);`),'28|t');
   assert.equal(snapshot().layout.privateAccess,false);
   assert.equal(sql("SELECT count(*) FROM pg_policy WHERE polrelid IN ('catalogo_privado.institutions'::regclass,'catalogo_privado.institution_profiles'::regclass,'catalogo_privado.pair_event'::regclass) AND polcmd<>'r' AND polname<>'cert_lock'"),'0');
   assert.equal(sql("SELECT count(*) FROM catalogo_privado.flow_control UNION ALL SELECT count(*) FROM catalogo_privado.flow_batch UNION ALL SELECT count(*) FROM catalogo_privado.courses;"),'0\n0\n0');
@@ -90,6 +90,8 @@ assert.equal(inventory(),baseInventory);
 assert.equal(stable(),old);
 assert.equal(sql(receiptSQL(pin)),receipt006);
 applyNext(pilot,false,true);
+await (await import('./clientes.mjs')).clients(sql,inspect,sql(witness));
+await (await import('./https.mjs')).transition({sql,inspect,snapshot,stable,applyNext,https,denied,read});
 await (await import('./first-race.mjs')).firstRace('replay_lab',witness,first);
 const identify=subject=>`BEGIN; SET LOCAL sm.expected_target='${sql(witness)}';
  SET LOCAL sm.owner_request='${JSON.stringify({subject,workName:first.workName})}';
@@ -102,7 +104,7 @@ const changed=snapshot();
 changed.layout.serviceScope=false;
 assert.throws(()=>inspect(changed));
 assert.equal(inspect().state,'exact');
-assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),pilot.version);
+assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
 assert.equal(JSON.parse(sql(receiptSQL(pin))).verified,false);
 assert.throws(()=>applyNext(pilot));
 denied(act,'Orden no acreditada');

@@ -121,7 +121,7 @@ BEGIN
       EXIT;
     END IF;
     -- La unicidad de orden y aprobación se exige al insertar el evento, en la misma transacción.
-    IF act='alta' AND (SELECT version FROM public.studiamatch_version_certificacion)='20261228144341' THEN RAISE EXCEPTION 'Se exige invitación'; END IF;
+    IF act='alta' AND (SELECT version FROM public.studiamatch_version_certificacion) IN ('20261228144341','20261229032727') THEN RAISE EXCEPTION 'Se exige invitación'; END IF;
     IF act='alta' AND EXISTS(SELECT FROM admin_privado.memberships WHERE user_id=who)
       THEN RAISE EXCEPTION 'Orden consumida o membresía previa'; END IF;
     GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;

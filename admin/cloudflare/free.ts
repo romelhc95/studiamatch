@@ -149,7 +149,7 @@ type Current = () => boolean;
 
 // Names and arguments come exclusively from the role and queue readers.
 async function signedOperation(settings: Config, transport: Transport, auth: Auth,
-  subject: string, current: Current, operation: typeof roleName | QueueOperation | 'admin_update_course', args: object = {}, proof?: (hash: string) => void) {
+  subject: string, current: Current, operation: typeof roleName | QueueOperation | 'admin_update_course', args: object = {}, proof?: (hash: string, token: string) => void) {
   if (!current()) return null;
   if (!subjectId.test(subject) || Date.now() >= settings.expires) return null;
   const { data, error } = await auth.getSession();
@@ -196,7 +196,7 @@ async function signedOperation(settings: Config, transport: Transport, auth: Aut
   if (response.status !== 200 || response.redirected) return null;
   const body: unknown = await response.json();
   if (proof && operation === roleName && (body === 'admin'||body==='user')) {
-    proof(await digest(['studiamatch-admin-rpc-payload-v1', ...endpoint, operation, ...actor, payload].join('\n')));
+    proof(await digest(['studiamatch-admin-rpc-payload-v1', ...endpoint, operation, ...actor, payload].join('\n')), session.access_token);
   }
   return current() && Date.now() < settings.expires && Date.now() < session.expires_at * 1000 ? body : null;
 }
@@ -321,7 +321,7 @@ type Editorial = {
   ttl?:number;
   deadline?: (ttl:number)=>Promise<{authority:string;expires:number}>;
   decisions?: DecisionPort;
-  command?: (body: string, signature: string) => Promise<unknown>;
+  command?: (body: string, signature: string, context: {token:string;subject:string;session:string}) => Promise<unknown>;
   privateDetail: (display: unknown, controls: string) => Response | Promise<Response>;
   pendingContacts?: (project: string, subject: string) => Promise<unknown>;
 };
@@ -339,17 +339,20 @@ export function createCertificationAccess(env: Settings, injected?: Transport, o
       const execute = async (operation: string, args: object, write = false) => {
         if (!editor.command || !current()) return null;
         if (write && await checkQuota(settings,{kind:'rpc-write',subject}) !== true) return null;
-        let roleProof: string | undefined;
+        let roleProof: string | undefined, verifiedToken: string | undefined;
         const role = await signedOperation(settings, transport, auth, subject, current, roleName, {},
-          hash => { roleProof = hash; });
+          (hash, token) => { roleProof = hash; verifiedToken = token; });
         if (role!==memberRole || (role==='user' && (['contacts','manage','settings','quality'].includes(operation)
           || (operation==='decision' && ((args as {inspect?:string}).inspect==='withdraw'
-            || (args as {confirm?:{action?:string}}).confirm?.action==='withdraw')))) || !roleProof || !current()) return null;
+            || (args as {confirm?:{action?:string}}).confirm?.action==='withdraw')))) || !roleProof || !verifiedToken || !current()) return null;
+        const part = verifiedToken.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
+        const session = JSON.parse(atob(part)).session_id;
+        if (typeof session !== 'string' || !subjectId.test(session)) return null;
         const body = JSON.stringify({project:target.project, actor:subject, keyId:settings.keyId,
-          id:crypto.randomUUID(), roleProof, operation, args});
+          id:crypto.randomUUID(), roleProof, sessionProof:await digest(session), operation, args});
         const signature = await hmac(settings.signing,'studiamatch-panel-v1\n'+body);
         if (!current() || Date.now() >= settings.expires) return null;
-        const data = await editor.command(body,signature);
+        const data = await editor.command(body,signature,{token:verifiedToken,subject,session});
         return current() && Date.now() < settings.expires ? data : null;
       };
       const own = editor.command ? await execute('identity',{}) as {alias?:unknown}|null : null;

@@ -12,7 +12,7 @@ const exact = (object, keys) => !!object && Object.keys(object).length === keys.
 const deny = status => new Response(null, { status, headers: privateHeaders });
 const requireValid = ok => { if (!ok) throw new Error(); };
 
-const version='20261228144341';
+const version='20261229032727';
 function enabledFor(env,recovery){
   if(env.CERT_PANEL_VERSION!==version)return false;
   if(recovery)return true;
