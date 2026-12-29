@@ -110,6 +110,17 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
     assert.equal((await call('settings',{station:'FG2',action:'engine',sealed,reason:'Custodia verificada'})).committed,true);
     assert(!JSON.stringify(await call('manage',{action:'overview'})).includes(sealed.cipher));
   }
+  // Evidencia del único banco aislado. Antes de informar, enlazar el recibo persistido
+  // con la estación, lote, intento y resultado de esta ejecución.
+  function receipt(order,status,join,where){
+    assert.equal(sql(`SELECT count(*) FROM catalogo_privado.flow_receipt r
+      JOIN catalogo_privado.flow_batch b USING(batch,station,institution_id)
+      JOIN catalogo_privado.flow_attempt a USING(batch,item,attempt)
+      JOIN catalogo_privado.${join} ON x.batch=r.batch AND x.item=r.item
+      WHERE b.phase='done' AND r.outcome='recorded' AND a.status=${status}
+        AND r.station=${literal(order.station)} AND r.batch=${literal(order.job)}
+        AND r.institution_id=${literal(id)} AND ${where}`),'1');
+  }
   const begin=job('FG1');
   const start=new Date(Date.now()+864000000).toISOString().slice(0,10);
   const page={url:origin+'/curso/','@type':'Course',startDate:start,about:'ensayo',name:'Recibido',courseMode:'online',description:'Duración de 4 horas',
@@ -142,6 +153,8 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   await assert.rejects(auth.approve(approval));
   const course=randomUUID(),category=randomUUID();
   assert.deepEqual(candidates,[page.url]);
+  receipt(begin,200,'source_proposal x',`x.source_id=${literal(proposal)} AND x.approval_id=${literal(approval.approval)}`);
+  console.log('LAB-PG17 FG1 recibo verificado');
   const capture={...job('FG2'),source:proposal,url:candidates[0]};
   const harvester=courseReader({course,category,category_name:'Ensayo',edition:'1',slug:'curso',institution:id,
     topic:page.about,url:capture.url,zone:'America/Lima',authority:'Ensayo'});
@@ -176,6 +189,9 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   assert.equal(reads,2);
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.stage_result WHERE done'),'3');
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.decision'),'0');
+  receipt(capture,200,'intake x',`x.capture_id=${literal(stored.capture)} AND x.source_id=${literal(proposal)}
+    AND (SELECT count(*) FROM catalogo_privado.stage_result WHERE capture_id=x.capture_id AND done)=3`);
+  console.log('LAB-PG17 FG2 recibo verificado');
   console.log('007 FG1 origen exacto, segundo actor, FG2 tres etapas y 1 curso pendiente sin decisión');
   const second=randomUUID();
   const enrol=(action,data)=>as('enrol').query('SELECT catalogo_privado.enrol($1,$2::jsonb) AS value',
@@ -553,7 +569,9 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   console.log('007 FG3 rechaza clasificación ausente, alterada o ambigua y 200 con captura ajena');
   assert.equal((await site.current(newer)).monitor.matched,true);
   assert.equal((await get(service)).status,503);
-  await runStation(flow,monitor,{...tx(404),verify});
+  const observed=await runStation(flow,monitor,{...tx(404),verify});
+  receipt(monitor,404,'observation x',`x.round_id=r.round_id AND x.round_id=${literal(observed.round)}
+    AND x.purpose='monitor' AND x.status=404 AND NOT x.source_down AND x.source_id=${literal(proposal)}`);
   assert.equal(await site.current(newer),null);
   assert.equal((await get(service)).status,503);
   assert.deepEqual(await client(),[sister]);
@@ -572,6 +590,7 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   assert.equal((await call('quality',{course,version:4,value:'archive',reason:'Archivo tras retirar'})).committed,true);
   assert.equal((await call('admin_get_course_queue_filtered',{})).length,1);
   assert.deepEqual(await client(),[sister]);
+  console.log('LAB-PG17 FG3 recibo verificado');
   console.log('007 Worker dinámico y dos fichas, relectura al publicar, conserva la otra tras FG3 y retiro');
   console.log('007 solicitudes 1/2, bandeja privada y retirada, FG3 404 oculta y bloquea contacto');
 }

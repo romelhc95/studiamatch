@@ -31,7 +31,7 @@ const read = path => readFileSync('../../'+path, 'utf8');
 const files = readdirSync('../../db',{recursive:true}).filter(p=>lstatSync('../../db/'+p).isFile()).map(p=>'db/'+p);
 const base = 'db/free-nueva/';
 const versions = inspectBundle(files,read);
-assert.equal(versions.length,8);
+assert.equal(versions.length,9);
 const file = row => nativeRoot + 'migrations/' + row.version + '_' + row.name + '.sql';
 assert.deepEqual(plan(files,read),JSON.parse(read('db/migraciones.json')).migrations);
 for (const path of files.filter(bundlePath)) {
@@ -107,6 +107,10 @@ const observation = `
       'inventory',CASE WHEN count(*)>=7 THEN ${inventorySQL} END, 'serviceScope',CASE WHEN count(*)=28 THEN ${httpsScope} WHEN count(*)=26 THEN ${serviceScope} END,
       'tables',count(*),'forced',count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity),
       'admin',(SELECT data FROM admin),
+      'anonSchemaMarker',EXISTS (SELECT FROM pg_class m WHERE m.oid=to_regclass('public.studiamatch_esquema_certificacion')
+        AND has_table_privilege('anon',m.oid,'SELECT')
+        AND NOT EXISTS (SELECT FROM aclexplode(m.relacl) a WHERE a.grantee<>m.relowner AND
+          (a.grantee<>'anon'::regrole OR a.privilege_type<>'SELECT' OR a.is_grantable))),
       'anonMarker',EXISTS (SELECT FROM pg_class m WHERE m.oid=to_regclass('public.studiamatch_version_certificacion')
         AND has_table_privilege('anon',m.oid,'SELECT')
         AND NOT EXISTS (SELECT FROM aclexplode(m.relacl) a WHERE a.grantee<>m.relowner AND
@@ -304,7 +308,7 @@ function copy002(name) {
   assert.deepEqual(snapshot(),exact);
 }
 copy002('version_lab');
-const [marker,privateVersion,flow,pilot,https]=versions.slice(3);
+const [marker,privateVersion,flow,pilot,https,canonical]=versions.slice(3);
 const initial=observe();
 applyNext(marker,true);
 assert.equal(observe(),initial);
@@ -319,7 +323,7 @@ assert.deepEqual(snapshot(),exact);
 applyNext(marker);
 const ready=snapshot();
 assert.deepEqual(ready.history.slice(0,3),exact.history);
-assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version,flow.version,pilot.version,https.version]});
+assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version,flow.version,pilot.version,https.version,canonical.version]});
 assert.deepEqual(ready.layout.admin,exact.layout.admin);
 assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
   SELECT version FROM public.studiamatch_version_certificacion;
@@ -334,7 +338,7 @@ assert.equal(sql(`SELECT has_table_privilege('anon','public.studiamatch_version_
 denied('SET ROLE authenticated; SELECT * FROM public.studiamatch_version_certificacion;','42501');
 const committed=observe();
 assert.throws(()=>applyNext(marker));
-assert.deepEqual(inspect().pending,[privateVersion.version,flow.version,pilot.version,https.version]);
+assert.deepEqual(inspect().pending,[privateVersion.version,flow.version,pilot.version,https.version,canonical.version]);
 assert.equal(observe(),committed);
 assert.throws(()=>inspect(modified('REVOKE SELECT ON public.studiamatch_version_certificacion FROM anon;',false)));
 assert.throws(()=>inspect(modified(`CREATE OR REPLACE VIEW public.studiamatch_version_certificacion
@@ -345,15 +349,15 @@ applyNext(privateVersion,true);
 assert.deepEqual(snapshot(),ready);
 applyNext(privateVersion);
 const template005=snapshot();
-assert.deepEqual(inspect(),{state:'partial',count:5,pending:[flow.version,pilot.version,https.version]});
+assert.deepEqual(inspect(),{state:'partial',count:5,pending:[flow.version,pilot.version,https.version,canonical.version]});
 applyNext(flow);
 const template006=snapshot();
-assert.deepEqual(inspect().pending,[pilot.version,https.version]);
+assert.deepEqual(inspect().pending,[pilot.version,https.version,canonical.version]);
 copy002('replay_lab');
 applyNext(marker,false,true);
 const registered=snapshot();
 assert.equal(registered.history[3].bytes,3838);
-assert.deepEqual(inspect(registered).pending,[privateVersion.version,flow.version,pilot.version,https.version]);
+assert.deepEqual(inspect(registered).pending,[privateVersion.version,flow.version,pilot.version,https.version,canonical.version]);
 for (const patch of [{bytes:3839},{sha256:sha(read(file(marker)).slice(0,-1))},{statements:2}]) {
   const obs=structuredClone(registered);
   Object.assign(obs.history[3],patch);
@@ -397,7 +401,7 @@ assert.equal(observe(),frozen005);
 applyNext(flow,true);
 assert.equal(counters(),'2');
 assert.equal(observe(),frozen005);
-assert.deepEqual(inspect().pending,[flow.version,pilot.version,https.version]);
+assert.deepEqual(inspect().pending,[flow.version,pilot.version,https.version,canonical.version]);
 const early=profileCut();
 denied(privateSQL(early,sha(early)),'Carga privada rechazada');
 assert.equal(JSON.parse(sql(receiptSQL(sha(early)))).verified,false);
@@ -441,7 +445,7 @@ fields(241);
 console.log('OK contadores privados, deriva y dependencia rechazadas, rollback conserva ambos y 006 deja 241 campos');
 assert.deepEqual(installed.history.slice(0,4),registered.history);
 assert.deepEqual(installed.layout,template006.layout);
-assert.deepEqual(inspect(),{state:'partial',count:6,pending:[pilot.version,https.version]});
+assert.deepEqual(inspect(),{state:'partial',count:6,pending:[pilot.version,https.version,canonical.version]});
 assert.throws(()=>applyNext(privateVersion));
 assert.throws(()=>applyNext(flow));
 assert.equal(sql(`SELECT count(*) FROM pg_proc p CROSS JOIN pg_roles r
@@ -474,14 +478,16 @@ await import('./ca4.mjs');
 assert.deepEqual(snapshot(),installed);
 
 // El corte se genera exclusivamente en PG17 con material ficticio y UUID estables.
-function profileCut(label='Perfil') {
+function profileCut(label='Perfil',dmc=false) {
   return sql(`WITH src AS (SELECT n,md5('laboratorio'||n)::uuid id FROM generate_series(1,28) n)
     SELECT jsonb_build_object(
-      'institutions',jsonb_agg(jsonb_build_object('id',id,'name','${label} '||n,'slug','ejemplo-'||n,
-        'website_url','https://ejemplo.invalid/'||n) ORDER BY id),
+      'institutions',jsonb_agg(jsonb_build_object('id',id,'name','${label} '||n,'slug',CASE WHEN ${dmc} AND n=3 THEN 'dmc' ELSE 'ejemplo-'||n END,
+        'website_url',CASE WHEN ${dmc} AND n=3 THEN 'https://dmc.pe/' ELSE 'https://ejemplo.invalid/'||n END) ORDER BY id),
       'profiles',jsonb_agg(jsonb_build_object(
         'institution_id',id,'site_type','ensayo','discovery_mode','manual',
-        'seed_urls',CASE WHEN n<=19 THEN (SELECT jsonb_agg('https://ejemplo.invalid/'||n||'/'||k ORDER BY k)
+        'seed_urls',CASE WHEN ${dmc} AND n=3 THEN
+          '["https://dmc.pe/uno","https://dmc.pe/categoria-producto/cursos/","https://dmc.pe/dos","https://dmc.pe/tres"]'::jsonb
+          WHEN n<=19 THEN (SELECT jsonb_agg('https://ejemplo.invalid/'||n||'/'||k ORDER BY k)
           FROM generate_series(1,50) k) ELSE '[]'::jsonb END,
         'exclusion_patterns',CASE WHEN n%2=0 THEN '[]'::jsonb ELSE '{"ruta":[]}'::jsonb END,
         'catalog_url_patterns','[]'::jsonb,'catalog_link_selector',CASE WHEN n>24 THEN '.ejemplo' END,
@@ -496,9 +502,9 @@ function profileCut(label='Perfil') {
         'url_type_rules','[]'::jsonb) ORDER BY id)) FROM src;`);
 }
 // Corte canónico exclusivamente sintético, independiente del lote de destino.
-const raw=profileCut();
-assert.equal(Buffer.byteLength(raw),61520);
-assert.equal(sha(raw),'283045ddb91ba66d2451350aa662adc80de3d903bc1b924bd6db55ade85e0c16');
+const raw=profileCut('Perfil',true);
+assert.equal(Buffer.byteLength(early),61520);
+assert.equal(sha(early),'283045ddb91ba66d2451350aa662adc80de3d903bc1b924bd6db55ade85e0c16');
 const synthetic=JSON.parse(raw);
 assert.ok(synthetic.institutions.every(i=>Object.keys(i).length===4));
 assert.ok(synthetic.profiles.every(p=>Object.keys(p).length===25));
@@ -577,7 +583,7 @@ assert.equal(sql(`SELECT count(*) FILTER(WHERE field_selectors#>>'{price,transfo
 const unchanged=physical();
 sql(loadOnce);
 assert.equal(physical(),unchanged);
-const conflict=profileCut('Diferente');
+const conflict=profileCut('Diferente',true);
 assert.equal(proof(sha(conflict)).verified,false);
 denied(privateSQL(conflict,sha(conflict)),'Carga privada rechazada');
 assert.equal(physical(),unchanged);
@@ -873,4 +879,4 @@ console.log('OK dos pasadas, mismas filas/xmin/ctid, conflicto bloqueado, 0 edic
 
 // 007 añade cinco grupos NOLOGIN al clúster. Ejecutar después de comprobar la inmutabilidad de la base hermana.
 database='replay_lab';
-await (await import('./operacion.mjs')).testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,modified,pin,pilot,https,receiptSQL,physical,unchanged});
+await (await import('./operacion.mjs')).testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,modified,pin,pilot,https,canonical,receiptSQL,physical,unchanged});

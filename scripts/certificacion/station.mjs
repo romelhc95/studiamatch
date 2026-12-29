@@ -35,7 +35,7 @@ export async function runStation(port,order,{read,harvester,verify,approveRun,di
     const body=Buffer.concat(chunks);
     data.raw=hash(body);
     if(station==='FG1') {
-      candidates=await discover(body,ctx);
+      candidates=await discover(body,ctx,url);
       check(Array.isArray(candidates) && candidates.length>0 && candidates.every(u=>{
         const parsed=new URL(u);
         return parsed.origin===ctx.origin && !parsed.username && !parsed.password && !parsed.hash;

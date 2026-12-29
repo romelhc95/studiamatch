@@ -23,13 +23,13 @@ try{
   symlinkSync(resolve('web'),join(root,'web'),'dir');
   run('admin/cloudflare/compilar-previa.cjs',resolve('web'),'admin/cloudflare');
   run(services+'/build.mjs',pack);
-  const entries=['admin','approve','custody','enrol','flow','panel','site'].map(name=>name+'.mjs');
+  const entries=['admin','approve','custody','enrol','flow','manual','panel','site'].map(name=>name+'.mjs');
   assert.deepEqual(readdirSync(pack).sort(),entries);
   for(const name of entries)run('--check',join(pack,name));
   // Node carga los ESM finales. Solo el módulo propio del runtime se sustituye.
   register('data:text/javascript,'+encodeURIComponent(`
     export function resolve(id,context,next) {
-      if(id==='cloudflare:workers') return {shortCircuit:true,url:'data:text/javascript,export class WorkerEntrypoint {}'};
+      if(id==='cloudflare:workers') return {shortCircuit:true,url:'data:text/javascript,export class WorkerEntrypoint {} export class WorkflowEntrypoint {constructor(ctx,env){this.env=env}}'};
       return next(id,context);
     }
   `));
@@ -40,7 +40,10 @@ try{
     assert.equal(typeof mod.default.prototype.databaseReady,'function',entry);
     assert.ok(!('fetch' in mod.default.prototype),entry+' solo admite RPC');
   }
-  console.log('Siete módulos de certificación compilados y verificados');
+  const {Manual}=await import(pathToFileURL(join(pack,'manual.mjs')));
+  const {testManual}=await import('./manual.mjs');
+  await testManual(Manual);
+  console.log('Ocho módulos de certificación compilados y verificados, incluido el conductor privado');
 }finally{
   rmSync(root,{recursive:true,force:true});
 }

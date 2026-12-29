@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { guard,inventorySQL } from './perfiles.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const [,,pilot,https]=JSON.parse(read('manifiesto.json')).native.migrations;
+const [,,pilot,https,canonical]=JSON.parse(read('manifiesto.json')).native.migrations;
 const {version,name,sha256}=pilot;
 const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
 const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
@@ -27,6 +27,8 @@ export const serviceScope = `(SELECT count(*)=5 AND bool_and(
  FROM pg_roles r WHERE r.rolname IN ('sm_cert_site','sm_cert_panel','sm_cert_flow','sm_cert_approve','sm_cert_enrol'))`;
 const history008=history.replace("'"+version+"')","'"+version+"','"+https.version+"')")
   .replace(/'\]\s*$/, "', '"+https.version+':'+https.name+':1:'+https.sha256+"']");
+const history009=history008.replace("'"+https.version+"')","'"+https.version+"','"+canonical.version+"')")
+  .replace(/'\]\s*$/, "', '"+canonical.version+':'+canonical.name+':1:'+canonical.sha256+"']");
 export const httpsScope = `(${serviceScope} AND (SELECT count(*)=5 AND bool_and(
   (SELECT count(*)=1 AND bool_and(grantor=10 AND member='postgres'::regrole AND admin_option AND NOT inherit_option AND NOT set_option)
    FROM pg_auth_members WHERE roleid=r.oid))
@@ -36,8 +38,11 @@ export const httpsScope = `(${serviceScope} AND (SELECT count(*)=5 AND bool_and(
    AND (SELECT count(*)=1 AND bool_and(grantor=10 AND member='postgres'::regrole AND admin_option AND NOT set_option AND NOT inherit_option)
         FROM pg_auth_members WHERE roleid=r.oid)),true)
  FROM pg_roles r WHERE rolname IN ('sm_cert_enrol_client','sm_cert_panel_client','sm_cert_site_client','sm_cert_flow_client','sm_cert_approve_client')))`;
-export const httpsGuard = `(${httpsScope} AND ${inventorySQL}='1196d69664d19d57eeb371156aa19eb2e38ca76b575615a4d3d53670a7ac3402' AND ${history008}
+const guard008 = `(${httpsScope} AND ${inventorySQL}='1196d69664d19d57eeb371156aa19eb2e38ca76b575615a4d3d53670a7ac3402' AND ${history008}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+const guard009 = `(${httpsScope} AND ${inventorySQL}='1774205611ef40fd90f602f389e7f69497733f33d5ffdf5668ae4c3fdbf3f4cf' AND ${history009}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+export const httpsGuard = `(${guard008} OR ${guard009})`;
 const guard007 = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${version}')`;
 export const pilotGuard = `(${guard007} OR ${httpsGuard})`;

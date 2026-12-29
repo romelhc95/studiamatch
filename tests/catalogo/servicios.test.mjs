@@ -4,7 +4,7 @@ import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {certificationTarget} from '../../admin/cloudflare/targets.mjs';
 import {database as strict,version,project} from '../../scripts/certificacion/services/https.mjs';
-import {certificationVersion} from '../../db/free-nueva.mjs';
+import {certificationVersion,transportVersion} from '../../db/free-nueva.mjs';
 import {panelPort,enrolPort,sitePort} from '../../scripts/certificacion/ports.mjs';
 
 const source=new URL('../../scripts/certificacion/services/https.mjs',import.meta.url);
@@ -33,7 +33,8 @@ test('008 montaje limitado, cierre sin credenciales y sin transporte alternativo
   let calls=0;
   mock(t,()=>{calls++;throw Error();});
   const e=config('site');
-  assert.equal(version,certificationVersion);
+  assert.equal(version,transportVersion);
+  assert.notEqual(version,certificationVersion);
   assert.throws(()=>strict(e,'site'));
   for(const patch of [{CERT_SERVICE:'flow'},{CERT_VERSION:'20261228144341'},{CERT_HTTPS_KEY:null},
     {CERT_AUTH_PUBLICABLE:''},{CERT_DB_WITNESS:''},{CERT_DB_POLICY:{}},{CERT_HYPERDRIVE_SITE:{}},

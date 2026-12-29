@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { pilotVersion, certificationVersion } from '../../db/free-nueva.mjs';
+import { certificationVersion } from '../../db/free-nueva.mjs';
 import { pushVersion } from './migraciones.mjs';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -16,14 +16,14 @@ export function source(env) {
     sha(origin)==='68d17ce5c633860eddc2808ab10a5f6892252ea196b4093012211906a7087700');
   check(typeof key === 'string' && /^sb_publishable_[a-zA-Z0-9_-]{20,}$/.test(key) &&
     sha(key)==='b24a3c274aeda22f0819612e26763a330757175e91d2d2363a93b5aed9f8ca06');
-  return {url:origin+'/rest/v1/studiamatch_version_certificacion?select=version&limit=2',key};
+  return {url:origin+'/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2',key};
 }
 
 // La espera solo cubre la propagación inicial de la vista. Dos respuestas completas consecutivas.
 export async function confirm(version,{url,key},send,wait=pause,now=()=>performance.now()) {
   check(version===certificationVersion);
   const until=now()+50000;
-  let matches=0, latest=pilotVersion;
+  let matches=0;
   for (let attempt=1; attempt<=6; attempt++) {
     const remaining=Math.floor(until-now());
     check(remaining>0);
@@ -50,11 +50,8 @@ export async function confirm(version,{url,key},send,wait=pause,now=()=>performa
       const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
       const row=/^[ \r\n\t]*\[[ \r\n\t]*\{[ \r\n\t]*"version"[ \r\n\t]*:[ \r\n\t]*"(\d{14})"[ \r\n\t]*\}[ \r\n\t]*\][ \r\n\t]*$/.exec(text);
       check(row && !signal.aborted && now()<until);
-      check([pilotVersion,version].includes(row[1]) && row[1]>=latest);
-      latest=row[1];
-      if (latest===version) {
-        if (++matches===2) return attempt;
-      }
+      check(row[1]===version);
+      if (++matches===2) return attempt;
     }
     if (attempt<6) await wait(matches ? 1000 : 5000);
   }

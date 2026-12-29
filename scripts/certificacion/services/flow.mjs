@@ -1,3 +1,4 @@
+import {EvidenceError} from '../dmc.mjs';
 import {WorkerEntrypoint} from 'cloudflare:workers';
 import {flowPort} from '../ports.mjs';
 import {runStation} from '../station.mjs';
@@ -21,6 +22,10 @@ export default class Flow extends WorkerEntrypoint {
         instruction(env,raw,'run');
         return fetch(url,options);
       }
+    }).catch(error=>{
+      // La admisión previa puede haber consumido el lote. Nunca simular un recibo.
+      if(error instanceof EvidenceError)return {job:order.job,blocked:error.message};
+      throw error;
     });
   }
 }
