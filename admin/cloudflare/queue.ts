@@ -12,6 +12,7 @@ type Page = { ids: string[]; end: Cursor; more: boolean };
 type Filters = { editorial: string; quality: string; institution: string };
 type Navigation = {
   institutions: Institution[];
+  issues?: {label:string;source:string}[];
   filters: Filters;
   pages: Page[];
   total: number;
@@ -201,7 +202,20 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       }
     }
   }
-  if (!institutions) institutions = facets(await read('admin_get_course_queue_facets', {}));
+  let issues=previous?.issues;
+  if (!institutions) {
+    const result=await read('admin_get_course_queue_facets', {});
+    institutions=facets(result);
+    const reasons=new Map([['identity','identidad de la ficha'],['date','fecha de inicio'],['schedule','horario'],
+      ['classification','categoría'],['evidence','evidencia de origen']]);
+    const entries=row(result).issues ?? [];
+    check(Array.isArray(entries) && entries.length<=6);
+    issues=entries.map(item=>{
+      check(text(item?.institution) && reasons.has(item.reason) &&
+        typeof item.source==='string' && item.source.length<=2048);
+      return {label:item.institution+' · Revisa '+reasons.get(item.reason),source:item.source};
+    });
+  }
   const args = {
     p_editorial_status: filters.editorial || null, p_quality_status: filters.quality || null,
     p_institution_slug: filters.institution ? institutions[Number(filters.institution)].slug : null,
@@ -236,8 +250,8 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       continue;
     }
     return {
-      state: { institutions, filters, pages: page.pages, total, recovered },
-      view: { items, filters, notice, canDraft: !!save, canDecide: !!save && !!decisions, institutions: institutions.map(i => i.name), total, more,
+      state: { institutions, issues, filters, pages: page.pages, total, recovered },
+      view: { items, issues, filters, notice, canDraft: !!save, canDecide: !!save && !!decisions, institutions: institutions.map(i => i.name), total, more,
         number: pages.length + 1, restarted: recovered && expected === undefined },
     };
   }

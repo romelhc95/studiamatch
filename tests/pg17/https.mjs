@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {httpsGuard} from '../../db/free-nueva/contrato.mjs';
 
 // Solo en el clúster sin escucha del banco PG17. Nunca suministra claves.
-export function transition({sql,inspect,snapshot,stable,applyNext,https,canonical,types,denied,read}) {
+export function transition({sql,inspect,snapshot,stable,applyNext,https,canonical,types,quality,denied,read}) {
   assert.equal(sql("SELECT current_database()='replay_lab' AND current_setting('listen_addresses')='' AND session_user='postgres'"),'t');
   const prior=snapshot(), pairs=stable();
-  assert.deepEqual(inspect().pending,[https.version,canonical.version,types.version]);
+  assert.deepEqual(inspect().pending,[https.version,canonical.version,types.version,quality.version]);
   const text=read('db/certificacion/supabase/migrations/'+https.version+'_'+https.name+'.sql');
   const names=['panel','site','flow','approve','enrol'];
   const members=()=>sql("SELECT md5(string_agg(m::text,'|' ORDER BY oid)) FROM pg_auth_members m");
@@ -24,7 +24,7 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
   const state=snapshot();
-  assert.deepEqual(inspect(state),{state:'partial',count:8,pending:[canonical.version,types.version]});
+  assert.deepEqual(inspect(state),{state:'partial',count:8,pending:[canonical.version,types.version,quality.version]});
   const verify=changes=>sql('BEGIN; SET LOCAL search_path=pg_catalog; '+changes+' SELECT '+httpsGuard+'; ROLLBACK;');
   assert.equal(verify(''),'t');
   assert.equal(verify('ALTER ROLE sm_cert_flow_client LOGIN;'),'f');
@@ -60,7 +60,7 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   applyNext(canonical,false,true);
-  assert.deepEqual(inspect(),{state:'partial',count:9,pending:[types.version]});
+  assert.deepEqual(inspect(),{state:'partial',count:9,pending:[types.version,quality.version]});
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
@@ -79,13 +79,22 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   assert.equal(slots(),original);
   assert.equal(stable(),pairs);
   applyNext(types,false,true);
+  assert.deepEqual(inspect(),{state:'partial',count:10,pending:[quality.version]});
+  const q=read('db/certificacion/supabase/migrations/'+quality.version+'_'+quality.name+'.sql');
+  denied("BEGIN; ALTER ROLE sm_cert_panel_client LOGIN;"+q,'Se exige 010');
+  const original010=snapshot();
+  applyNext(quality,true,true);
+  assert.deepEqual(snapshot(),original010);
+  applyNext(quality,false,true);
+  assert.throws(()=>applyNext(quality));
+  console.log('011 PG17 deriva, reversión y aplicación sobre 010');
   assert.equal(inspect().state,'exact');
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
   assert.equal(verify(''),'t');
   assert.equal(verify('GRANT SELECT ON public.studiamatch_esquema_certificacion TO authenticated;'),'f');
-  assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),types.version);
+  assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),quality.version);
   assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
   assert.throws(()=>applyNext(types));
   checkClaims(sql);

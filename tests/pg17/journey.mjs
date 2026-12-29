@@ -70,15 +70,10 @@ async function race(first,second){
     assert(y.stale());
   }finally{for(const c of [x,y])if(c.p.exitCode===null)c.p.kill();}
 }
-export async function journey({id,secondPair,actor,digest,operator,approver,sql,sha,cuts}){
-  const flow=flowPort(as('flow')),auth=approvalPort(as('approve')),panel=panelPort(as('panel'));
-  const origin='https://ejemplo.invalid';
-  const context=await flow.context(id);
-  const job=station=>({job:randomUUID(),station,actor:operator,institution:id,pair:digest,url:context.seeds[0]});
+export function signedPanel(fixture,sha,session){
   fixture(`INSERT INTO admin_privado.signing_keys VALUES ('lab','${project}','${key}',now()-interval '1 minute',now()+interval '1 hour')`);
-  const original=actor;
-  let expected='admin', verified=now()-2;
   function authorize(aal='aal2'){
+    const {actor,expected,verified}=session();
     const issued=now(),nonce=randomUUID();
     const fields=[project,'POST','admin_signed_rpc'];
     const suffix=[actor,issued,nonce,'lab'];
@@ -95,9 +90,19 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
     return sha(message);
   }
   const signed=(operation,args,level)=>{
-    const body=JSON.stringify({project,actor,keyId:'lab',id:randomUUID(),roleProof:authorize(level),operation,args});
+    const body=JSON.stringify({project,actor:session().actor,keyId:'lab',id:randomUUID(),roleProof:authorize(level),operation,args});
     return [body,sign('studiamatch-panel-v1\n'+body)];
   };
+  return {authorize,signed};
+}
+export async function journey({id,secondPair,actor,digest,operator,approver,sql,sha,cuts}){
+  const flow=flowPort(as('flow')),auth=approvalPort(as('approve')),panel=panelPort(as('panel'));
+  const origin='https://ejemplo.invalid';
+  const context=await flow.context(id);
+  const job=station=>({job:randomUUID(),station,actor:operator,institution:id,pair:digest,url:context.seeds[0]});
+  const original=actor;
+  let expected='admin', verified=now()-2;
+  const {authorize,signed}=signedPanel(fixture,sha,()=>({actor,expected,verified}));
   const call=(...args)=>panel.command(...signed(...args));
   const schedule=(paused,minute=null,station='FG1')=>call('settings',{action:'schedule',station,paused,minute,reason:'Horario de ensayo'});
   const lima=()=>Number(sql("SELECT (extract(hour FROM t)*60+extract(minute FROM t))::int FROM (SELECT now() AT TIME ZONE 'America/Lima' t) x"));

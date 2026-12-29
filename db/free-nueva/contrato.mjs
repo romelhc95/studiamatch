@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { guard,inventorySQL } from './perfiles.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const [,,pilot,https,canonical,types]=JSON.parse(read('manifiesto.json')).native.migrations;
+const [,,pilot,https,canonical,types,quality]=JSON.parse(read('manifiesto.json')).native.migrations;
 const {version,name,sha256}=pilot;
 const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
 const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
@@ -31,6 +31,8 @@ const history009=history008.replace("'"+https.version+"')","'"+https.version+"',
   .replace(/'\]\s*$/, "', '"+canonical.version+':'+canonical.name+':1:'+canonical.sha256+"']");
 const history010=history009.replace("'"+canonical.version+"')","'"+canonical.version+"','"+types.version+"')")
   .replace(/'\]\s*$/, "', '"+types.version+':'+types.name+':1:'+types.sha256+"']");
+const history011=history010.replace("'"+types.version+"')","'"+types.version+"','"+quality.version+"')")
+  .replace(/'\]\s*$/, "', '"+quality.version+':'+quality.name+':1:'+quality.sha256+"']");
 export const httpsScope = `(${serviceScope} AND (SELECT count(*)=5 AND bool_and(
   (SELECT count(*)=1 AND bool_and(grantor=10 AND member='postgres'::regrole AND admin_option AND NOT inherit_option AND NOT set_option)
    FROM pg_auth_members WHERE roleid=r.oid))
@@ -46,7 +48,9 @@ const guard009 = `(${httpsScope} AND ${inventorySQL}='1774205611ef40fd90f602f389
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 export const guard010 = `(${httpsScope} AND ${inventorySQL}='b064ef0223ecbb4673d0f9e6119f4c93d46c01005a22900d5f6a8a15e63d23e6' AND ${history010}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
-export const httpsGuard = `(${guard008} OR ${guard009} OR ${guard010})`;
+export const guard011 = `(${httpsScope} AND ${inventorySQL}='c6483ee3a9d51164f2652a971ba193d5684df285f2efd9b69765f51213bd770b' AND ${history011}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+export const httpsGuard = `(${guard008} OR ${guard009} OR ${guard010} OR ${guard011})`;
 const guard007 = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${version}')`;
 export const pilotGuard = `(${guard007} OR ${httpsGuard})`;
@@ -64,16 +68,16 @@ BEGIN
   PERFORM pg_advisory_xact_lock(28031406);
   LOCK TABLE supabase_migrations.schema_migrations IN SHARE MODE;
   SELECT array_agg(m ORDER BY oid) INTO prior FROM pg_auth_members m;
-  IF ${guard010} IS NOT TRUE THEN RAISE EXCEPTION 'Esquema no acreditado'; END IF;
+  IF ${guard011} IS NOT TRUE THEN RAISE EXCEPTION 'Esquema no acreditado'; END IF;
   GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
   SET LOCAL ROLE sm_catalog_owner;
   LOCK TABLE catalogo_privado.institutions,catalogo_privado.institution_profiles,catalogo_privado.pair_event IN ACCESS EXCLUSIVE MODE;
   SET LOCAL ROLE NONE;
   REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;
-  IF ${guard010} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva tras bloqueo'; END IF;
+  IF ${guard011} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva tras bloqueo'; END IF;
   ${read('operar.sql')}
   IF (SELECT array_agg(m ORDER BY oid) FROM pg_auth_members m) IS DISTINCT FROM prior
-    OR ${guard010} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva final'; END IF;
+    OR ${guard011} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva final'; END IF;
 END $pair$;`;
 
 // Solo custodio. La dirección y su huella se cotejan independientemente fuera de

@@ -249,6 +249,14 @@ export function stalePage(label) {
 const states = { pending_review: 'Pendiente de revisión', draft: 'Borrador', published: 'Publicado' };
 const grades = { pending: 'Pendiente', complete: 'Completa', blocked: 'Bloqueada' };
 
+function reviewFields(missing) {
+  const names={name:'Nombre',institution_name:'Institución',url:'Fuente',slug:'Identificador',
+    category_name:'Categoría',mode:'Modalidad',duration:'Duración'};
+  if(!Array.isArray(missing) || !missing.length)return '';
+  const list=Object.keys(names).filter(k=>missing.includes(k)).map(k=>names[k]).join(', ');
+  return list ? '<p role="status"><strong>Revisión necesaria · '+list+'</strong><br>Falta un valor único y válido. Contrasta la fuente y justifica la corrección antes de publicar.</p>' : '';
+}
+
 function original(source) {
   try {
     if(typeof source!=="string")throw Error();
@@ -290,7 +298,7 @@ function draftPanel(queue, escape, button) {
   }).join('');
   const title = mode === 'preview' ? 'Vista previa del borrador' : 'Editar borrador';
   return `<section class="draft" aria-label="Borrador editorial">
-    ${mode==='edit'?original(queue.draft.source):''}
+    ${mode==='edit'?original(queue.draft.source)+reviewFields(queue.draft.missing):''}
     <h2>${title}</h2>
     <p>${escape(institution)} · Revisión ${escape(String(queue.draft.revision??version))}</p>
     ${saved && mode === 'saved' ? `<p role="status" tabindex="-1" autofocus><strong>Borrador guardado</strong> · Guardado por ti · ${escape(saved.replace('T',' ').replace('Z',' UTC'))}</p>` : ''}
@@ -385,6 +393,7 @@ function pendingReview(queue) {
       ${button('filter', 'Aplicar filtros')}
     </div>
     ${queue.restarted ? '<p role="status">La cola cambió. Volvimos a la primera página.</p>' : ''}
+    ${queue.issues?.length?'<h3>Sin edición acreditada</h3><ul>'+queue.issues.map(item=>'<li>'+escape(item.label)+' · '+original(item.source)+'</li>').join('')+'</ul>':''}
     <p><strong>Total · ${queue.total}</strong>${queue.total ? ` · Página ${queue.number} de ${Math.ceil(queue.total / 20)}` : ''}</p>
     ${queue.items.length ? `<ol start="${start}">${queue.items.map((item,i) =>
       `<li><strong>${escape(item.name)}</strong><br>${escape(item.institution)}<br>

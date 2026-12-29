@@ -2489,6 +2489,9 @@ test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async
     async command(body){
       const q=JSON.parse(body);ops.push(q.operation);
       if(q.operation==='identity')return {alias:'Alba Norte · SM-1234567890'};
+      if(q.operation===facets)return {...answer(db,facets,{})[0],issues:[
+        {institution:'Norte',reason:'date',source:'https://ensayo.invalid/inicio'},
+        {institution:'Sur',reason:'identity',source:'https://ensayo.invalid/?privado=omitido'}]};
       if(q.operation===pendingRpc)return db.courses.slice(0,21);
       return answer(db,q.operation,q.args)[0];
     }
@@ -2498,6 +2501,9 @@ test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async
   const {cookie}=await enter(f.send);
   const view=await page(await get(f.send,cookie),cookie);
   assert.deepEqual(ops,['identity',facets,pendingRpc,count]);
+  assert.match(view.html,/Norte · Revisa fecha de inicio.*href="https:\/\/ensayo.invalid\/inicio"/);
+  assert.match(view.html,/Sur · Revisa identidad de la ficha.*Fuente original sin verificar/);
+  assert(!view.html.includes('privado=omitido'));
   assert.match(view.html,/Curso de ensayo 1/);
   assert.match(view.html,/Rol activo · Usuario/);
   assert.match(view.html,/Alba Norte · SM-1234567890.*a@example.invalid/s);
@@ -2507,7 +2513,7 @@ test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async
 import {formPage} from './access-forms.mjs';
 test('007 enlace de ficha al inicio, cambios y decisión separados, sin enlaces no verificados',async()=>{
   const source='https://ensayo.invalid/ficha/';
-  const draft={mode:'edit',institution:'Ensayo',values:{name:'Título'},version:4,revision:3,
+  const draft={mode:'edit',institution:'Ensayo',missing:['mode','duration'],values:{name:'Título'},version:4,revision:3,
     changes:[{field:'name',before:'Texto previo',after:'Texto nuevo',author:'SM-123',role:'user',revision:3,at:'fecha',recent:true}],
     lastDecision:{author:'SM-321',action:'approve',revision:2,role:'admin',reason:'Razón diferente',at:'anterior'}};
   const view=source=>formPage('logout','a'.repeat(64),'user','Certificación',null,false,
@@ -2516,6 +2522,7 @@ test('007 enlace de ficha al inicio, cambios y decisión separados, sin enlaces 
   assert.match(html,/target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https:\/\/ensayo.invalid\/ficha\/"/);
   assert.ok(html.includes('Fuente original · '+source+'</a>'));
   assert(html.indexOf('Fuente original')<html.indexOf('name="name"'));
+  assert.match(html,/Revisión necesaria · Modalidad, Duración/);
   assert.match(html,/Revisión 3/);
   assert.match(html,/Texto previo → Texto nuevo.*SM-123 · user/s);
   assert.match(html,/SM-321 · admin.*Razón diferente/s);

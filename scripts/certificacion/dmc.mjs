@@ -1,4 +1,5 @@
 // Piloto de una sola ficha. HTMLRewriter analiza HTML sin ejecutar scripts ni cargar recursos.
+import {visible} from './profile.mjs';
 import {createHash} from 'node:crypto';
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const dmc = {
@@ -11,7 +12,7 @@ export const evidenceStops=new Set(['DMC_SIZE','DMC_STRUCTURE','DMC_FORMAT','DMC
   'DMC_TITLE','DMC_SEED','DMC_SCOPE','DMC_MAIN','DMC_HOURS','DMC_EDITION_LINK','DMC_EDITION','DMC_DATE']);
 function requireFact(ok,code){if(!ok)throw new EvidenceError(code);}
 const markers=s=>/\bmlops\b/i.test(s)&&/\bllmops\b/i.test(s);
-const clean=s=>s.replace(/\s+/gu,' ').trim();
+const clean=visible;
 
 async function scan(bytes,list){
   requireFact(bytes.length>0 && bytes.length<=2097152,'DMC_SIZE');

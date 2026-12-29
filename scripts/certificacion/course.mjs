@@ -1,6 +1,7 @@
 // Fichas JSON-LD directas o embebidas en HTML. Sin ejecutar
 // contenido de la fuente. La taxonomía y la zona proceden del revisor del perfil.
-import {direct,directDetail} from './direct.mjs';
+import {extract} from './profile.mjs';
+import {direct,directDetail,readFAQ} from './direct.mjs';
 import {dmc,listing,detail,dmcFacts,EvidenceError} from './dmc.mjs';
 import {createHash} from 'node:crypto';
 const hash=data=>createHash('sha256').update(data).digest('hex');
@@ -25,7 +26,34 @@ function parse(bytes){
   return found[0];
 }
 
-export function discover(bytes,ctx,target){
+// La orden y el alta del par fijan la misma regla completa en FG1 y FG2.
+// El formato del documento determina el lector. Las URL siguen acotadas por PG.
+const recipe=rule=>JSON.stringify(['profile-v1',rule]);
+export const extractorPin=rule=>hash(recipe(rule));
+async function readProfile(bytes,profile,target,rule){
+  const {reader:r,institution,url}=rule;
+  if(!r || target!==url || profile.institution_id!==institution || !(profile.max_courses_per_run>0)
+    || r.type!==profile.site_type)throw new EvidenceError('DIRECT_SCOPE');
+  if(r.type==='ecommerce' && r.format==='product-v1')return detail(bytes,profile,target,rule);
+  if(profile.seed_urls.filter(s=>s===url).length!==1)throw new EvidenceError('DIRECT_SCOPE');
+  if(r.type==='spa_js_heavy' && r.format==='course-faq')return readFAQ(bytes,url,r.config);
+  if(r.type!=='traditional_ssr' || r.format!=='facts')throw new EvidenceError('DIRECT_SCOPE');
+  const result=await extract(bytes,r.config,url);
+  if(!result.facts)throw new EvidenceError(({FECHA:'DIRECT_START',TITULO:'DIRECT_IDENTITY',
+    CANONICA:'DIRECT_IDENTITY',HORARIO:'DIRECT_SCHEDULE',ACTIVIDAD:'DIRECT_SCHEDULE'})[result.review]??'DIRECT_DOCUMENT');
+  if(typeof rule.topic!=='string' || rule.topic.trim().normalize().toLowerCase()!==result.facts.name.normalize().toLowerCase())
+    throw new EvidenceError('DIRECT_IDENTITY');
+  return result.facts;
+}
+
+export function discover(bytes,ctx,target,rule){
+  if(rule?.reader){
+    if(rule.reader.type==='ecommerce'){
+      check(ctx.profile.site_type==='ecommerce' && rule.reader.format==='product-v1');
+      return listing(bytes,ctx,target).then(urls=>{check(urls[0]===rule.url);return urls;});
+    }
+    return readProfile(bytes,ctx.profile,target,rule).then(()=>[target]);
+  }
   if(ctx.origin===dmc.origin)return listing(bytes,ctx,target);
   if(direct.has(ctx.origin)){
     return directDetail(bytes,ctx.profile,target,direct.get(ctx.origin),ctx.profile.institution_id).then(()=>[target]);
@@ -48,6 +76,7 @@ export function courseReader(rule){
   const {course,slug,category,category_name,edition,topic,authority,zone,institution,url}=rule;
   check(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) && /^[1-9][0-9]*$/.test(edition));
   function normalized(body,profile,target){
+    if(rule.reader)return readProfile(body,profile,target,rule);
     if(url===dmc.url)return detail(body,profile,target,rule);
     if(direct.has(new URL(target).origin))return directDetail(body,profile,target,url,institution);
     const row=parse(body);
@@ -58,7 +87,7 @@ export function courseReader(rule){
       mode:row.courseMode==null?null:label(row.courseMode),duration:row.timeRequired==null?null:label(row.timeRequired),
       offers:row.offers??null};
   }
-  function enriched({offers,dmc:proof,...core}){
+  function enriched({offers,dmc:proof,signals,...core}){
     if(offers!==null) check(offers.priceCurrency==='PEN' && Number.isFinite(offers.price) && offers.price>=0
        && /^[0-9]{1,10}(\.[0-9]{1,2})?$/.test(String(offers.price)));
     return {...core,price_pen:offers?.price??null,price_status:offers?'known':'consultar'};
@@ -67,7 +96,7 @@ export function courseReader(rule){
     return {...core,course,category,category_name:label(category_name),edition,slug,zone:label(zone),
       authority:label(authority),course_type:'course'};
   }
-  return {normalized,enriched,classified};
+  return {normalized,enriched,classified,...rule.reader && {recipe:recipe(rule)}};
 }
 
 // No convertir un HTTP 200 con contenido distinto en verificación de la revisión.

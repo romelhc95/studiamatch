@@ -82,16 +82,20 @@ jobs:
         if: (github.base_ref || github.ref_name) == 'develop'
         shell: bash
         run: |
-          test "$(grep -Fxc '010 contención real en activación y FG2. Tres tipos, tres propuestas aprobadas, tres fichas sin publicación.' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '011 los mismos siete pilares sin permiso temporal no generan aprobación' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '011 FG2 concurrente, tres propuestas, dos automáticas auditadas, una pendiente por modalidad, Site autorizado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '011 PG17 literal, conflicto, abstención, fallo sin acuse, fecha ambigua y URL privada' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '011 Panel firmado, AAL1 rechazado, filtros, revisión, corrección con AAL2, decisión, retiro y dos fichas intactas' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc 'LAB-PG17 FG2 recibo verificado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '010 Admin MFA, selección y sustitución del motor, OpenAI y Cloudflare simulados, procedencias FG2 y vuelta a reglas' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
-          printf '%s\n' '### FG2 · captura · solo laboratorio PG17' 'Tres tipos sintéticos con una ficha por tipo en PG17. Selección desde Admin con OpenAI y Cloudflare simulados en un recorrido separado.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' '### FG2 · captura · solo laboratorio PG17' 'Tres tipos sintéticos en PG17. Dos publicaciones automáticas y una ficha en revisión. Selección desde Admin con OpenAI y Cloudflare simulados en un recorrido separado.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: FG3 · vigilancia en laboratorio PG17
         if: (github.base_ref || github.ref_name) == 'develop'
         shell: bash
         run: |
           test "$(grep -Fxc 'LAB-PG17 FG3 recibo verificado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '011 motor activo, DMC corregido por Panel, FG3 200 y borrador sin sustituir la revisión publicada' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           printf '%s\n' '### FG3 · vigilancia · solo laboratorio PG17' 'Ocultación tras 404 y prueba separada de baja tras más de 72 h virtuales.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Confirmar versión de la nueva Free por lectura anónima

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {controlFields,controlPage,settingsPage} from '../../admin/cloudflare/management.mjs';
 import {custody} from '../../scripts/certificacion/custody.mjs';
 import {evidence} from '../../scripts/certificacion/extraction.mjs';
@@ -187,4 +187,31 @@ test('Modelo no disponible o respuesta de otro modelo detiene FG2 antes de regis
     assert.equal(receipts,0);
     assert.deepEqual(calls.map(row=>row[0]),['openai','cloudflare']);
   }
+});
+
+test('011 el perfil respeta el selector de custodia y solo transmite el literal permitido',async()=>{
+  const literal={duration:'4 horas',mode:null};
+  const {vault,calls}=setup(()=>completed(literal),()=>({response:literal}));
+  const recipe='perfil de ensayo',url='https://ensayo.invalid/ficha';
+  for(const selected of [vault.seal('openai',nano,secret),vault.seal('cloudflare',small)]){
+    let ready=0,records=0;
+    const row=await runStation({context:()=>({origin:new URL(url).origin,pair:'a'.repeat(64)}),
+      engine:()=>selected,ready:()=>++ready<=2,record:q=>{records++;return q;}},
+      {station:'FG2',job:randomUUID(),source:randomUUID(),institution:'ensayo',url,pair:'a'.repeat(64),
+        actor:'b'.repeat(64),extractor:createHash('sha256').update(recipe).digest('hex')},
+      {read:()=>Object.defineProperty(new Response('ensayo'),'url',{value:url}),approveRun:()=>true,
+        harvester:{recipe,normalized:()=>({signals:{summary:'Taller de 4 horas',duration:'absent',mode:'valid'}}),
+          enriched:()=>({description_long:'Taller de 4 horas · Viernes de 18:00 a 20:00',mode:'Virtual',duration:null}),
+          classified:v=>v},enrich:vault.enrich});
+    assert.equal(records,1);
+    assert.equal(ready,2);
+    assert.equal(row.fields.duration,literal.duration);
+    assert.equal(row.fields.mode,'Virtual');
+    assert.deepEqual(row.inference,{used:true,provider:selected.provider,model:selected.model,duration:true,mode:false});
+    assert(!JSON.stringify(row).includes(secret));
+  }
+  assert.deepEqual(calls.map(c=>c[0]),['openai','cloudflare']);
+  const expected={description:'4 horas',missing:['duration']};
+  assert.deepEqual(JSON.parse(JSON.parse(calls[0][2].body).input),expected);
+  assert.deepEqual(JSON.parse(calls[1][2].messages[1].content),expected);
 });

@@ -1,6 +1,6 @@
 // Lectura separada del piloto. El corte de partida y los bytes de cada orden
 // ya aprobada los conserva el custodio fuera de la base.
-import { guard010 } from './contrato.mjs';
+import { guard011 } from './contrato.mjs';
 import { createHash } from 'node:crypto';
 export function pilotSQL(pin, decisions) {
   if (!/^[a-f0-9]{64}$/.test(pin) || typeof pin!=='string' ||
@@ -24,6 +24,8 @@ export function pilotSQL(pin, decisions) {
           current_database(),'catalogo_privado.institution_profiles'::regclass::oid::text),'UTF8')),'hex')
         AND encode(e.operator_hash,'hex')=q->>'operator' AND encode(e.approver_hash,'hex')=q->>'approver'
         AND q->>'action'=CASE WHEN e.active THEN 'enable' ELSE 'disable' END
+        AND (q->>'extractor') IS NOT DISTINCT FROM encode(e.extractor,'hex')
+        AND (q->>'auto_until')::bigint IS NOT DISTINCT FROM extract(epoch FROM e.auto_until)
         AND (q->>'extra_seed') IS NOT DISTINCT FROM e.extra_seed
         AND (q->>'previous') IS NOT DISTINCT FROM e.previous_id::text
         AND e.recorded_at>=to_timestamp((q->>'since')::bigint) AND e.recorded_at<to_timestamp((q->>'until')::bigint)
@@ -39,7 +41,7 @@ export function pilotSQL(pin, decisions) {
         encode(sha256(convert_to(jsonb_build_object('institutions',jsonb_agg(inst ORDER BY id),
           'profiles',jsonb_agg(profile ORDER BY id))::text,'UTF8')),'hex') digest FROM pairs p)
   SELECT jsonb_build_object('pairs',n,'active',active,'events',(SELECT count(*) FROM events),
-    'verified',coalesce((${guard010}) AND n=28 AND active<=3 AND consistent AND digest='${pin}'
+    'verified',coalesce((${guard011}) AND n=28 AND active<=3 AND consistent AND digest='${pin}'
       AND (SELECT count(*) FROM catalogo_privado.institutions)=28
       AND (SELECT count(*) FROM catalogo_privado.institution_profiles)=28
       AND (SELECT count(*) FROM events)=${decisions.length}

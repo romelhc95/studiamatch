@@ -1,4 +1,5 @@
 // Fichas directas, siempre dentro de las semillas de la orden vigente.
+import {visible} from './profile.mjs';
 import {EvidenceError} from './dmc.mjs';
 export const ssr='https://posgrado.utec.edu.pe/cursos/programa-en-python';
 export const spa='https://www.educacionit.com/curso-de-python-con-ia';
@@ -23,21 +24,23 @@ function spanish(value){
   return iso([words[3],String(month).padStart(2,'0'),words[1].padStart(2,'0')].join('-'));
 }
 
-function dataEngineer(rows,name,questions,header){
+function courseFAQ(rows,name,questions,header,url,config){
+  const {term,hours,weeks,sessions}=config;
+  const titles=s=>typeof s==='string' && s.toLowerCase().normalize().includes(term.toLowerCase().normalize());
   const course=one(rows.filter(x=>x['@type']==='Course'),'DIRECT_IDENTITY');
   const faq=one(rows.filter(x=>x['@type']==='FAQPage'),'DIRECT_START');
-  const title=s=>typeof s==='string' && /\bdata engineer\b/iu.test(s);
-  need(course.url===datapath && title(name) && title(course.name)
+  need(course.url===url && titles(name) && titles(course.name)
     && typeof course.description==='string' && course.description.trim()
     && course.description.length<=1000 && !/[<>]/.test(course.description),'DIRECT_IDENTITY');
   need(Array.isArray(course.hasCourseInstance) && !rows.some(x=>x['@type']==='CourseInstance'),'DIRECT_START');
   const instance=one(course.hasCourseInstance,'DIRECT_START');
-  need(instance['@type']==='CourseInstance' && (!('url' in instance)||instance.url===datapath)
+  need(instance['@type']==='CourseInstance' && (!('url' in instance)||instance.url===url)
     && /^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?)?$/.test(instance.startDate)
     && Number.isFinite(Date.parse(instance.startDate)),'DIRECT_START');
   const start=iso(instance.startDate.slice(0,10));
-  need(course.timeRequired==='PT120H' && instance.courseWorkload==='PT120H' && /^online$/i.test(instance.courseMode)
-    && /\b30\s+sesiones\b/i.test(header) && /\b120\s+horas académicas\b/i.test(header),'DIRECT_SCHEDULE');
+  need(course.timeRequired==='PT'+hours+'H' && instance.courseWorkload===course.timeRequired && /^online$/i.test(instance.courseMode)
+    && one(header.match(/\b\d+ sesiones\b/giu)??[],'DIRECT_SCHEDULE')===sessions+' sesiones'
+    && one(header.match(/\b\d+ horas académicas\b/giu)??[],'DIRECT_SCHEDULE')===hours+' horas académicas','DIRECT_SCHEDULE');
   need(Array.isArray(faq.mainEntity),'DIRECT_START');
   const structured=faq.mainEntity.filter(x=>x['@type']==='Question' && x.acceptedAnswer?.['@type']==='Answer')
     .map(x=>({q:x.name,a:x.acceptedAnswer.text}));
@@ -49,19 +52,29 @@ function dataEngineer(rows,name,questions,header){
       need(spanish(one(dates,'DIRECT_START'))===start,'DIRECT_START');
     }
     need(/inicio/iu.test(schedule) && /online/iu.test(schedule) && /en vivo/iu.test(schedule)
-      && one(length.match(/\b\d+ semanas\b/giu)??[],'DIRECT_SCHEDULE')==='10 semanas','DIRECT_SCHEDULE');
+      && one(length.match(/\b\d+ semanas\b/giu)??[],'DIRECT_SCHEDULE')===weeks+' semanas','DIRECT_SCHEDULE');
   }
-  const description_long=clean(course.description)+' · 30 sesiones · 120 horas académicas';
+  const description_long=clean(course.description)+' · '+sessions+' sesiones · '+hours+' horas académicas';
   need(description_long.length<=1000);
-  return {name,start,mode:'Online en vivo',duration:'10 semanas',offers:null,description_long};
+  return {name,start,mode:'Online en vivo',duration:weeks+' semanas',offers:null,description_long};
 }
 
-async function read(bytes,url){
+export async function readFAQ(bytes,url,config){
+  need(config && Object.keys(config).sort().join(',')==='hours,question,sessions,summary,term,title,weeks' &&
+    [config.hours,config.weeks,config.sessions].every(n=>Number.isSafeInteger(n) && n>0 && n<1000) &&
+    typeof config.term==='string' && config.term.trim().length>=3 && config.term.length<=100 &&
+    [config.title,config.summary,config.question].every(s=>typeof s==='string' && s.length<=160 &&
+      s.split(/ (?:> )?/).every(p=>/^[a-z][a-z0-9]*(?:\.[a-zA-Z][\w-]*)*$/.test(p))),'DIRECT_SCOPE');
+  try{return await read(bytes,url,config);}
+  catch(error){if(error instanceof EvidenceError)throw error;throw new EvidenceError('DIRECT_DOCUMENT');}
+}
+
+async function read(bytes,url,config){
   need(bytes.length>0 && bytes.length<=2097152);
   const cleaned=new HTMLRewriter(),reader=new HTMLRewriter(),links=[],headings=[],products=[];
   const questions=[],header=[];
   const titles=[],descriptions=[],facts=[],labels=[],meeting=[],hours=[],modes=[];
-  for(const tag of ['[hidden]','template','noscript','style','svg','iframe','script:not([type="application/ld+json"])'])
+  for(const tag of ['[aria-hidden="true"]','[hidden]','template','noscript','style','svg','iframe','script:not([type="application/ld+json"])'])
     cleaned.on(tag,{element:e=>e.remove()});
   function collect(selector,rows,limit=2048){
     let buffer=null;
@@ -69,14 +82,14 @@ async function read(bytes,url){
       element(e){
         need(buffer===null);
         buffer='';
-        e.onEndTag(()=>{rows.push(clean(buffer));buffer=null;});
+        e.onEndTag(()=>{rows.push(rows===products?clean(buffer):visible(buffer));buffer=null;});
       },
       text(t){need(buffer!==null && buffer.length+t.text.length<=limit);buffer+=t.text+(rows===header && t.lastInTextNode?' ':'');}
     });
   }
   reader.on('link[rel~="canonical"]',{element:e=>links.push(e.getAttribute('href'))});
   reader.on('h1',{element:()=>{headings.push(true);}});
-  if(url===ssr){
+  if(!config && url===ssr){
     const head='section.relative > div.template__container > div > ';
     const line=head+'div.flex.flex-col.border-b > div > p';
     collect(head+'h1',titles);
@@ -86,17 +99,17 @@ async function read(bytes,url){
     collect('div.border-t > div.flex.flex-col > p.flex.items-center',meeting);
   }else{
     collect('script[type="application/ld+json"]',products,524288);
-    if(url===datapath){
-      collect('main h1',titles);
-      collect('main section.relative > div.relative.mx-auto.text-center > div.flex.flex-wrap.justify-center',header);
+    if(config){
+      collect(config.title,titles);
+      collect(config.summary,header);
       let pair=null;
-      reader.on('main section details.group',{element(e){
+      reader.on(config.question,{element(e){
         need(pair===null);
         pair={q:'',a:''};
-        e.onEndTag(()=>{questions.push(pair);pair=null;});
+        e.onEndTag(()=>{questions.push({q:visible(pair.q),a:visible(pair.a)});pair=null;});
       }});
       for(const [tag,key] of [['summary','q'],['p','a']]){
-        reader.on('main section details.group > '+tag,{
+        reader.on(config.question+' > '+tag,{
           element(){need(pair && !pair[key]);},text(t){need(pair && pair[key].length<8192);pair[key]+=t.text;}
         });
       }
@@ -110,7 +123,7 @@ async function read(bytes,url){
   await reader.transform(cleaned.transform(new Response(html))).arrayBuffer();
   const name=one(titles,'DIRECT_IDENTITY');
   need(one(links,'DIRECT_IDENTITY')===url && headings.length===1 && name.length<=512,'DIRECT_IDENTITY');
-  if(url===ssr){
+  if(!config && url===ssr){
     need(/^programa en python$/iu.test(name),'DIRECT_IDENTITY');
     const field=(label,reason)=>{
       const key=label+':';
@@ -130,7 +143,7 @@ async function read(bytes,url){
     const doc=JSON.parse(s);
     return Array.isArray(doc)?doc:doc['@graph']??[doc];
   });
-  if(url===datapath)return dataEngineer(rows,name,questions,one(header,'DIRECT_SCHEDULE'));
+  if(config)return courseFAQ(rows,name,questions,one(header,'DIRECT_SCHEDULE'),url,config);
   const product=one(rows.filter(r=>r['@type']==='Product'),'DIRECT_IDENTITY');
   need(product.url===url && /^(?:curso de )?python con ia$/iu.test(name)
     && /\bpython con ia\b/iu.test(product.name) && typeof product.description==='string','DIRECT_IDENTITY');
@@ -150,6 +163,9 @@ export async function directDetail(bytes,profile,target,url,institution){
     && profile.site_type===(url===ssr?'traditional_ssr':'spa_js_heavy')
     && Array.isArray(profile.seed_urls) && profile.seed_urls.filter(s=>s===url).length===1
     && profile.max_courses_per_run>0,'DIRECT_SCOPE');
+  if(url===datapath)return readFAQ(bytes,url,{term:'Data Engineer',hours:120,weeks:10,sessions:30,
+    title:'main h1',summary:'main section.relative > div.relative.mx-auto.text-center > div.flex.flex-wrap.justify-center',
+    question:'main section details.group'});
   try{return await read(bytes,url);}
   catch(error){if(error instanceof EvidenceError)throw error;throw new EvidenceError('DIRECT_DOCUMENT');}
 }

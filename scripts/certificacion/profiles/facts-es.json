@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "root": "section.relative > div.template__container > div",
+  "title": "h1",
+  "description": "div.flex.flex-col > p > span",
+  "facts": {
+    "start": {"path":"div.flex.flex-col.border-b > div > p","label":"Inicio:"},
+    "duration": {"path":"div.flex.flex-col.border-b > div > p","label":"Duración:"},
+    "mode": {"path":"div.flex.flex-col.border-b > div > p","label":"Modalidad:"}
+  },
+  "date": "es",
+  "schedule": {
+    "block":"div.border-t",
+    "heading":"p.font-medium",
+    "label":"Horario de clases",
+    "line":"div.flex.flex-col > p.flex.items-center",
+    "exception":"Sesión presencial:"
+  }
+}

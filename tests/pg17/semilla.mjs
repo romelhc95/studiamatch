@@ -84,7 +84,7 @@ export async function seedTrial({sql,sha,denied,pair,order,command,stable}) {
       WHERE r.batch='${task.job}' AND r.institution_id='${institution}' AND r.station='FG1'
         AND x.source_id='${receipt.proposal}' AND b.phase='done' AND a.status=200 AND r.outcome='recorded'
         AND b.manifest=sha256(convert_to(jsonb_build_array('${task.job}','FG1','${institution}',
-           '${task.actor}',null,'${task.url}',null,'${task.pair}',null)::text,'UTF8'));`),'1');
+           '${task.actor}',null,'${task.url}',null,'${task.pair}',null,null)::text,'UTF8'));`),'1');
     // Tras FG1 simulado por semilla.mjs, el par DMC, orden, aprobación y propuesta son los mismos.
     const samples=JSON.parse(readFileSync(new URL('./dmc010.json',import.meta.url),'utf8'));
     const {initial,equivalent}=samples;
@@ -101,17 +101,24 @@ export async function seedTrial({sql,sha,denied,pair,order,command,stable}) {
       stages:initial.stages.map(stage=>({...stage,ref:randomUUID()}))};
     const saved=JSON.parse(await query(record(q2)));
     assert.equal(saved.course,initial.fields.course);
+    assert.equal(await query("SET LOCAL ROLE NONE; SELECT quality,missing FROM catalogo_privado.course_state;"),'pending|{mode}');
+    // Aislar el monitor con una revisión corregida en el fixture revertido.
+    // tipos.mjs usa el Panel firmado real para acreditar la corrección.
     const claim=JSON.parse(await query(`SET LOCAL ROLE NONE;
       GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
       ${owner}
       SET LOCAL sm.panel_role='admin';
       SET LOCAL sm.panel_actor='${approver}';
+      UPDATE course_state SET version=2,manual='{"mode":"Virtual"}',actor=decode('${approver}','hex'),
+        request_id=gen_random_uuid(),reason='Corrección sintética del banco';
+      INSERT INTO revision(course_id,edition_id,revision_no,actor,request_id,reason)
+        SELECT course_id,edition_id,2,decode('${approver}','hex'),gen_random_uuid(),'Prueba de vigilancia' FROM revision;
       INSERT INTO observation(round_id,batch,item,attempt,purpose,actor,source_id,course_id,edition_id,revision_no,
         digest,url,observed_at,valid_until,status,matched,observed_date,observed_digest)
       SELECT '${round}',f.batch,f.item,1,'initial',b.operator_hash,f.source_id,v.course_id,v.edition_id,v.revision_no,
         v.digest,f.url,f.captured_at,f.evidence_until,200,true,e.starts,f.raw_hash
       FROM revision v JOIN intake f USING(capture_id) JOIN flow_batch b USING(batch)
-        JOIN edition e USING(course_id,edition_id) WHERE f.capture_id='${saved.capture}';
+        JOIN edition e USING(course_id,edition_id) WHERE f.capture_id='${saved.capture}' AND v.revision_no=2;
       INSERT INTO decision SELECT '${approval}',course_id,edition_id,revision_no,digest,round_id,'approve',NULL,
         decode('${approver}','hex'),'Ensayo DMC registrado',NULL,clock_timestamp()+interval '12 hours'
         FROM observation WHERE round_id='${round}';
@@ -127,7 +134,7 @@ export async function seedTrial({sql,sha,denied,pair,order,command,stable}) {
       modality:{...equivalent,dmc:{...equivalent.dmc,mode:'online'}},
       price:{...equivalent,dmc:{...equivalent.dmc,price_pen:0}},
       edition:{...equivalent,baseline:{...ref,edition:'2'}},
-      revision:{...equivalent,baseline:{...ref,revision:2}}, mismatch:{...equivalent,baseline:{...ref,capture:randomUUID()}},
+      revision:{...equivalent,baseline:{...ref,revision:1}}, mismatch:{...equivalent,baseline:{...ref,capture:randomUUID()}},
       origin:{...equivalent,dmc:{...equivalent.dmc,url:url+'/'}}, prior:{...equivalent,baseline:{...ref,raw:sha('ajeno')}},
       method:{...equivalent,dmc:{...equivalent.dmc,version:'dmc-v2'}}, mass:{...equivalent,massFailure:true},
       noFacts:{raw:initial.raw,date:claim.start}, sameRawWrongOffer:{...samples.offer,raw:initial.raw}};

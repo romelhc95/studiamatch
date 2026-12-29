@@ -6,7 +6,7 @@ export type SaveDraft = (args: {
 }) => Promise<unknown>;
 type Values = Record<string, string | number | null>;
 export type Draft = {
-  source?: string; edition?: string; revision?: number; proof?: string;
+  missing?: string[]; source?: string; edition?: string; revision?: number; proof?: string;
   changes?: unknown[]; lastDecision?: unknown; pending?: boolean;
   course: string; version: number; institution: string; status: string;
   values: Values; start: string | null; saved?: string; mode: 'edit' | 'saved' | 'preview';
@@ -43,7 +43,7 @@ async function detail(read: Read, course: string): Promise<Draft> {
   const start = row.current_values.start_date;
   requireValid(start === null || typeof start === 'string');
   return { course, version: row.version, status: row.editorial_status, institution: row.institution_name,
-    source: row.source, edition:row.edition, revision:row.revision, proof:row.proof,
+    missing: row.missing, source: row.source, edition:row.edition, revision:row.revision, proof:row.proof,
     changes:row.changes,lastDecision:row.last_decision,pending:row.has_unpublished_changes && row.revision>1,
     values, start, mode: 'edit' };
 }
@@ -56,7 +56,7 @@ function screen(state: Draft, attempt?: URLSearchParams) {
     values: Object.fromEntries(draftKeys.map(key => [key, normalize(attempt.get(key)!)])),
     inputReason: normalize(attempt.get('reason')!),
   };
-  return { state, view: { revision:state.revision, mode, values, institution, version, saved, source:state.source, pending:state.pending,
+  return { state, view: { revision:state.revision, mode, values, institution, version, saved, missing:state.missing, source:state.source, pending:state.pending,
     changes:state.changes,lastDecision:state.lastDecision, invalid: !!attempt, ...retry } };
 }
 

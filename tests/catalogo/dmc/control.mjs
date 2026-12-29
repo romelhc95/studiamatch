@@ -1,3 +1,4 @@
+import {profileCases} from './profiles.mjs';
 import {directCases} from './direct.mjs';
 import {Manual} from '../../../scripts/certificacion/services/manual.mjs';
 import {discover,courseReader,monitorFor} from '../../../scripts/certificacion/course.mjs';
@@ -42,6 +43,7 @@ function authorize(order){
 }
 export default {async test(_ctrl,_env,execution){
   await directCases(ok,deny,rule);
+  await profileCases(ok,deny,rule,index,bound);
   ok(JSON.stringify(await listing(index))===JSON.stringify([url]),'índice');
   await deny(()=>detail(body),'DMC_EDITION_LINK');
 
