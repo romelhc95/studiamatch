@@ -2,6 +2,8 @@
 import {execFileSync} from 'node:child_process';
 import {cpSync,symlinkSync,mkdtempSync,readdirSync,rmSync} from 'node:fs';
 import {join,resolve,basename} from 'node:path';
+import {register} from 'node:module';
+import {pathToFileURL} from 'node:url';
 import {tmpdir} from 'node:os';
 import assert from 'node:assert/strict';
 
@@ -24,6 +26,20 @@ try{
   const entries=['admin','approve','custody','enrol','flow','panel','site'].map(name=>name+'.mjs');
   assert.deepEqual(readdirSync(pack).sort(),entries);
   for(const name of entries)run('--check',join(pack,name));
+  // Node carga los ESM finales. Solo el módulo propio del runtime se sustituye.
+  register('data:text/javascript,'+encodeURIComponent(`
+    export function resolve(id,context,next) {
+      if(id==='cloudflare:workers') return {shortCircuit:true,url:'data:text/javascript,export class WorkerEntrypoint {}'};
+      return next(id,context);
+    }
+  `));
+  for(const entry of ['Flow','Enrol','Panel']){
+    const mod=await import(pathToFileURL(join(pack,entry.toLowerCase()+'.mjs')));
+    assert.equal(typeof mod.default,'function',entry);
+    assert.equal(mod[entry],mod.default,entry+' requiere un alias de la clase predeterminada');
+    assert.equal(typeof mod.default.prototype.databaseReady,'function',entry);
+    assert.ok(!('fetch' in mod.default.prototype),entry+' solo admite RPC');
+  }
   console.log('Siete módulos de certificación compilados y verificados');
 }finally{
   rmSync(root,{recursive:true,force:true});
