@@ -26,7 +26,7 @@ BEGIN
   INSERT INTO flow_attempt VALUES(b,item_id,1,t-interval '55 minutes',200);
   INSERT INTO flow_receipt VALUES(b,item_id,1,'FG1',inst,'recorded',t-interval '54 minutes');
   INSERT INTO source_proposal SELECT src,inst,b,item_id,'https://ejemplo.invalid',sha256(convert_to(to_jsonb(ip)::text,'UTF8')),
-    t-interval '53 minutes' FROM institution_profiles ip WHERE institution_id=inst;
+    t-interval '53 minutes',NULL,NULL,NULL,NULL,sha256('índice'::bytea),address FROM institution_profiles ip WHERE institution_id=inst;
   UPDATE flow_batch SET phase='done' WHERE batch=b;
   UPDATE source_proposal SET approval_id=gen_random_uuid(),approved_by=editor,approved_at=t-interval '52 minutes',
     valid_until=t+interval '21 days' WHERE source_id=src;

@@ -1,5 +1,7 @@
 import {readQueue} from '../compiled/queue.js';
 import {editions} from '../../scripts/certificacion/editions.mjs';
+import {controlPage} from '../../admin/cloudflare/management.mjs';
+import {providers} from '../../scripts/certificacion/providers.mjs';
 import {custody} from '../../scripts/certificacion/custody.mjs';
 import {invitations,reserveOwner} from '../../scripts/certificacion/invitations.mjs';
 import {randomUUID,randomBytes,createHmac} from 'node:crypto';
@@ -68,7 +70,7 @@ async function race(first,second){
     assert(y.stale());
   }finally{for(const c of [x,y])if(c.p.exitCode===null)c.p.kill();}
 }
-export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
+export async function journey({id,secondPair,actor,digest,operator,approver,sql,sha,cuts}){
   const flow=flowPort(as('flow')),auth=approvalPort(as('approve')),panel=panelPort(as('panel'));
   const origin='https://ejemplo.invalid';
   const context=await flow.context(id);
@@ -100,16 +102,49 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   const schedule=(paused,minute=null,station='FG1')=>call('settings',{action:'schedule',station,paused,minute,reason:'Horario de ensayo'});
   const lima=()=>Number(sql("SELECT (extract(hour FROM t)*60+extract(minute FROM t))::int FROM (SELECT now() AT TIME ZONE 'America/Lima' t) x"));
   const secret=randomBytes(32).toString('hex');
-  let used=0;
-  const vault=custody(randomBytes(32),new Map([['estudio',{models:['modelo'],extract:async input=>{
-    assert.equal(input.model,'modelo');assert(input.secret.toString()===secret);used++;return {duration:'4 horas'};
-  }}]]));
-  const engine=()=>vault.seal('estudio','modelo',secret);
-  assert.throws(()=>vault.seal('otro','modelo',secret));
-  for(const sealed of [vault.seal('estudio','modelo',randomBytes(32).toString('hex')),engine()]){
-    assert.equal((await call('settings',{station:'FG2',action:'engine',sealed,reason:'Custodia verificada'})).committed,true);
-    assert(!JSON.stringify(await call('manage',{action:'overview'})).includes(sealed.cipher));
+  const mini='gpt-4.1-mini',nano='gpt-4.1-nano';
+  const large='llama-3.3-70b-instruct-fp8-fast',small='llama-3.1-8b-instruct';
+  const used=[], answer={duration:'4 horas',mode:null};
+  const engines=providers({CERT_OPENAI_ENABLED:'1',CERT_WORKERS_AI_ENABLED:'1',AI:{async run(model,input){
+    assert.equal(model,'@cf/meta/'+small);
+    assert(!JSON.stringify(input).includes(secret));used.push('cloudflare');
+    return {response:answer};
+  }}},async(url,{body,headers})=>{
+    assert(headers.Authorization==='Bearer '+secret && !JSON.stringify(body).includes(secret));
+    assert.equal(JSON.parse(body).model,nano);used.push('openai');
+    return Response.json({status:'completed',output:[{type:'message',role:'assistant',status:'completed',
+      content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
+  });
+  const vault=custody(randomBytes(32),engines);
+  const settings=sealed=>({action:'engine',station:'FG2',sealed,reason:'Cambio acotado de prueba'});
+  const choose=async (name,model,key)=>{
+    const form=new URLSearchParams({move:'control:'+name,reason:'Selección en laboratorio'});
+    if(model)form.set('model',model);
+    if(key)form.set('key',key);
+    const {view}=await controlPage({form,previous:{controls:{}}},(op,args)=>call(op,args),vault);
+    assert.equal(view.status,'ok');
+    assert(!JSON.stringify(view).includes(secret));
+    const item=view.controls.flows.find(f=>f.station==='FG2');
+    assert.equal(item.provider,name==='rules'?null:name);
+    assert.equal(item.model,model??null);
+    const setting='engine/'+(name==='rules'?name:name+'/'+item.model);
+    const event=JSON.parse(sql("SELECT detail::text FROM admin_privado.access_audit WHERE event='portal' AND detail->>'action'='setting' ORDER BY recorded_at DESC LIMIT 1"));
+    assert(event.setting===setting && event.reason==='Selección en laboratorio' && event.station==='FG2');
+    assert(!JSON.stringify(event).includes(secret));
+  };
+  await assert.rejects(call('settings',settings(null),'aal1'));
+  await assert.rejects(call('settings',settings({provider:'otro',model:'otro'})));
+  const envelope=vault.seal('openai',mini,secret);
+  for(const invalid of [{provider:'cloudflare',model:large,cipher:'abcd'},
+      {provider:'cloudflare',model:nano},{provider:'cloudflare',model:'@cf/meta/'+small},
+      {provider:'cloudflare'},{...envelope,model:small},{...envelope,model:undefined}]){
+    await assert.rejects(call('settings',settings(invalid)));
   }
+  await choose('openai',mini,randomBytes(32).toString('hex'));
+  await choose('rules');
+  await choose('cloudflare',large);
+  await choose('openai',mini,randomBytes(32).toString('hex'));
+  await choose('openai',nano,secret);
   // Evidencia del único banco aislado. Antes de informar, enlazar el recibo persistido
   // con la estación, lote, intento y resultado de esta ejecución.
   function receipt(order,status,join,where){
@@ -177,10 +212,14 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
     console.log('007',order.station,'pausa, fuera de horario y ventana única tras reanudar');
   }
   const scheduledCapture=await openSlot(capture,{...tx(),harvester});
-  const stored=await runStation(flow,scheduledCapture,{...tx(),harvester});
+  const stored=await runStation(flow,scheduledCapture,{...tx(),harvester,async enrich(config,request){
+    await assert.rejects(call('settings',settings(null)));
+    return vault.enrich(config,request);
+  }});
   await checkSlot(scheduledCapture,{...tx(),harvester});
   assert.equal(stored.course,course);
-  assert.equal(used,1);
+  assert.deepEqual(used,['openai']);
+  assert.equal(sql("SELECT field_sources->'inference'->>'provider' FROM catalogo_privado.stage_result WHERE stage='classified'"),'openai');
   assert.equal(sql("SELECT duration FROM catalogo_privado.courses"),'4 horas');
   console.log('007 HTML JSON-LD, proveedor elegido, clave sustituida en custodia aislada, extracto acreditado');
   await assert.rejects(runStation(flow,capture,{...tx(),harvester}));
@@ -294,6 +333,7 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   actor=second;expected='user';
   await assert.rejects(call('contacts',{}));
   await assert.rejects(manage('overview'));
+  await assert.rejects(call('settings',settings(null)));
   await assert.rejects(call('decision',{inspect:'withdraw',course}));
   await assert.rejects(call('quality',{course,value:'archive',version:1,reason:'No permitido'}));
   actor=original;expected='admin';
@@ -524,12 +564,38 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   assert.deepEqual((await call('admin_get_course_editorial',{p_course_id:course})).changes,latest.changes);
   console.log('007 publicación user con motivo propio, nueva versión, atribución intacta tras suspensión');
   assert.deepEqual(await client(),[v2.name]);
-  const sibling=randomUUID(), otherPage={...page,url:origin+'/otra/'};
-  const reader=courseReader({course:sibling,category,category_name:'Ensayo',edition:'2',slug:'otra',institution:id,
+  // 010 no permite una segunda captura sobre el mismo par. Se comprueba
+  // aislamiento con otra institución y su propio permiso de lectura.
+  const distinct={...capture,job:randomUUID(),url:origin+'/otra/'};
+  await assert.rejects(runStation(flow,distinct,{...tx(),harvester,read:()=>assert.fail('Lectura indebida')}));
+  const {institution,pair,origin:secondOrigin}=secondPair;
+  const sibling=randomUUID(), otherPage={...page,url:secondOrigin+'/otra/'};
+  const otherContext=await flow.context(institution);
+  const listing={...job('FG1'),institution,pair,url:otherContext.seeds[0]};
+  const fetchOther=async url=>{
+    const content=url===listing.url?{...index,itemListElement:[otherPage]}:otherPage;
+    return Object.defineProperty(new Response(html(content)),'url',{value:url});
+  };
+  const proposal2=await runStation(flow,listing,{...tx(),read:fetchOther});
+  assert.deepEqual(proposal2.candidates,[otherPage.url]);
+  const approval2={...approval,institution,pair,origin:secondOrigin,proposal:proposal2.proposal,approval:randomUUID()};
+  assert.equal(await auth.approve(approval2),approval2.approval);
+  const reader=courseReader({course:sibling,category,category_name:'Ensayo',edition:'2',slug:'otra',institution,
     topic:page.about,url:otherPage.url,zone:'America/Lima',authority:'Ensayo'});
-  await runStation(flow,{...capture,job:randomUUID(),url:otherPage.url},{...tx(),harvester:reader,read:async url=>{
-    const answer=new Response(html(otherPage)); Object.defineProperty(answer,'url',{value:url});return answer;
-  }});
+  await choose('cloudflare',large);
+  await choose('cloudflare',small);
+  await runStation(flow,{...capture,job:randomUUID(),institution,pair,source:proposal2.proposal,url:otherPage.url},
+    {...tx(),harvester:reader,read:fetchOther});
+  assert.deepEqual(used,['openai','cloudflare']);
+  const models=sql("SELECT field_sources->'inference'->>'model' FROM catalogo_privado.stage_result WHERE stage='classified' ORDER BY 1");
+  assert.equal(models,nano+'\n'+small);
+  console.log('010 dos modelos por proveedor, rechazo de cruces y omisiones, elección auditada y efectiva en ambas capturas sintéticas');
+  assert.equal(sql(`SELECT count(*) FROM catalogo_privado.stage_result WHERE stage='classified' AND field_sources->'inference' @> '{"used":true,"duration":true,"mode":false}'::jsonb`),'2');
+  await choose('rules');
+  console.log('010 Admin MFA, selección y sustitución del motor, OpenAI y Cloudflare simulados, procedencias FG2 y vuelta a reglas');
+  const otherScope=JSON.stringify({...JSON.parse(scope),institution,pair,origin:secondOrigin});
+  const secondReader=editions(as('site'),async()=>true,otherScope,sha(otherScope));
+  const readSecond=async()=> (await secondReader.page(0,sha(otherScope))).rows.map(text=>JSON.parse(text).course.name);
   const sister='Segunda ficha';
   const quality=(value,version)=>call('quality',{course:sibling,value,version,reason:'Control de verificación'});
   assert((await quality('pending',1)).committed);
@@ -543,7 +609,8 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   console.log('007 calidad con versión 4 y revisión 3, sin inventar un cambio de campo');
   const {display:otherDisplay,values:otherValues,...nextRef}=await call('decision',{inspect:'publish',course:sibling});
   assert.equal((await call('decision',{confirm:nextRef,reason:'Otra ficha autorizada'})).committed,true);
-  assert.deepEqual(await client(),[v2.name,sister]);
+  assert.deepEqual(await client(),[v2.name]);
+  assert.deepEqual(await readSecond(),[sister]);
   const monitor={...job('FG3'),source:proposal,url:capture.url,approval:newer,massFailure:false};
   const verify=monitorFor(currentCut.binding);
   assert.equal(verify(Buffer.from('distinta'),monitor).matched,false);
@@ -574,7 +641,8 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
     AND x.purpose='monitor' AND x.status=404 AND NOT x.source_down AND x.source_id=${literal(proposal)}`);
   assert.equal(await site.current(newer),null);
   assert.equal((await get(service)).status,503);
-  assert.deepEqual(await client(),[sister]);
+  assert.deepEqual(await client(),[]);
+  assert.deepEqual(await readSecond(),[sister]);
   await assert.rejects(buildCut());
   assert.notEqual((await send()).status,201);
   assert.equal(sent.length,2);
@@ -589,7 +657,8 @@ export async function journey({id,actor,digest,operator,approver,sql,sha,cuts}){
   assert.equal(reads,countBefore);
   assert.equal((await call('quality',{course,version:4,value:'archive',reason:'Archivo tras retirar'})).committed,true);
   assert.equal((await call('admin_get_course_queue_filtered',{})).length,1);
-  assert.deepEqual(await client(),[sister]);
+  assert.deepEqual(await client(),[]);
+  assert.deepEqual(await readSecond(),[sister]);
   console.log('LAB-PG17 FG3 recibo verificado');
   console.log('007 Worker dinámico y dos fichas, relectura al publicar, conserva la otra tras FG3 y retiro');
   console.log('007 solicitudes 1/2, bandeja privada y retirada, FG3 404 oculta y bloquea contacto');

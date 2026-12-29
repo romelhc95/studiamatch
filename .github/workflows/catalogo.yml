@@ -56,6 +56,8 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/certificacion,dst=/lab/scripts/certificacion,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/panel.mjs,dst=/lab/admin/cloudflare/panel.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/management.mjs,dst=/lab/admin/cloudflare/management.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/harvester-models.mjs,dst=/lab/admin/cloudflare/harvester-models.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/draft-fields.mjs,dst=/lab/admin/cloudflare/draft-fields.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/db,dst=/lab/db,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/web/scripts/migraciones.mjs,dst=/lab/web/scripts/migraciones.mjs,readonly" \
@@ -80,8 +82,10 @@ jobs:
         if: (github.base_ref || github.ref_name) == 'develop'
         shell: bash
         run: |
+          test "$(grep -Fxc '010 contención real en activación y FG2. Tres tipos, tres propuestas aprobadas, tres fichas sin publicación.' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc 'LAB-PG17 FG2 recibo verificado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
-          printf '%s\n' '### FG2 · captura · solo laboratorio PG17' 'Captura sintética, tres etapas confirmadas y curso pendiente.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
+          test "$(grep -Fxc '010 Admin MFA, selección y sustitución del motor, OpenAI y Cloudflare simulados, procedencias FG2 y vuelta a reglas' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          printf '%s\n' '### FG2 · captura · solo laboratorio PG17' 'Tres tipos sintéticos con una ficha por tipo en PG17. Selección desde Admin con OpenAI y Cloudflare simulados en un recorrido separado.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: FG3 · vigilancia en laboratorio PG17
         if: (github.base_ref || github.ref_name) == 'develop'
@@ -198,6 +202,6 @@ jobs:
                 "$1" "$compiled/cloudflare/session.test.mjs"
                 "$1" "$compiled/cloudflare/access.test.mjs"
                 NODE_PATH="$PWD/web/node_modules" "$1" "$compiled/cloudflare/free.test.mjs"
-                "$1" --test tests/catalogo/servicios.test.mjs tests/catalogo/dmc.test.mjs
+                "$1" --test tests/catalogo/servicios.test.mjs tests/catalogo/dmc.test.mjs tests/catalogo/harvester.test.mjs
                 "$1" tests/catalogo/paquetes.mjs
               ' _ "$node_bin"

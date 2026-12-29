@@ -1,0 +1,209 @@
+{
+  "ambiguous": {
+    "raw": "3dc661321026492837112f163d236b89a36402ab7c21c57e9d369144938578ee"
+  },
+  "date": {
+    "date": "2099-01-08",
+    "dmc": {
+      "content": "c385a6a9956b840672eef93676b6da8e38ce5a90a16260d157b5304d75fb238a",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "6c22510e3f50031f4f8304d6df0aa371e9ec6bd410352338db4bdb282ba4f5e8",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "start": "2099-01-08",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "de8def5a7b38be0c647d50594c4b24fba8ccaef0be9012b1bfbdaada4b0c271f"
+  },
+  "equivalent": {
+    "date": "2099-01-07",
+    "dmc": {
+      "content": "70ca861204466cee2c5f6cf14f5d5cf740f2a4aac5f62653a8a7a3abb5148461",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "6f3dcdafae15f9fffc659cda57c196fba36fc21f92e6836bdd92cfce715fd2c7",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "a622a7c66ae4906e9baea99cf6861d8ac090a555cfa84a2c57e9802e43174a41"
+  },
+  "hours": {
+    "date": "2099-01-07",
+    "dmc": {
+      "content": "e12cd8baf6fe7dca411b05f771d723d743340ed8fefac13565872cd3a46811bd",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "30 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "5d2660d8e56ff8310754c60501e4e704bea745ea989e6336cd2d7a9754ac96ab",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "963f6d0ee96b5fad03ffa2e7f20bd7281f0776ba9070d5360c702c226e9fcf21"
+  },
+  "initial": {
+    "dmc": {
+      "content": "70ca861204466cee2c5f6cf14f5d5cf740f2a4aac5f62653a8a7a3abb5148461",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "6f3dcdafae15f9fffc659cda57c196fba36fc21f92e6836bdd92cfce715fd2c7",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "fields": {
+      "authority": "Ensayo",
+      "category": "00000000-0000-4000-8000-000000000002",
+      "category_name": "Ensayo",
+      "course": "00000000-0000-4000-8000-000000000001",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "edition": "1",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "price_pen": null,
+      "price_status": "consultar",
+      "slug": "curso",
+      "start": "2099-01-07",
+      "zone": "America/Lima"
+    },
+    "raw": "c6d8755f5f07fe342a2582050e8b48d61af8b52041e5edca41727a1fab226fa4",
+    "stages": [
+      {
+        "digest": "e0a051021e49731ff94b7076a28ae4c18bbfbdac3f838ccd03751515ef494ef2",
+        "stage": "normalized"
+      },
+      {
+        "digest": "05147f54f00bcec8b2d5baeb602190ae5d26bc0f38bdec651e248cade94b1610",
+        "stage": "enriched"
+      },
+      {
+        "digest": "7c7a46e8a4ea723fdffd29cd7536f1cc8fb16274baef4d2ab86d9a3ae8834a29",
+        "stage": "classified"
+      }
+    ]
+  },
+  "mode": {
+    "date": "2099-01-07",
+    "dmc": {
+      "content": "69dda3b05bc9b176d4fbc483231564c9a3259ef0346c2949e1e4089d2b733edf",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "6f3dcdafae15f9fffc659cda57c196fba36fc21f92e6836bdd92cfce715fd2c7",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "d153dfbe5e8b57266a6664341e51b99272e8d17ccd90b7bec13f7e13e270bdb8"
+  },
+  "offer": {
+    "date": "2099-01-07",
+    "dmc": {
+      "content": "771c27106251b6b4e8331945c1e81e82269f5a531ff78f9294fface345b2cbfe",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "ca8a33ad6986659e1e73d6a0a7196cadbc8724b20f36598ba00d1371c614d5d9",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "a73ee2add71ae941b1cffad85305a0c633ac87097bfdbd86f48af1c9775d2145"
+  },
+  "product": {
+    "date": "2099-01-07",
+    "dmc": {
+      "content": "70ca861204466cee2c5f6cf14f5d5cf740f2a4aac5f62653a8a7a3abb5148461",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "6f3dcdafae15f9fffc659cda57c196fba36fc21f92e6836bdd92cfce715fd2c7",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "d15dd7a7a25c0ce9e9d4501013f334a46d1f697f9358fd634011fa85e5c8dfcf",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "07d38e77e2a19c9b4d957612ff88eb689f9758a708ba6d69c57212dc79fc1c2e"
+  },
+  "structured": {
+    "date": "2099-01-07",
+    "dmc": {
+      "content": "70ca861204466cee2c5f6cf14f5d5cf740f2a4aac5f62653a8a7a3abb5148461",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps",
+      "offer": "4fe9239384f657bd5516b5c6d8142e823dd590b6229fdeb60e351dfe4c37499b",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "d8f3846f632bbf6b30dfd8bde883e6d4dcef40f79029f1463f3e47d275532963",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "9073220df75c50d3d9d2341dcf18309259a260b04fa43c642dd4dc720ae4bbc9"
+  },
+  "title": {
+    "date": "2099-01-07",
+    "dmc": {
+      "content": "dea1b0679d79a5859a9ba2fb0c1e181d7593476e6a4aad066e46a2186aa2b215",
+      "course_type": "course",
+      "description_long": null,
+      "duration": "28 horas",
+      "mode": null,
+      "name": "MLOps LLMOps II",
+      "offer": "6f3dcdafae15f9fffc659cda57c196fba36fc21f92e6836bdd92cfce715fd2c7",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "start": "2099-01-07",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "version": "dmc-v1"
+    },
+    "raw": "51fcac22ab2eae5bd7dc41c2c391641909c46671a315931e92b82d864f830b53"
+  },
+  "wrongUrl": {
+    "raw": "c57028939d38f90d17630bde525a879fb0da21109be0ea1ee1b630094c99fc9e"
+  }
+}

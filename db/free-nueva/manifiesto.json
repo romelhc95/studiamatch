@@ -88,14 +88,23 @@
           "bytes": 17351,
           "sha256": "24b70ca0ddf9624ffa40967a7c31abb482565ea6ea100a3a8fcf81f9b0bed974"
         }
+      },
+      {
+        "version": "20261229200357",
+        "name": "studiamatch_piloto_tipos",
+        "sha256": "84d301df735faf0605be4a11f3f4c1212935f3322b929bdad2bd75b06d0312df",
+        "statement": {
+          "bytes": 38668,
+          "sha256": "b3b3dee4d12dc495484cfcfffea7cd6627a7ad424b92788facf6f69ccc6e6640"
+        }
       }
     ]
   },
   "privateSha256": "6b3f69a0e4574b6952c7edd088d324107ce3ae0bac9bd8b103bb6e06596e93e9",
   "operatorSha256": "e3e16aab928056b05e7e3a869eb37b5730e59f0306fff25e9704f3dc0c22e039",
   "operations": {
-    "contrato.mjs": "39f3f86db0f7dd1a4070451ef98de1a207fa82c56460eda0bed2d48106901437",
-    "conciliar.mjs": "3bc44fa1566b40b8e026f4bd8439cdcbef33bdc5fa5de79d745cdc6fc48cf106",
-    "operar.sql": "33911db5a5eb5a1a2be7589ae5311cc1b5d4d547aaad53b4646741e20a629a20"
+    "contrato.mjs": "f00cc5f725d1117a8ae6589c35db7e0045c4a3a6901e74a7d5d9e513dea4c733",
+    "conciliar.mjs": "cf04b78528c7bf2707df6eb1fdb96577cdfc8a2fa47dc02744c4d18cf2adb9de",
+    "operar.sql": "6ae3f937015959db7999d423048560cfa3204b18fd5b436e1bc42bbb8848c823"
   }
 }

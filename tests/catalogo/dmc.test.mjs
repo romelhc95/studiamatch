@@ -26,10 +26,10 @@ test('DMC distingue la fecha de los importes en soles de la misma tarjeta',()=>{
     assert.throws(()=>editionFacts(blocks,[card(...dates)]),/DMC_(EDITION|DATE)/);
 });
 
-test('FG3 mantiene la comprobación de bytes aunque la fecha sea idéntica',()=>{
+test('FG3 fuera de DMC mantiene la comprobación de bytes aunque la fecha sea idéntica',()=>{
   const body=Buffer.from('7 de enero, 2027');
-  const task={url:dmc.url,approval:'prueba'};
-  const check=monitorFor({url:dmc.url,start:'2027-01-07',decision:{approval:task.approval,round:1,digest:'revision'},
+  const task={url:other.links[0].url,approval:'prueba'};
+  const check=monitorFor({url:task.url,start:'2027-01-07',decision:{approval:task.approval,round:1,digest:'revision'},
     initial:{round:1,rawHash:createHash('sha256').update(body).digest('hex')}});
   assert.equal(check(body,task).matched,true);
   assert.equal(check(Buffer.concat([body,Buffer.from(' ')]),task).matched,false);

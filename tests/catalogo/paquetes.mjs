@@ -40,6 +40,22 @@ try{
     assert.equal(typeof mod.default.prototype.databaseReady,'function',entry);
     assert.ok(!('fetch' in mod.default.prototype),entry+' solo admite RPC');
   }
+  const vault=await import(pathToFileURL(join(pack,'custody.mjs')));
+  assert.equal(vault.default,vault.Seal);
+  assert(!('fetch' in vault.Engine.prototype) && !('fetch' in vault.Seal.prototype));
+  assert(!('seal' in vault.Engine.prototype) && !('enrich' in vault.Seal.prototype));
+  const seal=new vault.Seal(),engine=new vault.Engine();
+  let calls=0;
+  seal.env=engine.env={CERT_WORKERS_AI_ENABLED:'1',AI:{async run(model){
+    calls++;
+    assert.equal(model,'@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+    return {response:{duration:'4 horas',mode:null}};
+  }}};
+  const sealed=seal.seal('cloudflare','llama-3.3-70b-instruct-fp8-fast');
+  const output=await engine.enrich(sealed,{description:'4 horas',missing:['duration']});
+  assert.equal(output.duration,'4 horas');
+  assert.equal(calls,1);
+  console.log('Custodia aislada. Seal y Engine compilados con enlace AI simulado.');
   const {Manual}=await import(pathToFileURL(join(pack,'manual.mjs')));
   const {testManual}=await import('./manual.mjs');
   await testManual(Manual);

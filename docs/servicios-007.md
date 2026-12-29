@@ -16,7 +16,7 @@ Usar directorios de salida nuevos. Si la compilación vacía limpia su workspace
 
 ## Compatibilidad por servicio
 
-Conservar el descriptor cerrado anterior. Preparar ocho módulos ESM autónomos con `compatibility_date = "2026-10-19"` y `nodejs_compat`. En Admin, Enrol, Panel, Flow, Approve y Site añadir `fetch_redirect_error` para rechazar redirecciones antes de transmitir una segunda petición. Custody y Manual solo necesitan `nodejs_compat`. Conservar los namespaces SQLite y cuotas de Admin y Site. Quitar enlaces de base anteriores. No montar controladores PostgreSQL, cadenas de conexión ni rutas alternativas.
+Conservar el descriptor cerrado anterior. Preparar ocho módulos ESM autónomos con `compatibility_date = "2026-10-19"` y `nodejs_compat`. En Admin, Enrol, Panel, Flow, Approve, Custody y Site añadir `fetch_redirect_error` para rechazar redirecciones antes de transmitir una segunda petición. Manual solo necesita `nodejs_compat`. Conservar los namespaces SQLite y cuotas de Admin y Site. Quitar enlaces de base anteriores. No montar controladores PostgreSQL, cadenas de conexión ni rutas alternativas.
 
 ## Transporte 008
 
@@ -49,13 +49,13 @@ En site.mjs crear de forma separada el namespace SQLite InquiryQuota como CERT_C
 
 [Procedimiento de estaciones y prueba de DMC](piloto-dmc.md). El módulo manual.mjs se empaqueta por separado. Instanciar Manual solo como Workflow privado y sin rutas públicas.
 
-Tras identificar y activar el único par mediante el contrato de doble aprobación de 007, fijar CERT_ORIGIN HTTPS sin ruta, CERT_INSTITUTION, CERT_PAIR y CERT_ORDER_SHA256 por separado en los dos servicios. El custodio verifica los bytes antes de fijar su propio pin. El ejecutor no puede elegirlo. No derivar aprobaciones del cuerpo recibido.
+Tras identificar y activar el par del tipo elegido mediante el [contrato de doble aprobación de 010](operacion-007.md#autorizar-y-operar-una-pareja), fijar CERT_ORIGIN HTTPS sin ruta, CERT_INSTITUTION, CERT_PAIR y CERT_ORDER_SHA256 por separado en los dos servicios. El custodio verifica los bytes antes de fijar su propio pin. El ejecutor no puede elegirlo. No derivar aprobaciones del cuerpo recibido.
 
 La entrada es la cadena JSON compacta exacta con kind, since y until en milisegundos Unix, order según operación 007 y únicamente los identificadores de extracción o comprobación necesarios. Máximo cinco minutos. Para kind run omitir scheduled. FG1 recibe la semilla exacta. Antes de FG2, usar kind origin con el objeto de approve_origin, incluido el segundo actor y su vencimiento. FG2 añade rule según courseReader y usa la URL de la candidatura aprobada. FG3 añade grant de la edición aprobada para monitorFor y exige en order la decisión y massFailure booleano ya cotejado. La autorización se renueva para cada orden. No repetir el mismo job. Un acuse incierto exige lectura independiente.
 
-El único GET de origen consume datos estructurados, sin credenciales, parámetros ni redirección. Aprobar por fuera las exclusiones del perfil, la URL, DNS y el egreso público en cada ventana. El código no realiza resolución DNS independiente ni rastreo general. La admisión y el recibo se validan por 007. No habilitar lectores ni horarios sin esos controles.
+El único GET de origen consume datos estructurados, sin credenciales, parámetros ni redirección. Aprobar por fuera las exclusiones del perfil, la URL, DNS y el egreso público en cada ventana. El código no realiza resolución DNS independiente ni rastreo general. La admisión y el recibo se validan por 010. No habilitar lectores ni horarios sin esos controles.
 
-custody.mjs separa el entrypoint de sellado para CERT_CUSTODY del entrypoint Engine para CERT_ENGINE del flujo. Requiere CERT_MASTER de 32 bytes hexadecimales, CERT_PROVIDER y CERT_MODEL autorizados. Si se configuró motor, Engine necesita CERT_EXTRACTOR.extract como adaptador privado del proveedor homologado. Este adaptador recibe el material solo en memoria, debe acotar la salida y excluir registros. No se incluye un proveedor externo. Sin motor configurado se mantiene la extracción estructurada local.
+El [contrato de Harvester](harvester-010.md) detalla la selección, las dos entradas de custodia, los permisos independientes y la conciliación. El modo inicial usa solo reglas.
 
 ## Retorno
 

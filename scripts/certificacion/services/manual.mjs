@@ -1,3 +1,4 @@
+import {direct,stops} from '../direct.mjs';
 import {dmc,evidenceStops} from '../dmc.mjs';
 // Conductor privado opcional, una instancia por orden. Sin HTTP, cron ni credenciales.
 // Separar los montajes de ejecución y de aprobación de origen.
@@ -44,7 +45,8 @@ export class Manual extends WorkflowEntrypoint {
         }
         const r=await env.CERT_FLOW.run(env.CERT_COMMAND);
         requireValid(r.job===order.job);
-        if(env.CERT_ORIGIN===dmc.origin && order.station!=='FG3' && evidenceStops.has(r.blocked))
+        if(order.station!=='FG3' && ((env.CERT_ORIGIN===dmc.origin && evidenceStops.has(r.blocked))
+          || (direct.has(env.CERT_ORIGIN) && stops.has(r.blocked))))
           return {state:'BLOCKED',job:order.job,reason:r.blocked};
         requireValid(Number.isInteger(r.status) && r.status>=100 && r.status<=599);
         const base={job:r.job,status:r.status};
@@ -54,7 +56,7 @@ export class Manual extends WorkflowEntrypoint {
         }
         if(r.status!==200)return {...base,state:'FAILED'};
         if(order.station==='FG1'){
-          requireValid(uuid(r.proposal) && Array.isArray(r.candidates) && r.candidates.length>0 && r.candidates.length<=100);
+          requireValid(uuid(r.proposal) && Array.isArray(r.candidates) && r.candidates.length===1);
           return {...base,state:'PROPOSED',proposal:r.proposal,urls:r.candidates.map(hash)};
         }
         requireValid(uuid(r.capture) && r.course===rule.course);

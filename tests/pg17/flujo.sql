@@ -76,7 +76,7 @@ BEGIN
   ALTER TABLE institutions DROP CONSTRAINT institutions_is_active_check,
     ADD CHECK(NOT is_active OR (id=md5('laboratorio1')::uuid AND slug='ejemplo-1'));
   ALTER TABLE institution_profiles DROP CONSTRAINT institution_profiles_is_active_check,
-    ADD CHECK(NOT is_active OR (institution_id=md5('laboratorio1')::uuid AND site_type='ensayo'));
+    ADD CHECK(NOT is_active OR (institution_id=md5('laboratorio1')::uuid AND site_type='traditional_ssr'));
   UPDATE institutions SET is_active=true WHERE id=inst;
   UPDATE institution_profiles SET is_active=true WHERE institution_id=inst;
   INSERT INTO flow_batch VALUES(b,'FG1',inst,NULL,actor_id,actor_id,'running',t-interval '1 hour',statement_timestamp()+interval '5 minutes');
