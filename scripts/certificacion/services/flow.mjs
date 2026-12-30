@@ -10,6 +10,7 @@ export default class Flow extends WorkerEntrypoint {
   databaseReady(){return database(this.env,'flow').ready();}
   run(raw){
     const env=this.env;
+    if('CERT_ENGINE' in env)throw Error('El piloto 013 requiere aislamiento de IA');
     const {order,rule,grant}=instruction(env,raw,'run');
     const port=flowPort(database(env,'flow'));
     return runStation(port,order,{
@@ -17,7 +18,7 @@ export default class Flow extends WorkerEntrypoint {
       harvester:order.station==='FG2'?courseReader(rule):undefined,
       verify:order.station==='FG3'?monitorFor(grant):undefined,
       approveRun:()=>env.CERT_APPROVER.admit(raw),
-      enrich:(engine,fields)=>env.CERT_ENGINE.enrich(engine,fields),
+      enrich:()=>{throw Error('Inferencia deshabilitada');},
       read:(url,options)=>{
         instruction(env,raw,'run');
         return fetch(url,options);

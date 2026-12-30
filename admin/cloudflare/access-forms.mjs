@@ -104,6 +104,7 @@ export const style = `
   .admin-links { display: flex; flex-wrap: wrap; justify-content: space-between; }
   .admin-links a { margin-top: .3rem; }
   .schedules { scroll-margin-top: 1rem; }
+  .pilot-order { overflow-wrap: anywhere; }
   .schedules article { margin: .8rem 0; padding: 1rem; border: 1px solid #dbe2f0; border-radius: .9rem; }
   .schedules article:focus { outline: 2px solid #696fd2; }
   .flow-title { display: flex; flex-wrap: wrap; gap: .4rem .75rem; align-items: center; }
@@ -113,8 +114,8 @@ export const style = `
   .schedules .paused { color: #764309; background: #fff0d5; }
   .schedules button[value^="control:edit:"], .schedules button[value="control:back"] {
     background: #eef0ff; color: #31379b; margin: 0; min-height: 2.75rem; }
-  .schedules article > form { float: right; margin: 0 0 .4rem .5rem; }
-  .schedules article > form button:hover, .schedules button[value="control:back"]:hover { background: #e0e4ff; }
+  #horarios article > form { float: right; margin: 0 0 .4rem .5rem; }
+  #horarios article > form button:hover, .schedules button[value="control:back"]:hover { background: #e0e4ff; }
   .schedules dl { clear: both; margin: 0; border-top: 1px solid #e4e8f5; display: grid; gap: 0 .5rem;
     grid-template-columns: 1fr .86fr 1.65fr 1.34fr; font-size: .89rem; font-variant-numeric: tabular-nums; }
   .schedules dd { white-space: normal; }
@@ -134,7 +135,8 @@ export const style = `
   .schedules [role="alert"] { background: #fff0ee; color: #982515; }
   @media (max-width: 46rem) {
     .schedules dl { grid-template-columns: 1fr 1fr; }
-    .schedules article { padding: .75rem; }
+    .pilot-order { overflow-wrap: anywhere; }
+  .schedules article { padding: .75rem; }
   }
   li button, button[value="list"] { width: auto; padding: .4rem .75rem; min-height: 2.75rem;
     font-size: .92rem; background: #eef0ff; color: #31379b; }
@@ -282,7 +284,7 @@ function render(title, label, content, status = 200, script = '') {
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
-    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-oyCmlJFIXoI4+LcPBE0iIaYBrS24SkimqCBcKz6cIjo='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-/9upbf8RG0jQ04nO+QL6tvVcd0UuDNI8TR7x2N8Lf5M='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
       + (script === checkLogin ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'"
         : script === checkTotp ? "; script-src 'sha256-n4FZkqq2KH2W3Lspgn5hODrse1BnKpoerxC/15hAKMQ='" : ""),
     'X-Robots-Tag': 'noindex, nofollow',

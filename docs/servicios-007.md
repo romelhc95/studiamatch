@@ -1,5 +1,7 @@
 # Paquetes privados de certificación sobre 007 y transporte 008
 
+En el piloto [013](ordenes-013.md) prevalece el montaje manual de órdenes. Flow debe quedar sin `CERT_ENGINE`, Approve recibe el documento completo y Site permanece cerrado. El transporte sigue en 008.
+
 Para el esquema actual consultar [perfiles, autorización y lectura de 011](calidad-011.md). El transporte sigue en 008.
 
 Usar junto con [operación y retorno](operacion-007.md) y el [contrato de Admin](../admin/cloudflare/README.md). La preparación no habilita cuentas, origen, firma, cuota, trabajos ni correo. Mantener las rutas públicas existentes. Los servicios auxiliares son módulos RPC privados de Workers, sin ruta, cron, listener HTTP ni workers.dev. No entregar un binding de servicio al navegador. Desactivar el registro de entradas, cabeceras, valores, SQL y errores remotos.
