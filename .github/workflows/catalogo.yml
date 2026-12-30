@@ -148,6 +148,12 @@ jobs:
         with:
           node-version: '20.20.2'
 
+      - name: Probar pasarela 014 sin credenciales ni conexión de ejecución
+        if: (github.base_ref || github.ref_name) == 'develop'
+        run: |
+          npm ci --prefix scripts/certificacion/acciones --ignore-scripts --no-audit --no-fund
+          node --test tests/catalogo/acciones-014.test.mjs
+
       - name: Instalar dependencias web
         working-directory: web
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -155,6 +161,10 @@ jobs:
       - name: Instalar dependencias fijadas de servicios
         working-directory: scripts/certificacion/services
         run: npm ci --ignore-scripts --include=dev --include=optional --no-audit --no-fund
+
+      - name: Empaquetar señal y pasarela de certificación
+        if: (github.base_ref || github.ref_name) == 'develop'
+        run: node scripts/certificacion/acciones/build.mjs "$RUNNER_TEMP/acciones-014"
 
       - name: Comprobar tipos
         working-directory: web
