@@ -56,6 +56,7 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/certificacion,dst=/lab/scripts/certificacion,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/panel.mjs,dst=/lab/admin/cloudflare/panel.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/targets.mjs,dst=/lab/admin/cloudflare/targets.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/management.mjs,dst=/lab/admin/cloudflare/management.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/harvester-models.mjs,dst=/lab/admin/cloudflare/harvester-models.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/draft-fields.mjs,dst=/lab/admin/cloudflare/draft-fields.mjs,readonly" \
