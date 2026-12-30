@@ -13,8 +13,9 @@ import {dmc} from '../../scripts/certificacion/dmc.mjs';
 import {extractorPin} from '../../scripts/certificacion/course.mjs';
 
 const literal=s=>"'"+String(s).replaceAll("'","''")+"'";
+let database='weekly_lab';
 function query(input,user='postgres'){
-  return execFileSync('/usr/lib/postgresql/17/bin/psql',['-X','-w','-qAt','-d','weekly_lab','-U',user,
+  return execFileSync('/usr/lib/postgresql/17/bin/psql',['-X','-w','-qAt','-d',database,'-U',user,
     '-v','ON_ERROR_STOP=1'],{input,encoding:'utf8',timeout:15000,stdio:['pipe','pipe','pipe']}).trim();
 }
 const fixture=input=>query(input,'supabase_admin');
@@ -59,6 +60,9 @@ export async function testOrders(sha,actor,witness){
   const now=Math.floor(Date.now()/1000),until=now+86400;
   let reads=0, approvals=0;
   const vectors=JSON.parse(readFileSync('profiles011.json'));
+  await (await import('./night.mjs')).testNight({sha,approver,operator,keys,panel,signed,query,fixture,vectors,Flow,Approve,Origin,
+    switchTo:value=>{database=value;}});
+  database='weekly_lab';engineReads=0;
   for(const [index,v] of vectors.entries()){
     const rule=JSON.parse(v.recipe)[1];
     rule.category_name=['Programación','Ingeniería de datos','Inteligencia artificial'][index];

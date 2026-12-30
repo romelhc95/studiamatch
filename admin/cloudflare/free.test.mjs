@@ -2765,3 +2765,68 @@ test('013 la vista de Admin confirma una única referencia privada con motivo en
   assert.equal((await send()).status,409);
   assert.deepEqual(calls,[{action:'confirm_order',reason,digest:item.digest,ref:item.ref}]);
 });
+
+for(const mode of ['now','night'])test('014 un permiso de certificación con motivo y revocación en la misma vista · '+mode,async t=>{
+  const db=dataset(),writes=[];
+  const planned=new Date(Date.now()+3600000).toISOString();
+  const night={state:'ready',planned,digest:'f'.repeat(64),urls:['https://curso.invalid/ficha'],active:0,steps:0};
+  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_PANEL:{
+    render:async()=>assert.fail(),
+    async command(body){
+      const {operation,args}=JSON.parse(body);
+      if(operation==='identity')return {alias:'Persona de prueba'};
+      if(operation===pendingRpc)return db.courses.slice(0,21);
+      if(operation==='contacts')return [];
+      if(operation!=='manage')return answer(db,operation,args)[0];
+      if(args.action==='overview')return {members:[],audit:[],pending:[],flows:[],orders:[],night:{...night}};
+      writes.push(args);
+      night.state=args.mode==='revoke'?'revoked':args.mode==='now'?'running':'waiting';
+      return {committed:true,event:crypto.randomUUID()};
+    }
+  }});
+  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
+  const {cookie}=await enter(f.send);
+  const reason='Consentimiento de prueba';
+  function post(html,move){
+    const view=html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+    const request=new Request(origin+'/admin/',{method:'POST',headers:{origin,cookie,'CF-Connecting-IP':ip},
+      body:new URLSearchParams({view,move:'control:'+move,...move!=='open'&&{reason}})});
+    Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
+    return f.send(request);
+  }
+  const queue=await page(await get(f.send,cookie),cookie);
+  const {html}=await page(await post(queue.html,'open'),cookie);
+  assert.match(html,/Ejecutar ahora/);
+  assert.match(html,/Autorizar 01:00–05:00/);
+  assert.ok(html.includes(night.urls[0])&&!html.includes(night.digest));
+  const result=await page(await post(html,'night-'+mode),cookie);
+  assert.match(result.html,/Permiso registrado/);
+  assert.doesNotMatch(result.html,/Ejecutar ahora|Autorizar 01:00/);
+  assert.equal((await post(html,'night-'+(mode==='now'?'night':'now'))).status,409);
+  const revoked=await page(await post(result.html,'night-revoke'),cookie);
+  assert.match(revoked.html,/Permiso revocado/);
+  assert.doesNotMatch(revoked.html,/control:night-/);
+  assert.deepEqual(writes,[mode,'revoke'].map(mode=>({action:'night',reason,digest:night.digest,mode})));
+});
+
+test('014 motivo inválido y acuse incierto reciben avisos distintos, sin reflejar datos ni reenviar',async()=>{
+  const {controlPage,settingsPage}=await import('./management.mjs');
+  const controls={members:[],pending:[],audit:[],flows:[],night:{state:'immediate',urls:[],digest:'b'.repeat(64)}};
+  let writes=0;
+  async function submit(reason){
+    const form=new URLSearchParams({move:'control:night-now',reason});
+    const result=await controlPage({form,previous:{controls}},async(op,args,write)=>{
+      if(write){writes++;throw Error('Sin respuesta');}
+      return controls;
+    },{});
+    const html=settingsPage(result.view,String,(move,label)=>label);
+    assert.doesNotMatch(html,/incorrecto|Operación confirmada/);
+    return html;
+  }
+  for(const reason of ['Motivo @ incorrecto','corto','línea\nincorrecto','x'.repeat(501)]){
+    assert.match(await submit(reason),/Corrige el motivo/);
+  }
+  assert.equal(writes,0);
+  assert.match(await submit('Motivo de ensayo'),/El servicio no confirmó/);
+  assert.equal(writes,1);
+});

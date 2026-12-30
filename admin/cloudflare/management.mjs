@@ -136,11 +136,20 @@ export async function controlPage(request,execute,capabilities,digest) {
         }
       }
     }
+  }else if(/^night-(now|night|revoke)$/.test(action) &&
+      (!reason || Array.from(reason).length<8 || Array.from(reason).length>500 || /[@\x00-\x1f\x7f]/.test(reason))){
+    status='night-reason';
   }else if(action!=='open'){
     try{
       check(previous && reason && Array.from(reason).length>=8 && Array.from(reason).length<=1000);
       let operation='manage', args;
-      if(/^confirm-order:(0|[1-9]\d?)$/.test(action)){
+      if(/^night-(now|night|revoke)$/.test(action)){
+        const plan=previous.controls.night, mode=action.slice(6);
+        check(plan && /^[a-f0-9]{64}$/.test(plan.digest) && Array.from(reason).length<=500 &&
+          !/[@\x00-\x1f]/.test(reason) && (mode==='revoke'?['waiting','running'].includes(plan.state):
+            plan.state==='ready'||(plan.state==='immediate'&&mode==='now')));
+        args={action:'night',mode,digest:plan.digest,reason};
+      }else if(/^confirm-order:(0|[1-9]\d?)$/.test(action)){
         const row=previous.controls.orders[Number(action.split(':')[1])];
         check(row.state==='pending' && Date.parse(row.expires)>Date.now() &&
           Array.from(reason).length<=500 && !/[@\x00-\x1f]/.test(reason));
@@ -189,6 +198,8 @@ export async function controlPage(request,execute,capabilities,digest) {
       }
       const receipt=await execute(operation,args,true);
       check(receipt?.committed===true && receipt.event);
+      if(args.action==='night')message=args.mode==='revoke'?'Permiso revocado. Comprueba el cierre de las fuentes':
+        'Permiso registrado. Actualiza para comprobar el avance del coordinador';
       if(args.action==='confirm_order')message='Orden autorizada. La ejecución se comprueba por separado';
       if(action==='invite') check(await capabilities.send(receipt.event,form.get('address').trim().toLowerCase())===true);
       status='ok';
@@ -196,7 +207,7 @@ export async function controlPage(request,execute,capabilities,digest) {
         message=args.change==='put'?'Guardado para FG2 · '+integrations[args.provider].label+' · '+modelName(args.provider,args.sealed.model):
           {remove:'Proveedor desactivado',up:'Prioridad actualizada',down:'Prioridad actualizada',rules:'Solo reglas activado'}[args.change];
       }
-    }catch{ status??='unknown'; }
+    }catch{ status??=action.startsWith('night-')?'night-unknown':'unknown'; }
   }
   const controls=await execute('manage',{action:'overview'});
   check(Array.isArray(controls?.members) && Array.isArray(controls.pending) && Array.isArray(controls.audit) && Array.isArray(controls.flows));
@@ -340,6 +351,23 @@ export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:
   const progress={pending:'Por confirmar',confirmed:'Autorizada, sin consumir',expired:'Vencida',
     consumed:'Consumida, revisar recibo antes de continuar',recorded:'Efecto registrado'};
   const lima=stamp=>new Date(stamp).toLocaleString('es-PE',{timeZone:'America/Lima'});
+  const pilot=n=>{
+    const labels={ready:'Pendiente de autorización',immediate:'Pasó la ventana reservada',waiting:'En espera de la ventana de Lima',
+      running:'Autorización vigente',expired:'Permiso vencido',closed:'Tres fuentes cerradas',revoked:'Revocado'};
+    const allow=n.state==='ready'||n.state==='immediate';
+    const reason='<label>Motivo · 8 a 500 caracteres en una línea, sin @<textarea required minlength="8" maxlength="500" name="reason"></textarea></label>';
+    return `<article class="pilot-order"><h4>Piloto único · ${text(labels[n.state])}</h4>
+      <p>Una captura por ficha. Alta, descubrimiento, aprobación del origen, extracción, vigilancia si hay decisión y cierre.
+      Las fichas completas podrán aprobarse internamente hasta el fin del plazo. Sin IA ni publicación web.</p>
+      ${n.urls.map(url=>'<p>'+text(url)+'</p>').join('')}
+      ${allow?'<p>Elige una sola vez. Ahora dura hasta cuatro horas desde la confirmación.</p>':''}
+      ${n.state==='ready'?'<p>Próxima ventana en Lima · '+text(lima(n.planned))+' a 05:00</p>':''}
+      ${n.starts?'<p>Lima · '+text(lima(n.starts))+' a '+text(lima(n.ends))+'</p>':''}
+      <p>Órdenes consumidas · ${text(String(n.steps))}. Fuentes activas · ${text(String(n.active))}.</p>
+      ${allow?post(reason+button('control:night-now','Ejecutar ahora')+
+        (n.state==='ready'?button('control:night-night','Autorizar 01:00–05:00'):'')):
+        ['waiting','running'].includes(n.state)?post(reason+button('control:night-revoke','Revocar')):''}</article>`;
+  };
   const card=(row,i)=>`<article class="pilot-order">
     <h4>${text(operations[row.action])} · ${text(row.name)}</h4>
     <p>${text(progress[row.state])} · Vence el ${text(lima(row.expires))} (Lima)</p>
@@ -351,10 +379,13 @@ export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:
     ${row.state==='pending'?post('<label>Motivo de autorización<textarea required minlength="8" maxlength="500" name="reason"></textarea></label>'+
       button('control:confirm-order:'+i,'Confirmar · '+text(operations[row.action]))):''}</article>`;
   return `<section aria-label="Administración"><h2>Administración</h2>
-    ${status==='unavailable'?'<p role="alert">No se pudo validar el acceso o no hay modelos compatibles. Revisa la conexión y vuelve a consultar.</p>':status==='ok'?'<p role="status">Operación confirmada.'+(message?' '+text(message)+'.':'')+'</p>':status?'<p role="alert">No se confirmó la operación. Revisa el estado antes de continuar.</p>':''}
+    ${status==='night-reason'?'<p role="alert">Corrige el motivo. Escribe de 8 a 500 caracteres en una línea, sin @ ni caracteres de control.</p>':
+        status==='night-unknown'?'<p role="alert">El servicio no confirmó la operación. Actualiza las órdenes para comprobar el estado antes de continuar.</p>':
+        status==='unavailable'?'<p role="alert">No se pudo validar el acceso o no hay modelos compatibles. Revisa la conexión y vuelve a consultar.</p>':status==='ok'?'<p role="status">Operación confirmada.'+(message?' '+text(message)+'.':'')+'</p>':status?'<p role="alert">No se confirmó la operación. Revisa el estado antes de continuar.</p>':''}
     <div class="admin-links"><a href="#ordenes">Órdenes</a><a href="#horarios">Horarios de los flujos</a><a href="/admin/">Volver a la cola</a></div>
     <section id="ordenes" class="schedules" aria-label="Órdenes de certificación">
       <h3>Órdenes de certificación</h3>
+      ${controls.night?pilot(controls.night):''}
       <p>Solo revisión interna. Sin IA ni publicación web. Confirmar autoriza una ejecución manual.</p>
       ${orders.length?orders.map(card).join(''):'<p>Sin órdenes para tu cuenta.</p>'}
       ${post(button('control:open','Actualizar órdenes'))}

@@ -10,7 +10,7 @@ const opts={bundle:true,minify:true,platform:'node',format:'esm',target:'es2022'
   nodePaths:(process.env.NODE_PATH||'').split(':').filter(Boolean),conditions:['workerd'],
   external:['cloudflare:*'],define:{'process.env.NODE_ENV':'"production"'},
   banner:{js:"import {createRequire as makeRequire} from 'node:module';const require=makeRequire('/worker.mjs');"}};
-for(const name of ['approve','flow','manual','enrol','panel','site','custody','admin']){
+for(const name of ['approve','flow','manual','night','enrol','panel','site','custody','admin']){
   const entry=name==='admin'?'admin/cloudflare/certification-free.mjs':base+name+'.mjs';
   await build({...opts,entryPoints:[entry],outfile:out+'/'+name+'.mjs',plugins:[{
     name:'detalle',
