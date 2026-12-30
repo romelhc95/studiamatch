@@ -69,14 +69,59 @@ function timetable(line) {
     days.every(d=>/^(lunes|martes|miércoles|jueves|viernes|sábado|domingo)$/.test(d)) &&
     time(m[2])<time(m[3]),'HORARIO');
 }
+// Solo tipografía acotada en el propio span del resumen. No interpretar CSS
+// ni admitir estilos de contenedores, valores arbitrarios o propiedades repetidas.
+const typography=/* @__PURE__ */ new Map([
+  ['background-color',/^(?:transparent|white|#fff(?:fff)?)$/],
+  ['color',/^(?:black|#000|#[0-7][0-9a-f][0-7][0-9a-f][0-7][0-9a-f]|rgb\(0, *0, *0\))$/],
+  ['font-family',/^[a-z0-9 '"-]+(?:, *[a-z0-9 '"-]+)*$/],
+  ['font-size',/^(?:[89]|[12]\d|3[0-2])(?:\.\d+)?(?:pt|px)$/],
+  ['font-style',/^(?:normal|italic)$/],
+  ['font-variant',/^(?:normal|small-caps)$/],
+  ['font-weight',/^(?:normal|bold|[1-9]00)$/],
+  ['text-decoration',/^(?:none|underline)$/],
+  ['vertical-align',/^(?:baseline|middle)$/],
+  ['white-space',/^(?:normal|pre-wrap)$/]
+]);
+function summaryStyle(style){
+  if(!style || style.length>512)return false;
+  const seen=new Map();
+  let omit=false;
+  // HTMLRewriter conserva el punto y coma de &apos; en el atributo.
+  // Resolver solo el par que delimita la familia antes de separar declaraciones.
+  const css=style.replace(/(^|;)(\s*font-family\s*:\s*)&apos;([A-Za-z0-9 -]+)&apos;(?=\s*[,;]|$)/g,"$1$2'$3'");
+  for(const part of css.trim().toLowerCase().replace(/;$/,'').split(';')){
+    const [key,value,...extra]=part.split(':').map(s=>s.trim());
+    const white=key==='color' && /^(?:white|#fff(?:fff)?)$/.test(value);
+    if(extra.length || seen.has(key) || !value || !(white || typography.get(key)?.test(value)))return false;
+    if(white)omit=true;
+    seen.set(key,value);
+  }
+  if(omit)return seen.get('background-color')==='transparent'?'agenda':false;
+  return 'text';
+}
+
 export async function extract(bytes,p,url) {
   try {
     validate(p);
     requireFact(bytes.length>0 && bytes.length<=2097152,'DOCUMENTO');
     const clean=new HTMLRewriter(), scan=new HTMLRewriter(), urls=[], rows=new Map();
-    for (const tag of ['script','style','[hidden]','.hidden','.invisible','.sr-only','[style]','[inert]','[aria-hidden="true"]','svg','template','noscript','iframe'])
+    // Marca interna entre las dos pasadas. Nunca aceptar una marca del documento.
+    const summary=p.root+' > '+p.description, omit='data-omit-summary';
+    clean.on('['+omit+']',{element:e=>e.removeAttribute(omit)});
+    let spans=0;
+    clean.on(summary,{element(e){
+      spans++;
+      const kind=e.tagName==='span' && summaryStyle(e.getAttribute('style'));
+      if(kind)e.removeAttribute('style');
+      if(kind==='agenda')e.setAttribute(omit,'');
+    }});
+    clean.on('[style]',{element(e){if(e.hasAttribute('style'))e.remove();}});
+    for (const tag of ['script','style','[hidden]','.hidden','.invisible','.sr-only','[inert]','[aria-hidden="true"]','svg','template','noscript','iframe'])
       clean.on(tag,{element:e=>e.remove()});
     scan.on('link[rel~="canonical"]',{element:e=>urls.push(e.getAttribute('href'))});
+    const discarded=Symbol();
+    let uncertain=0;
     function collect(path) {
       if (rows.has(path)) return rows.get(path);
       const values=[];
@@ -86,8 +131,11 @@ export async function extract(bytes,p,url) {
         element(e) {
           requireFact(text===null && values.length<32,'ESTRUCTURA');
           text='';
+          const skip=path===summary && e.hasAttribute(omit);
+          if(skip)uncertain++;
           e.onEndTag(()=>{
-            values.push(visible(text));
+            const value=visible(text);
+            values.push(skip && value?discarded:value);
             text=null;
           });
         },
@@ -109,7 +157,8 @@ export async function extract(bytes,p,url) {
     requireFact(unique(urls,'CANONICA')===url,'CANONICA');
     requireFact(titles===1,'TITULO');
     const name=unique(names,'TITULO'), description=unique(descriptions.filter(Boolean),'DESCRIPCION');
-    const signals={summary:description};
+    const agendaOnly=description===discarded;
+    const signals={summary:agendaOnly?null:description};
     function fact(key) {
       const {path,label}=p.facts[key];
       const matches=main(path).filter(t=>!label || t===label || t.startsWith(label+' '));
@@ -131,7 +180,9 @@ export async function extract(bytes,p,url) {
       activity=civil(lines[1].slice(h.exception.length).trim(),p.date);
       requireFact(activity>start,'ACTIVIDAD');
     }
-    const description_long=[description,...lines].join(' · ');
+    // No rescatar un resumen ausente, oculto, ambiguo o con estilos mixtos.
+    if(agendaOnly)requireFact(uncertain===spans && uncertain===descriptions.length && mode && duration,'DESCRIPCION');
+    const description_long=(agendaOnly?lines:[description,...lines]).join(' · ');
     requireFact(name.length<=512 && description_long.length<=1000 && !/[<>\u0000-\u001f]/u.test(name+description_long),'TEXTO');
     return {facts:{name,start,mode,duration,description_long,offers:null,
       ...(!mode || !duration) && {signals}},activity};

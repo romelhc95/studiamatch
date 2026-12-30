@@ -7,6 +7,7 @@ import facts from '../../../scripts/certificacion/profiles/facts-es.json';
 import faq from '../../../scripts/certificacion/profiles/course-faq.json';
 import fourth from './cuarta.json';
 import one from './utec.html';
+import agenda from './agenda.html';
 import two from './datapath.html';
 import four from './cuarta.html';
 import {createHash} from 'node:crypto';
@@ -60,6 +61,91 @@ export async function profileCases(ok,deny,base,index,product){
     }
     n++;
     await deny(()=>run('FG2',body,{extractor:ctx.pair}),'Orden fuera de alcance');
+    if(body===one || body===two){
+      const same=async html=>{
+        ok((await run('FG1',html)).candidate===url,'descubrimiento inequívoco '+format);
+        const result=await run('FG2',html);
+        ok(JSON.stringify(result.fields)===JSON.stringify(f) && result.raw!==capture.raw,
+          'mismos campos con huella nueva '+format);
+      };
+      const blocked=async (html,reason)=>{
+        for(const stage of ['FG1','FG2'])ok((await run(stage,html)).blocked===reason,stage+' '+reason+' '+format);
+      };
+      if(body===two){
+        const titleCase=body.replace('30 sesiones','30 Sesiones').replace('120 horas','120 Horas');
+        await same(titleCase);
+        await same(titleCase.replaceAll('10 semanas','10 SEMANAS'));
+        for(const bad of [
+          titleCase.replace('30 Sesiones','29 Sesiones'),
+          titleCase.replace('120 Horas','120 Horas académicas y 90 Horas'),
+          titleCase.replace('30 Sesiones','30 Sesiones y 30 sesiones'),
+          titleCase.replace('10 semanas','11 Semanas'),
+          titleCase.replace('<div>30 Sesiones','<div hidden>30 Sesiones')
+        ])await blocked(bad,'schedule');
+        await blocked(titleCase.replace('16 de enero','17 de enero'),'date');
+      }else{
+        // Estructura de editor enriquecido. Valores tipográficos de ensayo.
+        const type='background-color:transparent;color:#000000;font-family:Arial,sans-serif;font-size:11pt;'+
+          'font-style:normal;font-variant:normal;font-weight:400;text-decoration:none;vertical-align:baseline;white-space:pre-wrap;';
+        const rich=body.replaceAll('<span>','<span style="'+type+'">');
+        await same(rich);
+        await same(rich.replaceAll('<span style','<span data-omit-summary style'));
+        await same(rich.replace('color:#000000','color:rgb(0, 0, 0)'));
+        for(const extra of ['display:none','opacity:0','visibility:hidden','font-size:0','color:transparent',
+          'position:absolute','color:#000000','unknown:x'])await blocked(rich.replace(type,type+extra),'evidence');
+        for(const bad of [
+          rich.replace('11pt','0pt'),rich.replace('#000000','#ffffff'),
+          rich.replace('<span style','<span aria-hidden="true" style'),
+          rich.replace('<span style','<span class="hidden" style'),
+          rich.replace('<p><span style','<p style="font-weight:bold"><span style'),
+          rich.replace('&nbsp;','Otra descripción')
+        ])await blocked(bad,'evidence');
+        await blocked(rich.replace('22 de mayo','12 de enero'),'schedule');
+        await blocked(rich.replace('Inicio:','Otro:'),'date');
+        // Texto de contraste indeterminado. Nunca se usa como evidencia.
+        const note='Lunes y Miércoles de 7:30 p. m. a 10:00 p. m. · Sesión presencial: 22 de mayo de 2027';
+        const bait=agenda.replace('Descripción de ensayo del programa en Python.',
+          'Inicio: 1 de enero de 2029. Presencial, 4 horas. Precio 900.');
+        let calls=0;
+        port.engine=async()=>({provider:'cloudflare',model:'llama-3.1-8b-instruct'});
+        const encoded=agenda.replace("'Space Grotesk'",'&apos;Space Grotesk&apos;');
+        for(const html of [agenda,bait,encoded,encoded.replace('Descripción de ensayo del programa en Python.','Virtual, 4 horas.')]){
+          ok((await run('FG1',html)).candidate===url,'agenda con identidad única');
+          const result=await run('FG2',html,{},async()=>{calls++;});
+          ok(JSON.stringify(result.fields)===JSON.stringify({...f,description_long:note}),'solo horario y actividad');
+          ok(!result.inference && !result.outputs.join('').includes('Precio 900') && !calls,'sin resumen ni IA');
+        }
+        for(const bad of [
+          encoded.replace('&apos;','&amp;apos;'),encoded.replace('&apos;',''),
+          encoded.replace('Grotesk','Grotesk;display:none'),
+          encoded.replace('transparent','white'),encoded.replace('transparent','transparent;opacity:0'),
+          encoded.replace('<span style','<span hidden style'),encoded.replace('94 horas lectivas',''),
+          encoded.replace('Online en vivo',''),encoded.replace('&nbsp;','Duplicado'),
+          bait.replace('transparent','#fff'),bait.replace('transparent','white'),
+          bait.replace('transparent','transparent;display:none'),
+          bait.replace('transparent','transparent;unknown:value'),
+          bait.replace('transparent','transparent;opacity:0'),
+          bait.replace('transparent','transparent;color:white'),
+          bait.replace('Arial,sans-serif','Arial;display:none'),
+          bait.replace('<p><span style','<p hidden><span style'),
+          bait.replace('<span style','<span hidden style'),
+          bait.replace('<span style','<span aria-hidden="true" style'),
+          bait.replace('<p><span style','<p class="hidden"><span style'),
+          bait.replace('&nbsp;','Otro resumen'),bait.replace('94 horas lectivas',''),
+          bait.replace('Online en vivo',''),bait.replace('94 horas lectivas','Pendiente'),
+          bait.replace('Duración:','Modalidad:'),bait.replace('Online en vivo','Online en vivo</p><p>Modalidad: Virtual')
+        ])await blocked(bad,'evidence');
+        await blocked(bait.replace('15 de febrero','31 de febrero'),'date');
+        await blocked(bait.replace('22 de mayo','12 de enero'),'schedule');
+        await blocked(bait.replace('7:30 p. m.','11:30 p. m.'),'schedule');
+        await blocked(bait.replace('7:30 p. m.','7:30 p. m. UTC'),'schedule');
+        await blocked(bait.replace('Programa en Python</h1>','Otra oferta</h1>'),'identity');
+        await blocked(bait.replace(url,url+'/otra'),'identity');
+        ok(!calls,'ninguna llamada en la vía de agenda');
+        console.log('facts · resumen blanco sobre transparente descartado, agenda y actividad acreditadas, cero consultas');
+        port.engine=async()=>null;
+      }
+    }
     if(body===one){
       ok((await run('FG2',body.replace('<h1>Programa','<h1>Otro programa'))).blocked==='identity','identidad');
       ok((await run('FG2',body.replace('Inicio:','Inic&#105;o:'))).fields.start===start,'inicio codificado');

@@ -104,7 +104,13 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
   let expected='admin', verified=now()-2;
   const {authorize,signed}=signedPanel(fixture,sha,()=>({actor,expected,verified}));
   const call=(...args)=>panel.command(...signed(...args));
-  const schedule=(paused,minute=null,station='FG1')=>call('settings',{action:'schedule',station,paused,minute,reason:'Horario de ensayo'});
+  const today=()=>Number(sql("SELECT extract(isodow FROM now() AT TIME ZONE 'America/Lima')"));
+  const settingsFor=async (station,paused,minute,days)=>{
+    const row=(await overview()).flows.find(f=>f.station===station);
+    return {action:'schedule',station,paused,minute,days,scheduleRevision:row.scheduleRevision,reason:'Horario de ensayo'};
+  };
+  const schedule=async (paused,minute=null,station='FG1',days=minute===null?[]:[today()])=>
+    call('settings',await settingsFor(station,paused,minute,days));
   const lima=()=>Number(sql("SELECT (extract(hour FROM t)*60+extract(minute FROM t))::int FROM (SELECT now() AT TIME ZONE 'America/Lima' t) x"));
   const secret='sk-'+randomBytes(32).toString('hex'),groqKey='gsk_'+randomBytes(32).toString('hex');
   const mini='gpt-4.1-mini',nano='gpt-4.1-nano',oss='gpt-oss-20b';
@@ -213,7 +219,39 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
   }});
   await assert.rejects(runStation(flow,{...begin,url:origin+'.ajeno/'},tx()));
   assert.equal(reads,0);
-  await schedule(true);
+  // 012. Una revisión de la misma estación, incluso con dos sesiones concurrentes.
+  const otherFlows=async()=> (await overview()).flows.filter(f=>f.station!=='FG1');
+  const otherBefore=await otherFlows();
+  const weekly=await settingsFor('FG1',false,0,[1,3,7]);
+  const scheduleAudit=()=>Number(sql("SELECT count(*) FROM admin_privado.access_audit WHERE detail->>'setting' LIKE 'schedule/%'"));
+  const beforeAudit=scheduleAudit();
+  for(const bad of [{days:[]},{days:[1,1]},{days:[8]},{days:[0]},{days:['2']},{days:[1.5]},
+    {days:[null]},{days:'1'},{days:undefined},{minute:1440},{minute:-1},{minute:null},{reason:'   '},
+    {station:'FG3'},{scheduleRevision:undefined},{scheduleRevision:undefined,days:undefined}])
+    await assert.rejects(call('settings',{...weekly,...bad}));
+  await assert.rejects(call('settings',weekly,'aal1'));
+  assert.equal(scheduleAudit(),beforeAudit);
+  await race(signed('settings',weekly),signed('settings',{...weekly,days:[2]}));
+  await assert.rejects(call('settings',weekly));
+  assert.equal(scheduleAudit(),beforeAudit+1);
+  const active=(await overview()).flows.find(f=>f.station==='FG1');
+  assert.deepEqual(active.days,[1,3,7]);
+  assert.equal(active.minute,0);
+  assert.notEqual(weekly.scheduleRevision,active.scheduleRevision);
+  assert.match(active.next,/T00:00:00$/);
+  assert.deepEqual(await otherFlows(),otherBefore);
+  const saved=JSON.parse(sql("SELECT detail FROM admin_privado.access_audit WHERE detail->>'setting' LIKE 'schedule/%' ORDER BY recorded_at DESC LIMIT 1"));
+  assert.equal(saved.setting,'schedule/'+weekly.scheduleRevision+'/[1, 3, 7]/0/false');
+  assert.equal(saved.reason,weekly.reason);
+  assert(saved.operator && saved.station==='FG1');
+  console.log('012 revisión por estación, contención confirmada, motivo y un solo evento');
+  await schedule(false,lima(),'FG1',[today()%7+1]);
+  await assert.rejects(runStation(flow,{...begin,scheduled:true},tx()));
+  assert.equal(reads,0);
+  await schedule(true,600,'FG1',[1,2]);
+  const paused=(await overview()).flows.find(f=>f.station==='FG1');
+  assert.deepEqual(paused.days,[1,2]);
+  assert.equal(paused.next,null);
   await assert.rejects(runStation(flow,begin,tx()));
   await schedule(false,(lima()+10)%1440);
   await assert.rejects(runStation(flow,{...begin,scheduled:true},tx()));
@@ -268,6 +306,9 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
     assert.equal(fixture('SELECT count(*) FROM catalogo_privado.stage_result'),'0');
   }
   await schedule(false,null,'FG2');
+  const manual=fg2(await overview());
+  assert.deepEqual(manual.days,[]);
+  assert.equal(manual.next,null);
   assert.deepEqual(await choose('mistral',ms,mkey),['mistral']);
   await exercise(['mistral'],'mistral',['confirmed']);
   await choose('groq',oss,groqKey);
@@ -299,6 +340,8 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
   assert.deepEqual(await choose('up:groq'),['groq','openai']);
   async function openSlot(order,handlers){
     const {station}=order, before=reads;
+    await schedule(false,lima(),station,[today()%7+1]);
+    await assert.rejects(runStation(flow,{...order,scheduled:true},handlers));
     await schedule(true,null,station);
     await assert.rejects(runStation(flow,order,handlers));
     await schedule(false,(lima()+10)%1440,station);
@@ -445,7 +488,9 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
   };
   await fresh();
   generation=fg2(await overview()).generation;
+  const deniedSchedule=await settingsFor('FG1',true,null,[]);
   actor=second;expected='user';
+  await assert.rejects(call('settings',deniedSchedule));
   await assert.rejects(call('contacts',{}));
   await assert.rejects(manage('overview'));
   await assert.rejects(call('settings',settings(null)));

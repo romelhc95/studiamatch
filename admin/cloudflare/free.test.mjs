@@ -2640,3 +2640,76 @@ test('011 catálogo privado de un uso en el panel MFA. Elegir, guardar sin clave
   for(const item of [controls,directory,selected,offer,saved,reloaded])assert(!item.html.includes(key)&&!item.html.includes(envelope.cipher));
   assert.deepEqual(calls,['consulta','cambio']);
 });
+
+test('012 horarios por flujo. Vista de un uso, motivo, cancelación y relectura sin repetir',async t=>{
+  const db=dataset(),writes=[];
+  const flows=[
+    {station:'FG1',paused:false,minute:490,next:'2030-03-22T08:10:00'},
+    {station:'FG2',paused:true,minute:0,next:null,generation:'1',chain:[]},
+    {station:'FG3',paused:false,minute:null,next:null},
+  ].map((f,i)=>({...f,days:[[1,2,3,4,5,6,7],[1,3,7],[]][i],scheduleRevision:f.station+':1'}));
+  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_PANEL:{
+    render:async()=>assert.fail(),
+    async command(body){
+      const {operation,args}=JSON.parse(body);
+      if(operation==='identity')return {alias:'Admin de ensayo'};
+      if(operation===pendingRpc)return db.courses.slice(0,21);
+      if(operation==='contacts')return [];
+      if(operation==='manage')return {members:[],audit:[],pending:[],flows:structuredClone(flows)};
+      if(operation==='settings'){
+        writes.push(args);
+        if(writes.length>1)throw Error('Acuse perdido');
+        Object.assign(flows[1],{paused:args.paused,minute:args.minute,days:args.days,scheduleRevision:'FG2:2'});
+        return {committed:true,event:crypto.randomUUID()};
+      }
+      return answer(db,operation,args)[0];
+    }
+  }});
+  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
+  const {cookie}=await enter(f.send);
+  function submit(screen,action,fields={}){
+    const view=screen.html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+    const request=new Request(origin+'/admin/',{method:'POST',headers:{origin,cookie,'CF-Connecting-IP':ip},
+      body:new URLSearchParams({view,move:'control:'+action,...fields})});
+    Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
+    return f.send(request);
+  }
+  const go=async (...args)=>page(await submit(...args),cookie);
+  const start=await go(await page(await get(f.send,cookie),cookie),'open');
+  assert.match(start.html,/22\/03\/2030 · 08:10/);
+  assert.match(start.html,/Sin programar/);
+  assert.equal(start.html.match(/value="control:edit:FG[123]"/g).length,3);
+  assert.match(start.html,/href="#horarios"/);
+  assert.match(start.html,/Lun, Mié, Dom/);
+  assert.doesNotMatch(start.html,/FG2:1/);
+  const edit=await go(start,'edit:FG2');
+  assert.match(edit.html,/name="station" value="FG2"[\s\S]*value="pause" selected[\s\S]*name="time" value="00:00"/);
+  assert.deepEqual([...edit.html.matchAll(/name="day(\d)" value="1" checked/g)].map(m=>m[1]),['1','3','7']);
+  const back=await go(edit,'back');
+  assert.doesNotMatch(back.html,/name="station"/);
+  const input={station:'FG2',status:'resume',frequency:'manual',time:'',reason:'Operación manual'};
+  const cross=await go(await go(back,'edit:FG1'),'schedule',input);
+  assert.match(cross.html,/No se confirmó/);
+  const weekly={...input,frequency:'weekly',time:'00:30'};
+  const none=await go(await go(cross,'edit:FG2'),'schedule',weekly);
+  assert.match(none.html,/Selecciona al menos un día/);
+  const invalid=await go(none,'schedule',{...weekly,day1:'1',time:'24:00'});
+  assert.match(invalid.html,/entre 00:00 y 23:59/);
+  const blank=await go(invalid,'schedule',{...input,reason:'         '});
+  assert.match(blank.html,/Escribe un motivo/);
+  assert.equal(writes.length,0);
+  const saved=await go(blank,'schedule',input);
+  assert.match(saved.html,/Horario de FG2 guardado/);
+  assert.equal((await submit(blank,'schedule',input)).status,409);
+  assert.deepEqual(writes,[{action:'schedule',station:'FG2',paused:false,minute:null,days:[],scheduleRevision:'FG2:1',reason:input.reason}]);
+  const reloaded=await go(saved,'edit:FG2');
+  assert.match(reloaded.html,/value="resume" selected[\s\S]*name="time" value=""/);
+  const lost=await go(reloaded,'schedule',{...weekly,day2:'1',day5:'1',status:'pause',time:'23:59'});
+  assert.match(lost.html,/No se confirmó el cambio/);
+  assert.doesNotMatch(lost.html,/Horario de FG2 guardado|Acuse perdido/);
+  assert.equal(writes.length,2);
+  assert.equal(writes[1].scheduleRevision,'FG2:2');
+  assert.deepEqual(writes[1].days,[2,5]);
+  assert.equal(writes[1].minute,1439);
+  assert.equal(writes[1].paused,true);
+});

@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {httpsGuard} from '../../db/free-nueva/contrato.mjs';
 
 // Solo en el clúster sin escucha del banco PG17. Nunca suministra claves.
-export function transition({sql,inspect,snapshot,stable,applyNext,https,canonical,types,quality,denied,read}) {
+export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,denied,read}) {
   assert.equal(sql("SELECT current_database()='replay_lab' AND current_setting('listen_addresses')='' AND session_user='postgres'"),'t');
   const prior=snapshot(), pairs=stable();
-  assert.deepEqual(inspect().pending,[https.version,canonical.version,types.version,quality.version]);
+  assert.deepEqual(inspect().pending,[https.version,canonical.version,types.version,quality.version,weekly.version]);
   const text=read('db/certificacion/supabase/migrations/'+https.version+'_'+https.name+'.sql');
   const names=['panel','site','flow','approve','enrol'];
   const members=()=>sql("SELECT md5(string_agg(m::text,'|' ORDER BY oid)) FROM pg_auth_members m");
@@ -24,7 +24,7 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
   const state=snapshot();
-  assert.deepEqual(inspect(state),{state:'partial',count:8,pending:[canonical.version,types.version,quality.version]});
+  assert.deepEqual(inspect(state),{state:'partial',count:8,pending:[canonical.version,types.version,quality.version,weekly.version]});
   const verify=changes=>sql('BEGIN; SET LOCAL search_path=pg_catalog; '+changes+' SELECT '+httpsGuard+'; ROLLBACK;');
   assert.equal(verify(''),'t');
   assert.equal(verify('ALTER ROLE sm_cert_flow_client LOGIN;'),'f');
@@ -60,7 +60,7 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   applyNext(canonical,false,true);
-  assert.deepEqual(inspect(),{state:'partial',count:9,pending:[types.version,quality.version]});
+  assert.deepEqual(inspect(),{state:'partial',count:9,pending:[types.version,quality.version,weekly.version]});
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
@@ -79,7 +79,7 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   assert.equal(slots(),original);
   assert.equal(stable(),pairs);
   applyNext(types,false,true);
-  assert.deepEqual(inspect(),{state:'partial',count:10,pending:[quality.version]});
+  assert.deepEqual(inspect(),{state:'partial',count:10,pending:[quality.version,weekly.version]});
   const q=read('db/certificacion/supabase/migrations/'+quality.version+'_'+quality.name+'.sql');
   denied("BEGIN; ALTER ROLE sm_cert_panel_client LOGIN;"+q,'Se exige 010');
   const original010=snapshot();
@@ -88,7 +88,7 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   applyNext(quality,false,true);
   assert.throws(()=>applyNext(quality));
   console.log('011 PG17 deriva, reversión y aplicación sobre 010');
-  assert.equal(inspect().state,'exact');
+  assert.deepEqual(inspect(),{state:'partial',count:11,pending:[weekly.version]});
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
@@ -96,6 +96,66 @@ export function transition({sql,inspect,snapshot,stable,applyNext,https,canonica
   assert.equal(verify('GRANT SELECT ON public.studiamatch_esquema_certificacion TO authenticated;'),'f');
   assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),quality.version);
   assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
+  const schedule=read('db/certificacion/supabase/migrations/'+weekly.version+'_'+weekly.name+'.sql');
+  const cut=snapshot();
+  denied("BEGIN; UPDATE supabase_migrations.schema_migrations SET statements[1]='otro';"+schedule,'Se exige 011');
+  denied("BEGIN; ALTER ROLE sm_cert_site_client LOGIN;"+schedule,'Se exige 011');
+  // Ensayo poblado independiente. El horario diario de 011 y ambos sobres deben
+  // quedar idénticos, incluso xmin y posición física. No se extrae material.
+  const existing=`BEGIN;
+    GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+    SET LOCAL ROLE sm_catalog_owner;
+    INSERT INTO catalogo_privado.flow_control(station,max_attempts,budget,local_minute,engine,configured_at)
+    VALUES('FG2',1,1,0,jsonb_build_array(
+      jsonb_build_object('provider','cloudflare','model','llama-3.1-8b-instruct'),
+      jsonb_build_object('provider','openai','model','gpt-4.1-mini','tag',repeat('a',32),'iv',repeat('b',24),'cipher',repeat('c',64))),now());
+    SET LOCAL ROLE NONE;
+    REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;`;
+  const stamp="SELECT encode(sha256(convert_to(ROW(xmin,ctid,station,engine,configured_at,local_minute,last_slot,maintenance)::text,'UTF8')),'hex') FROM catalogo_privado.flow_control;";
+  copy011(()=>{
+    sql(existing+'COMMIT;');
+    const original=sql(stamp);
+    applyNext(weekly,false,true);
+    assert.equal(inspect().state,'exact');
+    assert.equal(sql(stamp),original);
+    assert.equal(stable(),pairs);
+    const converted=sql(`BEGIN;
+      GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+      SET LOCAL ROLE sm_catalog_owner;
+      SELECT f->'days',f->'minute',jsonb_array_length(f->'chain'),f->'paused',f->'chain'->1?'cipher'
+        FROM jsonb_array_elements(catalogo_privado.schedule_status()) f WHERE f->>'station'='FG2';
+      ROLLBACK;`);
+    assert.equal(converted,'[1, 2, 3, 4, 5, 6, 7]|0|2|false|f');
+  });
+  applyNext(weekly,true,true);
+  assert.deepEqual(snapshot(),cut);
+  applyNext(weekly,false,true);
+  assert.equal(inspect().state,'exact');
+  assert.throws(()=>applyNext(weekly));
+  assert.equal(verify(''),'t');
+  assert.equal(verify('GRANT SELECT ON public.studiamatch_esquema_certificacion TO authenticated;'),'f');
+  assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),weekly.version);
+  assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
+  assert.equal(slots(),original);
+  assert.equal(members(),closed);
+  assert.equal(stable(),pairs);
+  const runAsOwner=`BEGIN;
+    GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+    SET LOCAL ROLE sm_catalog_owner;`;
+  assert.equal(sql(runAsOwner+`
+    SELECT bool_and(catalogo_privado.next_slot(t,m,mask,used) IS NOT DISTINCT FROM expected)
+    FROM (VALUES
+      (timestamp '2030-03-22 08:09',490,17,NULL::date,timestamp '2030-03-22 08:10'),
+      ('2030-03-22 08:10',490,17,NULL,'2030-03-25 08:10'),
+      ('2030-03-22 10:10',490,16,NULL,'2030-03-29 08:10'),
+      ('2030-03-22 07:00',490,127,'2030-03-22','2030-03-23 08:10'),
+      (timestamptz '2030-03-25 04:59:59+00' AT TIME ZONE 'America/Lima',0,1,NULL,'2030-03-25 00:00'),
+      ('2030-03-25 00:00',0,1,NULL,'2030-04-01 00:00'),
+      ('2030-03-22 08:09',NULL,127,NULL,NULL)
+    ) cases(t,m,mask,used,expected); ROLLBACK;`),'t');
+  for(const role of ['anon','authenticated','sm_cert_flow','sm_cert_panel'])
+    denied('SET ROLE '+role+'; SELECT catalogo_privado.next_slot(now()::timestamp,0,127,NULL);','42501');
+  console.log('012 PG17 desde 011, dos proveedores intactos, hora diaria, domingo a lunes, medianoche y reversión');
   assert.throws(()=>applyNext(types));
   checkClaims(sql);
   console.log('010 PG17 sobre 009. Reversión, historial, huellas, 28 pares, 5 clientes NOLOGIN y transporte 008 intactos.');
