@@ -39,8 +39,8 @@ function courseFAQ(rows,name,questions,header,url,config){
     && Number.isFinite(Date.parse(instance.startDate)),'DIRECT_START');
   const start=iso(instance.startDate.slice(0,10));
   need(course.timeRequired==='PT'+hours+'H' && instance.courseWorkload===course.timeRequired && /^online$/i.test(instance.courseMode)
-    && one(header.match(/\b\d+ sesiones\b/giu)??[],'DIRECT_SCHEDULE')===sessions+' sesiones'
-    && one(header.match(/\b\d+ horas académicas\b/giu)??[],'DIRECT_SCHEDULE')===hours+' horas académicas','DIRECT_SCHEDULE');
+    && one(header.match(/\b\d+ sesiones\b/giu)??[],'DIRECT_SCHEDULE').toLowerCase()===sessions+' sesiones'
+    && one(header.match(/\b\d+ horas académicas\b/giu)??[],'DIRECT_SCHEDULE').toLowerCase()===hours+' horas académicas','DIRECT_SCHEDULE');
   need(Array.isArray(faq.mainEntity),'DIRECT_START');
   const structured=faq.mainEntity.filter(x=>x['@type']==='Question' && x.acceptedAnswer?.['@type']==='Answer')
     .map(x=>({q:x.name,a:x.acceptedAnswer.text}));
@@ -52,7 +52,7 @@ function courseFAQ(rows,name,questions,header,url,config){
       need(spanish(one(dates,'DIRECT_START'))===start,'DIRECT_START');
     }
     need(/inicio/iu.test(schedule) && /online/iu.test(schedule) && /en vivo/iu.test(schedule)
-      && one(length.match(/\b\d+ semanas\b/giu)??[],'DIRECT_SCHEDULE')===weeks+' semanas','DIRECT_SCHEDULE');
+      && one(length.match(/\b\d+ semanas\b/giu)??[],'DIRECT_SCHEDULE').toLowerCase()===weeks+' semanas','DIRECT_SCHEDULE');
   }
   const description_long=clean(course.description)+' · '+sessions+' sesiones · '+hours+' horas académicas';
   need(description_long.length<=1000);
