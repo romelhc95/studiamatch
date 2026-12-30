@@ -1,0 +1,75 @@
+import {createHash} from 'node:crypto';
+import {discover,courseReader} from '../course.mjs';
+import {check,whole} from './contrato.mjs';
+
+export const stations=['FG1','FG2','FG3'];
+export function due(at,station,calendar){
+  check(stations.includes(station));
+  const values=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',hourCycle:'h23',
+    year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(at);
+  const {year,month,day,hour,minute}=Object.fromEntries(values.map(x=>[x.type,Number(x.value)]));
+  const dow=new Date(Date.UTC(year,month-1,day)).getUTCDay()||7;
+  const row=calendar??{minute:station==='FG3'?360:0,days:[1,2,3,4,5,6,7],lastSunday:station==='FG1',paused:false};
+  const date=[year,...[month,day].map(n=>String(n).padStart(2,'0'))].join('-');
+  if(row.paused!==false||row.minute===null||row.last===date||!row.days.includes(dow)||
+     (row.lastSunday&&(dow!==7||new Date(Date.UTC(year,month-1,day+7)).getUTCMonth()===month-1)))return null;
+  const elapsed=hour*60+minute-row.minute;
+  return elapsed>=0&&elapsed<60?date:null;
+}
+
+function originOf(value){
+  const u=new URL(value);
+  check(u.href===value&&u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!u.search&&!u.hash&&
+    /^[a-z0-9-]+(?:[.][a-z0-9-]+)*[.][a-z]{2,}$/.test(u.hostname));
+  return u.origin;
+}
+function candidates(bytes){
+  const list=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+  check(list['@type']==='ItemList'&&Array.isArray(list.itemListElement)&&list.itemListElement.length<=100);
+  const unique=new Map();
+  for(const entry of list.itemListElement){
+    const x=entry.item??entry;
+    if(!['CollegeOrUniversity','EducationalOrganization','Organization'].includes(x['@type']))continue;
+    const origin=originOf(x.url);
+    check(typeof x.name==='string'&&x.name.trim()&&x.name.length<=160&&!/[<>@\x00-\x1f]/.test(x.name));
+    const slug=x.name.normalize('NFD').replace(/\p{Mark}/gu,'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+    check(slug&&(!unique.has(origin)||unique.get(origin).name===x.name));
+    unique.set(origin,{origin,name:x.name,slug});
+  }
+  return [...unique.values()];
+}
+
+// Solo se lee la dirección concedida por PG. Una URL descubierta no otorga
+// autoridad de salida. El despliegue debe limitar la salida a destinos públicos.
+export async function perform({step},station,run,read){
+  check(stations.includes(station)&&whole(run));
+  const task=await step('take',{station,run});
+  if(task===null)return {state:'idle',wait:0};
+  if(task?.joined===true&&Object.keys(task).length===1)return {state:'joined',wait:0};
+  const {job,url,origin,profile,rule,spacing}=task;
+  check(originOf(url)===origin&&Number.isInteger(spacing)&&spacing>=2&&spacing<=86400);
+  const res=await read(url,{method:'GET',credentials:'omit',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(10000)});
+  check(res.url===url&&!res.redirected&&!res.headers.has('location'));
+  const data={status:res.status};
+  if(res.status===200){
+    const chunks=[];let size=0;
+    for await(const part of res.body){size+=part.length;check(size<=2097152);chunks.push(part);}
+    const bytes=Buffer.concat(chunks);
+    data.hash=createHash('sha256').update(bytes).digest('hex');
+    try{
+      if(station==='FG1')data.institutions=candidates(bytes);
+      else if(!rule){
+        check(station==='FG2');
+        data.links=await discover(bytes,{origin,profile},url);
+      }else{
+        check(rule.url===url);
+        const reader=courseReader(rule);
+        const normalized=await reader.normalized(bytes,profile,url);
+        data.fields=reader.classified(reader.enriched(normalized));
+      }
+    }catch{data.issue='evidence';}
+  }else await res.body?.cancel();
+  const receipt=await step('finish',{station,run,job,data});
+  check(receipt?.job===job&&['recorded','hold','qualified','review','retired','current','date_changed'].includes(receipt.state));
+  return {state:receipt.state,wait:spacing};
+}

@@ -1,3 +1,5 @@
+> Referencia histórica del piloto. Para los flujos de servicio consulte [Flujos de catálogo](flujos-016.md).
+
 # Observación de la ejecución inmediata en certificación
 
 016 añade dos lecturas firmadas a la vía de [Actions](acciones-014.md). Se conserva el protocolo 008, el expediente de 014 y la autorización editorial separada de 015. La instalación no crea claves, planes, etiquetas ni horarios. No otorga capacidad de publicar o contactar.

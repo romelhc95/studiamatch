@@ -5,7 +5,7 @@ import {Night,StationStep,OriginStep} from '../../scripts/certificacion/services
 import {nextCommand,nightIssuer} from '../../scripts/certificacion/night.mjs';
 import {nightPort,prepareNight} from '../../scripts/certificacion/night-port.mjs';
 import {orderDestinationSQL,orderObservationSQL} from '../../db/free-nueva/contrato.mjs';
-import {settingsPage,controlPage} from '../../admin/cloudflare/management.mjs';
+import {settingsPage} from '../../admin/cloudflare/management.mjs';
 
 const quote=v=>"'"+v.replaceAll("'","''")+"'";
 export async function testNight({sha,witness,approver,operator,keys,panel,signed,query,fixture,vectors,Flow,Approve,Origin,switchTo}){
@@ -40,11 +40,10 @@ export async function testNight({sha,witness,approver,operator,keys,panel,signed
   const render=controls=>settingsPage({controls,csrf:'vista'},String,(move,label)=>move+label);
   async function click(mode){
     const controls=overview();
-    assert.ok(render(controls).includes('control:night-'+mode));
-    const form=new URLSearchParams({move:'control:night-'+mode,reason});
-    const response=await controlPage({previous:{controls},form},async(op,args)=>panel(args),{});
-    assert.equal(response.view.status,'ok');
-    return response.view.controls.night;
+    assert.doesNotMatch(render(controls),/control:night-/);
+    // Regresión del contrato de BD histórico, ya sin formulario de operación.
+    assert.equal(panel(request(mode)).committed,true);
+    return overview().night;
   }
   for(const scenario of ['stop','expired','lost','race','night','late','now']){
     const name='plan_'+scenario;

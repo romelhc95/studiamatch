@@ -1,3 +1,5 @@
+> Referencia histórica del piloto. Para los flujos de servicio consulte [Flujos de catálogo](flujos-016.md).
+
 # Ejecutar ahora desde Actions · certificación 014
 
 Esta vía solo sirve para el plan único de [tres fichas de certificación](piloto-014.md). El PR no publica la pasarela, no crea etiquetas y no autoriza la ejecución. No activar el programador nocturno ni otro llamador privado simultáneamente.

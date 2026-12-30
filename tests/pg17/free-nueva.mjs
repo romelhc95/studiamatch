@@ -104,7 +104,7 @@ const observation = `
     ) END AS data
   ), layout AS (
     SELECT json_build_object('names',coalesce(json_agg(oid::regclass::text ORDER BY oid::regclass::text COLLATE "C"),'[]'),
-      'inventory',CASE WHEN count(*)>=7 THEN ${inventorySQL} END, 'serviceScope',CASE WHEN count(*) IN (28,30,31,32) THEN ${httpsScope} WHEN count(*)=26 THEN ${serviceScope} END,
+      'inventory',CASE WHEN count(*)>=7 THEN ${inventorySQL} END, 'serviceScope',CASE WHEN count(*) IN (28,30,31,32,35) THEN ${httpsScope} WHEN count(*)=26 THEN ${serviceScope} END,
       'tables',count(*),'forced',count(*) FILTER (WHERE relrowsecurity AND relforcerowsecurity),
       'admin',(SELECT data FROM admin),
       'anonSchemaMarker',EXISTS (SELECT FROM pg_class m WHERE m.oid=to_regclass('public.studiamatch_esquema_certificacion')

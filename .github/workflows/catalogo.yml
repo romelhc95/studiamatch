@@ -84,6 +84,16 @@ jobs:
           test "$(grep -Fxc '015 Admin AAL2, incidencia de modalidad con fuente exacta, cero fichas editables' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '015 piloto cerrado, permiso independiente, dos ediciones, una pendiente y retiro terminal' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 PG17 transición exacta y rollback' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 servicio sin órdenes, descubrimiento, calidad, fecha, gracia, retirada y pausa' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 botón manual durante pausa, reserva única y calendario independiente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 condición de baja 259199 f, 259200 f, 259201 t' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 contención FG2, dos sesiones y dos orígenes, una sola reserva' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 FG1 unido, FG2 elegible bloqueado hasta cierre y una sola captura' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 reloj FG1 conciliado bloquea FG2 sin capturas y nueva reserva independiente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 FG3 cuota diaria una, dos URL del mismo origen, rotación A B A' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 Admin y Actions vacíos y error 503, un historial por ejecución' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 coincidencia triple sin perder ventana, acuse incierto bloqueado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 calendario mensual, MFA, edición obsoleta y cambio de mes' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 now exige dos ámbitos y margen estricto, revocación sin observador vigente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 stop baja única sin consumir FG1' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 expired baja única sin consumir FG1' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
@@ -162,7 +172,7 @@ jobs:
         if: (github.base_ref || github.ref_name) == 'develop'
         run: |
           npm ci --prefix scripts/certificacion/acciones --ignore-scripts --no-audit --no-fund
-          node --test tests/catalogo/acciones-014.test.mjs
+          node --test tests/catalogo/acciones-014.test.mjs tests/catalogo/flows.test.mjs
 
       - name: Instalar dependencias web
         working-directory: web

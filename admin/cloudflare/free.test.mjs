@@ -2657,6 +2657,13 @@ test('012 horarios por flujo. Vista de un uso, motivo, cancelación y relectura 
       if(operation==='contacts')return [];
       if(operation==='manage')return {members:[],audit:[],pending:[],flows:structuredClone(flows)};
       if(operation==='settings'){
+        if(args.action==='run'){
+          assert.deepEqual(args,{action:'run',station:'FG2',scheduleRevision:'FG2:1'});
+          flows[1].history=[{at:'22/03/2030 08:10',state:'idle',manual:true,duration:0,captures:[]},
+            {at:'22/03/2030 08:00',actions:true,calendar:true,state:'error',duration:2,status:503,
+              captures:[{step:1,state:'hold',duration:1.5,status:503}]}];
+          return {committed:true,event:crypto.randomUUID()};
+        }
         writes.push(args);
         if(writes.length>1)throw Error('Acuse perdido');
         Object.assign(flows[1],{paused:args.paused,minute:args.minute,days:args.days,scheduleRevision:'FG2:2'});
@@ -2682,7 +2689,13 @@ test('012 horarios por flujo. Vista de un uso, motivo, cancelación y relectura 
   assert.match(start.html,/href="#horarios"/);
   assert.match(start.html,/Lun, Mié, Dom/);
   assert.doesNotMatch(start.html,/FG2:1/);
-  const edit=await go(start,'edit:FG2');
+  assert.equal(start.html.match(/Ejecutar ahora/g).length,3);
+  const initiated=await go(start,'run:FG2');
+  assert.match(initiated.html,/Solicitud registrada/);
+  assert.match(initiated.html,/Último resultado · 22.03.2030 08:10 · Sin capturas · 0 s/);
+  assert.match(initiated.html,/Actions \+ Horario/);
+  assert.match(initiated.html,/Captura 1 · En espera · 1.5 s · HTTP 503/);
+  const edit=await go(initiated,'edit:FG2');
   assert.match(edit.html,/name="station" value="FG2"[\s\S]*value="pause" selected[\s\S]*name="time" value="00:00"/);
   assert.deepEqual([...edit.html.matchAll(/name="day(\d)" value="1" checked/g)].map(m=>m[1]),['1','3','7']);
   const back=await go(edit,'back');
@@ -2714,119 +2727,67 @@ test('012 horarios por flujo. Vista de un uso, motivo, cancelación y relectura 
   assert.equal(writes[1].paused,true);
 });
 
-test('013 la vista de Admin confirma una única referencia privada con motivo en /admin/',async t=>{
-  const db=dataset(),calls=[];
-  const item={action:'FG2',name:'Escuela & Prueba',url:'https://curso.invalid/uno',ref:crypto.randomUUID(),
-    digest:'a'.repeat(64),target:'b'.repeat(64),rule:'c'.repeat(64),operator:'d'.repeat(64),
-    expires:new Date(Date.now()+200000).toISOString(),until:new Date(Date.now()+300000).toISOString(),state:'pending'};
-  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_PANEL:{
-    render:async()=>assert.fail(),
-    async command(body){
-      const {operation,args}=JSON.parse(body);
-      if(operation==='identity')return {alias:'Operación de prueba'};
-      if(operation===pendingRpc)return db.courses.slice(0,21);
-      if(operation==='contacts')return [];
-      if(operation==='manage'){
-        if(args.action==='overview')return {members:[],audit:[],pending:[],flows:[],orders:[{...item},{...item,action:'origin',state:'recorded',
-          ref:crypto.randomUUID(),digest:'e'.repeat(64)}]};
-        calls.push(args);
-        item.state='confirmed';
-        return {committed:true,event:crypto.randomUUID()};
-      }
-      return answer(db,operation,args)[0];
-    }
-  }});
-  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
-  const {cookie}=await enter(f.send);
-  function post(html,move,fields={}){
-    const view=html.match(/name="view" value="([a-f0-9]{64})"/)[1];
-    const request=new Request(origin+'/admin/',{method:'POST',headers:{origin,cookie,'CF-Connecting-IP':ip},
-      body:new URLSearchParams({view,move:'control:'+move,...fields})});
-    Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
-    return f.send(request);
+test('La gestión de flujos excluye órdenes y confirmaciones del piloto',async()=>{
+  const {controlFields,settingsPage,controlPage}=await import('./management.mjs');
+  const controls={members:[],pending:[],audit:[],flows:[],orders:[{url:'no-mostrar'}],night:{state:'ready'}};
+  for(const move of ['control:night-now','control:night-night','control:night-revoke','control:confirm-order:0']){
+    assert.equal(controlFields(move),undefined);
+    const result=await controlPage({previous:{controls},form:new URLSearchParams({move,reason:'Intento excluido'})},
+      async(op,args,write)=>{assert.ok(!write);return controls;},{});
+    assert.equal(result.view.status,'unknown');
+    assert.equal(result.state.controls.orders,undefined);
+    assert.doesNotMatch(settingsPage(result.view,String,()=>''),/Órdenes|no-mostrar|Ejecutar ahora/);
   }
-  const queue=await page(await get(f.send,cookie),cookie);
-  const controls=await page(await post(queue.html,'open'),cookie);
-  assert.ok(controls.html.includes(item.url) && controls.html.includes(item.digest) &&
-    controls.html.includes('Escuela &amp; Prueba') && !controls.html.includes(item.ref));
-  // Órdenes y horarios comparten la base de tarjeta, solo Editar puede flotar.
-  const cards=[...controls.html.matchAll(/<article class="pilot-order">([\s\S]*?)<\/article>/g)];
-  assert.equal(cards.length,2);
-  assert.match(cards[0][1],/<textarea[^>]*name="reason"[\s\S]*control:confirm-order:0/);
-  assert.doesNotMatch(cards[1][1],/<form/);
-  const css=controls.html.match(/<style>([\s\S]*?)<\/style>/)[1];
-  assert.doesNotMatch(css,/\.schedules\s+article\s*>\s*form/,'El formulario de la orden debe quedar en el flujo de su tarjeta');
-  assert.match(css,/#horarios article > form\s*\{\s*float:\s*right/);
-  const reason='Verificación de fuente';
-  const send=()=>post(controls.html,'confirm-order:0',{reason});
-  const after=await page(await send(),cookie);
-  assert.match(after.html,/Orden autorizada/);
-  assert.doesNotMatch(after.html,/control:confirm-order/);
-  assert.equal((await send()).status,409);
-  assert.deepEqual(calls,[{action:'confirm_order',reason,digest:item.digest,ref:item.ref}]);
 });
 
-for(const mode of ['now','night'])test('014 un permiso de certificación con motivo y revocación en la misma vista · '+mode,async t=>{
-  const db=dataset(),writes=[];
-  const planned=new Date(Date.now()+3600000).toISOString();
-  const night={state:'ready',planned,digest:'f'.repeat(64),urls:['https://curso.invalid/ficha'],active:0,steps:0};
-  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_PANEL:{
-    render:async()=>assert.fail(),
-    async command(body){
-      const {operation,args}=JSON.parse(body);
-      if(operation==='identity')return {alias:'Persona de prueba'};
-      if(operation===pendingRpc)return db.courses.slice(0,21);
-      if(operation==='contacts')return [];
-      if(operation!=='manage')return answer(db,operation,args)[0];
-      if(args.action==='overview')return {members:[],audit:[],pending:[],flows:[],orders:[],night:{...night}};
-      writes.push(args);
-      night.state=args.mode==='revoke'?'revoked':args.mode==='now'?'running':'waiting';
-      return {committed:true,event:crypto.randomUUID()};
-    }
-  }});
-  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
-  const {cookie}=await enter(f.send);
-  const reason='Consentimiento de prueba';
-  function post(html,move){
-    const view=html.match(/name="view" value="([a-f0-9]{64})"/)[1];
-    const request=new Request(origin+'/admin/',{method:'POST',headers:{origin,cookie,'CF-Connecting-IP':ip},
-      body:new URLSearchParams({view,move:'control:'+move,...move!=='open'&&{reason}})});
-    Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
-    return f.send(request);
-  }
-  const queue=await page(await get(f.send,cookie),cookie);
-  const {html}=await page(await post(queue.html,'open'),cookie);
-  assert.match(html,/Ejecutar ahora/);
-  assert.match(html,/Autorizar 01:00–05:00/);
-  assert.ok(html.includes(night.urls[0])&&!html.includes(night.digest));
-  const result=await page(await post(html,'night-'+mode),cookie);
-  assert.match(result.html,/Permiso registrado/);
-  assert.doesNotMatch(result.html,/Ejecutar ahora|Autorizar 01:00/);
-  assert.equal((await post(html,'night-'+(mode==='now'?'night':'now'))).status,409);
-  const revoked=await page(await post(result.html,'night-revoke'),cookie);
-  assert.match(revoked.html,/Permiso revocado/);
-  assert.doesNotMatch(revoked.html,/control:night-/);
-  assert.deepEqual(writes,[mode,'revoke'].map(mode=>({action:'night',reason,digest:night.digest,mode})));
+test('FG1 permite último domingo sin cambiar la semana de FG2',async()=>{
+  const {settingsPage,controlPage}=await import('./management.mjs');
+  const controls={members:[],pending:[],audit:[],flows:['FG1','FG2'].map(station=>({
+    station,scheduleRevision:station+':0',minute:null,paused:false,days:[],lastSunday:false}))};
+  const writes=[];
+  const call=async(op,args,write)=>{
+    if(!write)return controls;
+    writes.push(args);Object.assign(controls.flows[0],args,{next:'2028-02-27T00:00:00'});
+    return {committed:true,event:'ensayo'};
+  };
+  const form=new URLSearchParams({move:'control:schedule',station:'FG1',frequency:'monthly',
+    status:'resume',time:'00:00',reason:'Calendario de descubrimiento'});
+  const submit=editing=>controlPage({form,previous:{controls,editing}},call,{});
+  const html=(await submit('FG1')).view;
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].lastSunday,true);
+  assert.deepEqual(writes[0].days,[7]);
+  assert.match(settingsPage(html,String,()=>''),/27\/02\/2028 · 00:00/);
+  form.set('station','FG2');
+  await submit('FG2');
+  assert.equal(writes.length,1);
 });
 
-test('014 motivo inválido y acuse incierto reciben avisos distintos, sin reflejar datos ni reenviar',async()=>{
-  const {controlPage,settingsPage}=await import('./management.mjs');
-  const controls={members:[],pending:[],audit:[],flows:[],night:{state:'immediate',urls:[],digest:'b'.repeat(64)}};
-  let writes=0;
-  async function submit(reason){
-    const form=new URLSearchParams({move:'control:night-now',reason});
-    const result=await controlPage({form,previous:{controls}},async(op,args,write)=>{
-      if(write){writes++;throw Error('Sin respuesta');}
-      return controls;
-    },{});
-    const html=settingsPage(result.view,String,(move,label)=>label);
-    assert.doesNotMatch(html,/incorrecto|Operación confirmada/);
-    return html;
-  }
-  for(const reason of ['Motivo @ incorrecto','corto','línea\nincorrecto','x'.repeat(501)]){
-    assert.match(await submit(reason),/Corrige el motivo/);
-  }
-  assert.equal(writes,0);
-  assert.match(await submit('Motivo de ensayo'),/El servicio no confirmó/);
-  assert.equal(writes,1);
+test('016 Pro aislado. Solo horarios y arranque manual por vínculo específico con rol y AAL2',async t=>{
+  const f=direct(t,productionTarget),writes=[];
+  f.env.ADMIN_PRO_FLOWS={async command(body,sig,context){
+    const {project,operation,args,actor}=JSON.parse(body);
+    assert.equal(project,productionTarget.project);
+    assert.equal(context.subject,actor);
+    assert.match(sig,/^[a-f0-9]{64}$/);
+    if(operation==='identity')return {alias:'Gestor de prueba'};
+    if(operation==='manage')return {members:[],pending:[],audit:[],flows:[{
+      station:'FG1',paused:true,scheduleRevision:'FG1:1',minute:0,days:[7],lastSunday:true}]};
+    assert.equal(operation,'settings');
+    writes.push(args);return {committed:true,event:crypto.randomUUID()};
+  }};
+  const {cookie}=await enter(f.send);
+  const panel=await page(await get(f.send,cookie),cookie);
+  assert.match(panel.html,/Ejecutar ahora/);
+  assert.doesNotMatch(panel.html,/Harvester|Acceso por invitación|Cola editorial/);
+  const view=panel.html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+  const run=()=>{
+    const req=new Request(productionTarget.origin+'/admin/',{method:'POST',headers:{origin:productionTarget.origin,cookie,'CF-Connecting-IP':ip},
+      body:new URLSearchParams({view,move:'control:run:FG1'})});
+    Object.defineProperty(req,'cf',{value:{colo:'LAB'}});
+    return f.send(req);
+  };
+  assert.match((await page(await run(),cookie)).html,/Solicitud registrada/);
+  denied(await run(),409);
+  assert.deepEqual(writes,[{action:'run',station:'FG1',scheduleRevision:'FG1:1'}]);
 });

@@ -12,7 +12,7 @@ export const pilotVersion = '20261228144341';
 export const transportVersion = '20261229032727';
 export const seedVersion = '20261229192152';
 export const certificationVersion='20261230150016';
-const layout016='3e864faae75c374642895b15749015b98c36e8e5aa95443a3ca6928166e9bfbb';
+const layout016='3ced5983710886e5146f4d6c4df68ef3592b3da2c31439c04fd93c43912b1436';
 export const visibilityVersion = '20261230093015';
 const layout015 = 'da2295551d3b61ba9df121d36922bc64e31352c72b8f09b3d3a8e4d84deef205';
 const policy015 = 'a9f7e04e35e1db5c6a393aae6376cc97527b9056d9fcb6406099d8eaaebe66f9';
@@ -40,7 +40,7 @@ const pin34 = '38f0c44aef48eb7c5aee82e7bde01a054f454140c0b4327c80df8f41d7932453'
 const pin37 = 'ba1643c83a77460ecc02c80bd3e667d96b752ee1b2747b13ce60de5df4691969';
 const pin38 = '415e75b1189fe9af0e5d6ae0db1345e303fa801cf66410b7f2f1649c87e99ddf';
 const pin39 = '8fdc35d5403da7b9c64c9ec10927c43b00dfc38a6b955e1f25537088791026cd';
-const pin = '1db38ad3a896189a26d79d48d1f45afa511df2197f49b0b25b9d7228fe281aaf';
+const pin = '5d6b14fef109d6f2918a5d92e1a309976abb5fa7941841e0f1ef3898630ef30e';
 const pin44 = 'fbcdc79b43fa23f9ab5d384fabe3d67df1f2bbefc8d181173d8520bac9d1e29e';
 const pin43 = '89969ecf2e24fc4980a6067b6ccd57f868ffa025b03c9e909de545bf5b6c45bf';
 const pin42 = '5a51f05415d9287f1ef0255ada49b7bdc31bf2bd4accfc96e295ee5a8a4319b0';
@@ -123,6 +123,7 @@ function verifyLayout(total, layout) {
   if (total>=5) {
     names.push('catalogo_privado.institution_profiles');
     if (total>=6) {
+      if(total>=16) names.push('catalogo_privado.routine_source','catalogo_privado.routine_run','catalogo_privado.routine_execution');
       if(total>=15) names.push('catalogo_privado.pilot_release');
       if(total>=14) names.push('catalogo_privado.pilot_night');
       if(total>=13) names.push('admin_privado.order_keys','catalogo_privado.pilot_order');
@@ -140,7 +141,7 @@ function verifyLayout(total, layout) {
       : 'a6b1dedbc60756dcfc0929c8661a0cb80b9b76c5b5d57749fbfc6591e60bf161'));
   }
   const tables = names.length;
-  if (total>=7) requireMatch(layout.serviceScope===true && digest(JSON.stringify(layout.admin.policies))===(total>=15?policy015:total>=14?policy014:total>=13?policy013:total>=8?policy008:policy007));
+  if (total>=7) requireMatch(layout.serviceScope===true && digest(JSON.stringify(layout.admin.policies))===(total>=16?'43b5d44a7a8ca4da1afedef8c34a51ac330394f2a0b210e4f05207be7392905e':total>=15?policy015:total>=14?policy014:total>=13?policy013:total>=8?policy008:policy007));
   requireMatch(layout && JSON.stringify(layout.names) === JSON.stringify(names) && layout.tables === tables && layout.forced === tables &&
     isDeepStrictEqual(layout.admin,total >= 7 ? {...admin006,functions:[...admin006.functions.slice(0,3),[admin006.functions[3][0],rpc007,...admin006.functions[3].slice(2)]],policies:layout.admin.policies} : total === 6 ? admin006 : total >= 3 ? admin002 : null) &&
     layout.adminRpc === (total >= 3) && layout.privateAccess === false &&

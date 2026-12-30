@@ -107,7 +107,13 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   GRANT CREATE ON SCHEMA catalogo_privado TO sm_admin_reader;
   SET LOCAL ROLE sm_admin_reader;
   ALTER TABLE admin_privado.https_keys DROP CONSTRAINT https_keys_scope_check,
-    ADD CHECK(scope IN ('enrol','panel','flow','site','approve','night','observe_operator','observe_verifier'));
+    ADD CHECK(scope IN ('enrol','panel','flow','site','approve','night','observe_operator','observe_verifier','routine'));
+  CREATE FUNCTION catalogo_privado.routine_auth(body text,signature text) RETURNS jsonb
+    LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $auth$
+    SELECT catalogo_privado.https_authorize('routine',body,signature)
+  $auth$;
+  REVOKE ALL ON FUNCTION catalogo_privado.routine_auth(text,text) FROM PUBLIC,anon,authenticated,service_role;
+  GRANT EXECUTE ON FUNCTION catalogo_privado.routine_auth(text,text) TO sm_catalog_owner;
   CREATE FUNCTION catalogo_privado.observer_coverage(needed timestamptz) RETURNS boolean
     LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,admin_privado,pg_temp AS $check$
     SELECT count(*)=2 AND bool_and(starts<=clock_timestamp() AND expires>needed)
@@ -215,6 +221,450 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
     EXECUTE format('REVOKE ALL ON FUNCTION public.sm_%s(text,text) FROM PUBLIC,anon,authenticated,service_role',original);
     EXECUTE format('GRANT EXECUTE ON FUNCTION public.sm_%s(text,text) TO anon',original);
   END LOOP;
+  -- Servicio independiente del piloto. El custodio fija cada URL y su permiso.
+  ALTER TABLE flow_control ADD COLUMN requested_at timestamptz, ADD COLUMN claimed_at timestamptz,
+    ADD COLUMN ticket text, ADD COLUMN trigger_kind text CHECK(trigger_kind IN ('admin','calendar','actions')),
+    ADD COLUMN completed_at timestamptz;
+  CREATE TABLE catalogo_privado.routine_source (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), origin text NOT NULL UNIQUE
+      CHECK(origin ~ '^https://[a-z0-9-]+([.][a-z0-9-]+)*[.][a-z]{2,}$'),
+    revision bigint NOT NULL DEFAULT 1 CHECK(revision>0), seed text NOT NULL UNIQUE CHECK(starts_with(seed,origin||'/')),
+    pair_hash bytea CHECK(octet_length(pair_hash)=32), directory boolean NOT NULL, institution uuid REFERENCES institution_profiles(institution_id),
+    rules jsonb NOT NULL CHECK(jsonb_typeof(rules)='array' AND jsonb_array_length(rules)<=100),
+    enabled boolean NOT NULL DEFAULT false, until_at timestamptz NOT NULL CHECK(isfinite(until_at)),
+    publish_until timestamptz CHECK(NOT directory AND publish_until<=until_at OR publish_until IS NULL),
+    daily integer NOT NULL CHECK(daily BETWEEN 1 AND 100), spacing int NOT NULL CHECK(spacing BETWEEN 2 AND 86400),
+    CHECK(directory=(institution IS NULL) AND directory=(pair_hash IS NULL))
+  );
+  CREATE TABLE catalogo_privado.routine_execution (
+    station text NOT NULL REFERENCES flow_control, execution text NOT NULL, started timestamptz NOT NULL,
+    ended timestamptz, reconciliation bytea UNIQUE, action_id text, manual boolean NOT NULL, window_day date,
+    waits_for_fg1 text CHECK(waits_for_fg1 IS NULL OR station='FG2'),
+    PRIMARY KEY(station,execution), UNIQUE(station,action_id), UNIQUE(station,window_day),
+    CHECK(action_id IS NOT NULL OR manual OR window_day IS NOT NULL)
+  );
+  CREATE UNIQUE INDEX one_station ON routine_execution(station) WHERE ended IS NULL;
+  CREATE TABLE catalogo_privado.routine_run (
+    FOREIGN KEY(station,execution) REFERENCES routine_execution(station,execution),
+    job uuid PRIMARY KEY DEFAULT gen_random_uuid(), execution text NOT NULL, step_no int NOT NULL CHECK(step_no BETWEEN 1 AND 100), station text NOT NULL,
+    source uuid NOT NULL REFERENCES routine_source, address text NOT NULL, policy bytea NOT NULL,
+    began timestamptz NOT NULL DEFAULT clock_timestamp(), finished timestamptz, result jsonb,
+    UNIQUE(execution,station,address), UNIQUE(execution,station,step_no), CHECK((finished IS NULL)=(result IS NULL))
+  );
+  CREATE UNIQUE INDEX routine_flight ON routine_run(source) WHERE finished IS NULL;
+  FOREACH original IN ARRAY ARRAY['routine_source','routine_run','routine_execution'] LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',original);
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',original);
+    EXECUTE format('REVOKE ALL ON %I FROM PUBLIC,anon,authenticated,service_role',original);
+    EXECUTE format('CREATE POLICY routine_read ON %I FOR SELECT TO sm_catalog_owner USING(true)',original);
+  END LOOP;
+  -- Mantenimiento del registro por el custodio local. No lo edita el emisor.
+  CREATE POLICY routine_install ON routine_source FOR INSERT TO sm_catalog_owner WITH CHECK(session_user='postgres');
+  CREATE POLICY routine_edit ON routine_source FOR UPDATE TO sm_catalog_owner
+    USING(session_user='postgres') WITH CHECK(session_user='postgres');
+  CREATE FUNCTION catalogo_privado.routine_changed() RETURNS trigger LANGUAGE plpgsql
+    SET search_path=pg_catalog,pg_temp AS $changed$
+  BEGIN
+    IF NEW.id IS DISTINCT FROM OLD.id OR NEW.origin IS DISTINCT FROM OLD.origin OR
+        NEW.institution IS DISTINCT FROM OLD.institution THEN RAISE insufficient_privilege; END IF;
+    NEW.revision:=OLD.revision+1;
+    RETURN NEW;
+  END $changed$;
+  REVOKE ALL ON FUNCTION catalogo_privado.routine_changed() FROM PUBLIC,anon,authenticated,service_role;
+  CREATE TRIGGER rotate BEFORE UPDATE ON routine_source FOR EACH ROW EXECUTE FUNCTION routine_changed();
+  CREATE POLICY execution_add ON routine_execution FOR INSERT TO sm_catalog_owner WITH CHECK(true);
+  CREATE POLICY execution_finish ON routine_execution FOR UPDATE TO sm_catalog_owner USING(true) WITH CHECK(true);
+  CREATE POLICY routine_add ON routine_run FOR INSERT TO sm_catalog_owner WITH CHECK(true);
+  CREATE POLICY routine_finish ON routine_run FOR UPDATE TO sm_catalog_owner USING(finished IS NULL) WITH CHECK(finished IS NOT NULL);
+  CREATE POLICY routine_discover ON fg1_institution_candidate FOR INSERT TO sm_catalog_owner
+    WITH CHECK(action='propose' AND version=1 AND session_user='authenticator' AND current_setting('request.path',true)='/rpc/sm_routine');
+  CREATE FUNCTION catalogo_privado.routine_step(op text,a jsonb) RETURNS jsonb
+    LANGUAGE plpgsql SET search_path=pg_catalog,catalogo_privado,pg_temp AS $step$
+  DECLARE seq int:=(a->>'seq')::int; st text:=a->>'station'; run_id text:=a->>'run'; s routine_source; b routine_run;
+    r jsonb; addr text; output jsonb; gaps text[]; t timestamptz; previous jsonb; code int; gone timestamptz;
+  BEGIN
+    PERFORM pg_advisory_xact_lock(28031407);
+    t:=clock_timestamp();
+    IF st IS NULL OR st NOT IN ('FG1','FG2','FG3') OR EXISTS(SELECT FROM pilot_night)
+      OR EXISTS(SELECT FROM pilot_order) THEN RAISE insufficient_privilege; END IF;
+    -- Un ticket del reloj no es un identificador de Actions. Comprobar la
+    -- dependencia exacta incluso si la conciliación ya escribió ended.
+    IF st='FG2' AND op IN ('watch','take') AND EXISTS(
+      SELECT FROM routine_execution e WHERE e.station=st AND e.execution=run_id
+        AND e.waits_for_fg1 IS NOT NULL AND NOT EXISTS(
+          SELECT FROM routine_execution f WHERE f.station='FG1' AND f.execution=e.waits_for_fg1
+            AND f.reconciliation IS NULL)) THEN
+      IF op='watch' AND EXISTS(SELECT FROM flow_control WHERE station=st AND ticket=run_id
+        AND trigger_kind=a->>'slot' AND completed_at IS NULL) THEN RETURN '"blocked"'::jsonb; END IF;
+      RAISE insufficient_privilege;
+    END IF;
+    -- Consulta sin reservar ni volver a ejecutar el paso. Solo la ejecución
+    -- vinculada al run de Actions o la ventana ya reservada por el reloj.
+    IF op='watch' THEN
+      IF a->'slot'='null'::jsonb THEN
+        SELECT CASE WHEN reconciliation IS NOT NULL THEN 'blocked'
+          WHEN ended IS NULL THEN 'joined' ELSE 'closed' END INTO STRICT addr
+          FROM routine_execution WHERE station=st AND action_id=run_id;
+        RETURN to_jsonb(addr);
+      END IF;
+      IF st='FG2' AND EXISTS(SELECT FROM flow_control WHERE station=st AND ticket=run_id
+          AND trigger_kind=a->>'slot' AND completed_at IS NULL) THEN
+        RETURN to_jsonb(CASE WHEN EXISTS(SELECT FROM routine_execution WHERE station='FG1'
+          AND ended IS NULL) THEN 'joined' ELSE 'closed' END::text);
+      END IF;
+      RAISE insufficient_privilege;
+    END IF;
+    -- Misma exclusión que take/finish bajo el bloqueo 28031407. Las reservas
+    -- de calendario se conservan, sin admitir capturas de FG2 por adelantado.
+    IF st='FG2' AND op='take' AND EXISTS(SELECT FROM routine_execution
+      WHERE station='FG1' AND (ended IS NULL OR (a->'slot'='null'::jsonb AND action_id=run_id AND reconciliation IS NOT NULL)))
+      THEN RAISE insufficient_privilege; END IF;
+    IF op<>'poll' AND (a?'slot' AND seq BETWEEN 1 AND 100 AND run_id ~ '^[1-9][0-9]{0,18}$'
+      AND op IN ('take','finish')) IS NOT TRUE THEN RAISE insufficient_privilege; END IF;
+    IF op='poll' OR (op='take' AND seq=1 AND a->'slot'='null'::jsonb) THEN
+      DECLARE k flow_control; local_t timestamp:=t AT TIME ZONE 'America/Lima';
+        manual boolean; scheduled boolean; active routine_execution;
+        action_ref text:=CASE WHEN op='take' THEN run_id END;
+      BEGIN
+        IF op='take' THEN
+          IF EXISTS(SELECT FROM routine_execution WHERE station=st AND (action_id=run_id OR execution=run_id))
+            THEN RAISE insufficient_privilege; END IF;
+          INSERT INTO flow_control(station,max_attempts,budget) VALUES(st,1,1) ON CONFLICT DO NOTHING;
+        END IF;
+        SELECT * INTO k FROM flow_control WHERE station=st FOR UPDATE;
+        IF NOT FOUND THEN RETURN 'null'; END IF;
+        manual:=coalesce(k.requested_at>t-interval '5 minutes' AND
+          (k.claimed_at IS NULL OR k.requested_at>k.claimed_at),false);
+        scheduled:=coalesce(NOT k.maintenance AND k.configured_at IS NOT NULL AND
+          k.local_minute=extract(hour FROM local_t)*60+extract(minute FROM local_t)
+          AND (k.week_mask & (1 << (extract(isodow FROM local_t)::int-1)))<>0
+          AND (NOT k.last_sunday OR extract(month FROM local_t+interval '7 days')<>extract(month FROM local_t))
+          AND k.last_slot IS DISTINCT FROM local_t::date,false);
+        IF op='poll' AND NOT manual AND NOT scheduled THEN RETURN 'null'; END IF;
+        -- Una coincidencia retiene todas las causas incluso si el primer disparo ya terminó.
+        SELECT * INTO active FROM routine_execution e WHERE e.station=st AND
+          (ended IS NULL OR (started>=date_trunc('minute',t) AND action_ref IS NOT NULL AND action_id IS NULL))
+          ORDER BY started DESC LIMIT 1;
+        IF FOUND THEN
+          IF active.action_id IS NOT NULL AND action_ref IS NOT NULL THEN RAISE insufficient_privilege; END IF;
+          IF active.started<date_trunc('minute',t) OR EXISTS(SELECT FROM routine_run w WHERE w.station=st
+              AND w.finished IS NULL AND w.began<=t-interval '30 seconds') THEN
+            IF op='poll' THEN RETURN 'null'; END IF;
+            RAISE insufficient_privilege;
+          END IF;
+          UPDATE routine_execution SET action_id=coalesce(action_id,action_ref),
+            window_day=CASE WHEN scheduled THEN local_t::date ELSE window_day END,
+            manual=routine_execution.manual OR coalesce(k.requested_at>k.claimed_at,false)
+            WHERE station=st AND execution=active.execution;
+          UPDATE flow_control SET last_slot=CASE WHEN scheduled THEN local_t::date ELSE last_slot END,
+            claimed_at=CASE WHEN manual THEN t ELSE claimed_at END WHERE station=st;
+          IF op='take' AND active.reconciliation IS NOT NULL THEN RAISE insufficient_privilege; END IF;
+          IF op='take' AND active.ended IS NULL THEN RETURN jsonb_build_object('joined',true); END IF;
+          RETURN 'null';
+        END IF;
+        UPDATE flow_control SET ticket=coalesce(action_ref,(extract(epoch FROM t)*1000000)::bigint::text),
+          trigger_kind=CASE WHEN action_ref IS NOT NULL THEN 'actions' WHEN manual THEN 'admin' ELSE 'calendar' END,
+          claimed_at=t,completed_at=NULL,last_slot=CASE WHEN scheduled THEN local_t::date ELSE last_slot END
+          WHERE station=st RETURNING * INTO k;
+        INSERT INTO routine_execution(station,execution,started,manual,window_day,action_id,waits_for_fg1)
+          VALUES(st,k.ticket,t,manual,CASE WHEN scheduled THEN local_t::date END,action_ref,
+            (SELECT execution FROM routine_execution WHERE st='FG2' AND station='FG1' AND ended IS NULL));
+        -- Si el reloj ya reservó FG2, enlazar también el orden inverso.
+        -- Una dependencia conciliada nunca se sustituye por un éxito nuevo.
+        IF st='FG1' THEN
+          UPDATE routine_execution e SET waits_for_fg1=k.ticket
+            WHERE e.station='FG2' AND e.ended IS NULL AND (e.waits_for_fg1 IS NULL OR EXISTS(
+              SELECT FROM routine_execution f WHERE f.station='FG1' AND f.execution=e.waits_for_fg1
+                AND f.ended IS NOT NULL AND f.reconciliation IS NULL));
+        END IF;
+        IF op='poll' THEN RETURN jsonb_build_object('run',k.ticket,'slot',k.trigger_kind); END IF;
+      END;
+    END IF;
+    IF NOT EXISTS(SELECT FROM flow_control WHERE station=st AND ticket=run_id
+        AND trigger_kind=coalesce(a->>'slot','actions') AND completed_at IS NULL AND claimed_at>t-interval '45 minutes'
+        AND (op='finish' OR trigger_kind<>'calendar' OR NOT maintenance)) THEN RAISE insufficient_privilege; END IF;
+    IF op='take' THEN
+      -- Una institución rotativa para FG2, todas las fichas admitidas del origen por turno.
+      IF seq<>(SELECT count(*)+1 FROM routine_run WHERE execution=run_id AND station=st)
+        OR EXISTS(SELECT FROM routine_run WHERE execution=run_id AND finished IS NULL)
+        THEN RAISE EXCEPTION 'Conciliación pendiente'; END IF;
+      SELECT x.id, i.url,i.rule INTO b.source,addr,r FROM routine_source x
+        LEFT JOIN institution_profiles p ON p.institution_id=x.institution
+        LEFT JOIN institutions ins ON ins.id=x.institution
+        CROSS JOIN LATERAL (
+          SELECT x.seed url,(SELECT value FROM jsonb_array_elements(x.rules)
+            WHERE value->>'url'=x.seed AND value->>'institution'=x.institution::text) AS rule WHERE st='FG1' OR (st='FG2' AND NOT EXISTS(
+            SELECT FROM routine_run w WHERE w.execution=run_id AND w.station=st AND w.source=x.id))
+          UNION ALL
+          SELECT v->>'url',v FROM jsonb_array_elements(x.rules) v
+            WHERE st IN ('FG2','FG3') AND starts_with(v->>'url',x.origin||'/')
+              AND v->>'institution'=x.institution::text AND
+              (st='FG2' AND EXISTS(SELECT FROM routine_run w WHERE w.source=x.id AND w.station=st
+                AND w.execution=run_id AND w.result->'links' ? (v->>'url'))
+               OR st='FG3' AND EXISTS(SELECT FROM routine_run w WHERE w.source=x.id AND w.station='FG2'
+                AND w.address=v->>'url' AND w.result->>'state'='qualified' AND w.policy=sha256(convert_to(to_jsonb(x)::text,'UTF8')))
+                AND NOT EXISTS(SELECT FROM routine_run w WHERE w.source=x.id AND w.address=v->>'url' AND w.result->>'state'='retired'))
+        ) i
+        WHERE x.enabled AND x.until_at>t+interval '30 seconds' AND x.directory=(st='FG1')
+          AND (x.directory OR (x.pair_hash=sha256(convert_to(jsonb_build_array(to_jsonb(ins)-'is_active',to_jsonb(p)-'is_active')::text,'UTF8'))
+            AND NOT EXISTS(SELECT FROM pair_event WHERE institution_id=x.institution)
+            AND starts_with(ins.website_url||'/',x.origin||'/') AND p.seed_urls ? x.seed
+            AND jsonb_array_length(x.rules)<=p.max_courses_per_run))
+          AND NOT EXISTS(SELECT FROM routine_run w WHERE w.source=x.id AND (w.finished IS NULL OR
+            (w.result->>'status' IN ('429','403') AND w.began>t-interval '24 hours') OR
+            w.began>t-make_interval(secs=>x.spacing) OR w.execution=run_id AND w.station=st AND w.address=i.url))
+          AND (SELECT count(*) FROM routine_run w WHERE w.source=x.id AND
+            w.began>=date_trunc('day',t,'America/Lima'))<x.daily
+          AND (st<>'FG2' OR NOT EXISTS(SELECT FROM routine_run w WHERE w.execution=run_id AND w.station=st AND w.source<>x.id))
+        ORDER BY (SELECT max(w.began) FROM routine_run w WHERE w.source=x.id AND w.station=st
+          AND (st<>'FG3' OR w.address=i.url)) NULLS FIRST,x.id,i.url LIMIT 1;
+      IF NOT FOUND THEN
+        UPDATE routine_execution SET ended=t WHERE execution=run_id AND station=st AND ended IS NULL;
+        UPDATE flow_control SET completed_at=t WHERE station=st AND ticket=run_id;
+        RETURN 'null';
+      END IF;
+      SELECT * INTO STRICT s FROM routine_source WHERE id=b.source AND enabled;
+      INSERT INTO routine_run(execution,step_no,station,source,address,policy)
+        VALUES(run_id,seq,st,s.id,addr,sha256(convert_to(to_jsonb(s)::text,'UTF8'))) RETURNING * INTO b;
+      RETURN jsonb_build_object('job',b.job,'url',addr,'origin',s.origin,'rule',r,'spacing',s.spacing,
+        'profile',(SELECT jsonb_build_object('institution_id',institution_id,'seed_urls',seed_urls,
+          'site_type',site_type,'max_courses_per_run',max_courses_per_run) FROM institution_profiles WHERE institution_id=s.institution));
+    END IF;
+    SELECT * INTO STRICT b FROM routine_run WHERE job=(a->>'job')::uuid AND station=st AND execution=run_id AND step_no=seq
+      AND finished IS NULL AND began>t-interval '30 seconds' FOR UPDATE;
+    SELECT * INTO STRICT s FROM routine_source x WHERE id=b.source AND enabled AND until_at>t
+      AND b.policy=sha256(convert_to(to_jsonb(x)::text,'UTF8'));
+    output:=a->'data'; code:=(output->>'status')::int;
+    IF (code BETWEEN 100 AND 599 AND (code<>200 OR output->>'hash' ~ '^[a-f0-9]{64}$')) IS NOT TRUE
+      THEN RAISE insufficient_privilege; END IF;
+    output:=output-ARRAY['state','since','gaps','approval','policy'];
+    IF code=200 AND st='FG2' AND output?'links' THEN
+      IF (b.address=s.seed AND jsonb_typeof(output->'links')='array'
+        AND jsonb_array_length(output->'links') BETWEEN 1 AND 100 AND NOT output?'fields'
+        AND NOT EXISTS(SELECT FROM jsonb_array_elements_text(output->'links') l(url)
+          WHERE NOT starts_with(l.url,s.origin||'/') OR l.url IS NULL)) IS NOT TRUE THEN RAISE insufficient_privilege; END IF;
+    END IF;
+    IF output?'issue' AND st<>'FG3' THEN output:=output||'{"state":"review"}';
+    ELSIF st='FG1' AND code=200 THEN
+      FOR r IN SELECT value FROM jsonb_array_elements(output->'institutions') LOOP
+        IF NOT EXISTS(SELECT FROM institutions WHERE slug=r->>'slug' OR starts_with(website_url||'/',(r->>'origin')||'/')) THEN
+          INSERT INTO fg1_institution_candidate(request_id,institution_id,version,origin,name,slug,evidence,action,actor)
+            VALUES(gen_random_uuid(),gen_random_uuid(),1,r->>'origin',r->>'name',r->>'slug',
+              decode(output->>'hash','hex'),'propose',sha256(convert_to('routine/FG1/'||run_id,'UTF8')))
+            ON CONFLICT DO NOTHING;
+        END IF;
+      END LOOP;
+    ELSIF st='FG2' AND code=200 AND (b.address<>s.seed OR output?'fields') THEN
+      SELECT value INTO STRICT r FROM jsonb_array_elements(s.rules) WHERE value->>'url'=b.address;
+      gaps:=quality_gaps(output->'fields'||jsonb_build_object('url',b.address,'institution_name',
+        (SELECT name FROM institutions WHERE id=s.institution)));
+      output:=output||jsonb_build_object('gaps',gaps,'state',CASE WHEN gaps='{}'
+        AND output#>>'{fields,zone}'='America/Lima' AND output#>>'{fields,course}'=r->>'course'
+        AND output#>>'{fields,course}' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+        AND output#>>'{fields,category}' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+        AND output#>>'{fields,edition}' ~ '^[1-9][0-9]{0,18}$'
+        AND output#>>'{fields,category}'=r->>'category' AND output#>>'{fields,edition}'=r->>'edition'
+        AND output#>>'{fields,category_name}'=r->>'category_name' AND output#>>'{fields,slug}'=r->>'slug'
+        AND (output#>>'{fields,start}')::date>=(t AT TIME ZONE 'America/Lima')::date
+        THEN 'qualified' ELSE 'review' END);
+      IF output->>'state'='qualified' AND s.publish_until>t AND NOT EXISTS(
+        SELECT FROM routine_run w WHERE w.address=b.address AND w.result->>'state'='retired') THEN
+        output:=output||jsonb_build_object('approval',gen_random_uuid(),'policy','quality-011');
+      END IF;
+    ELSIF st='FG3' THEN
+      SELECT result INTO previous FROM routine_run WHERE source=s.id AND address=b.address AND station=st
+        AND finished IS NOT NULL ORDER BY began DESC LIMIT 1;
+      gone:=(previous->>'since')::timestamptz;
+      SELECT result INTO r FROM routine_run WHERE source=s.id AND address=b.address AND station='FG2'
+        AND finished IS NOT NULL ORDER BY began DESC LIMIT 1;
+      IF code IN (404,410) THEN gone:=coalesce(gone,t);
+      ELSIF code=200 AND NOT output?'issue' AND r->>'state'='qualified' AND output->>'hash'=r->>'hash' THEN gone:=NULL; END IF;
+      output:=output||jsonb_build_object('since',gone,'state',CASE
+        WHEN code IN (404,410) AND t>gone+interval '72 hours' THEN 'retired'
+        WHEN code=200 AND output#>>'{fields,start}'<>r#>>'{fields,start}' THEN 'date_changed'
+        WHEN code=200 AND NOT output?'issue' AND output->>'hash'=r->>'hash' AND r->>'state'='qualified' THEN 'current'
+        ELSE 'hold' END);
+    END IF;
+    UPDATE routine_run SET result=output,finished=t WHERE job=b.job;
+    RETURN jsonb_build_object('job',b.job,'state',coalesce(output->>'state',CASE WHEN code=200 THEN 'recorded' ELSE 'hold' END));
+  END $step$;
+  REVOKE ALL ON FUNCTION catalogo_privado.routine_step(text,jsonb) FROM PUBLIC,anon,authenticated,service_role;
+  -- Cierre conservador independiente del emisor. No se crea un HTTP ni
+  -- se permite continuar el run. La causa y el recibo quedan en la bitácora.
+  CREATE FUNCTION catalogo_privado.routine_reconcile(st text,run_id text,receipt bytea)
+    RETURNS void LANGUAGE plpgsql SET search_path=pg_catalog,catalogo_privado,pg_temp AS $resolve$
+  DECLARE t timestamptz;
+  BEGIN
+    IF session_user<>'postgres' OR current_user<>'sm_catalog_owner' OR octet_length(receipt) IS DISTINCT FROM 32
+      THEN RAISE insufficient_privilege; END IF;
+    PERFORM pg_advisory_xact_lock(28031407);
+    t:=clock_timestamp();
+    UPDATE routine_execution e SET ended=t,reconciliation=receipt
+      WHERE e.station=st AND e.execution=run_id AND ended IS NULL
+        AND (e.started<=t-interval '45 minutes' OR EXISTS(SELECT FROM routine_run w WHERE w.station=st
+          AND w.execution=run_id AND w.finished IS NULL AND w.began<=t-interval '30 seconds'));
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+    UPDATE routine_run w SET finished=t,result=jsonb_build_object('state','uncertain','issue','transport',
+        'since',(SELECT p.result->'since' FROM routine_run p WHERE p.address=w.address AND p.station=st
+          AND p.finished IS NOT NULL ORDER BY p.began DESC LIMIT 1))
+      WHERE w.station=st AND w.execution=run_id AND w.finished IS NULL;
+    UPDATE flow_control SET completed_at=t WHERE station=st AND ticket=run_id;
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+  END $resolve$;
+  REVOKE ALL ON FUNCTION routine_reconcile(text,text,bytea) FROM PUBLIC,anon,authenticated,service_role;
+  CREATE FUNCTION public.sm_routine(body text,signature text) RETURNS jsonb
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $endpoint$
+  DECLARE q jsonb; result jsonb;
+  BEGIN
+    IF session_user<>'authenticator' OR current_setting('role')<>'anon'
+      OR (SELECT trim(pg_get_viewdef(oid)) FROM pg_class WHERE relnamespace='public'::regnamespace AND relname='studiamatch_esquema_certificacion') IS DISTINCT FROM 'SELECT ''20261230150016''::text AS version;'
+      THEN RAISE insufficient_privilege; END IF;
+    q:=catalogo_privado.routine_auth(body,signature);
+    IF jsonb_array_length(q->'args')<>1 THEN RAISE insufficient_privilege; END IF;
+    result:=catalogo_privado.routine_step(q->>'op',q#>'{args,0}');
+    IF clock_timestamp()>=to_timestamp((q->>'end')::bigint) THEN RAISE insufficient_privilege; END IF;
+    RETURN jsonb_build_object('value',result,'scope','routine','nonce',q->>'nonce','version','20261229032727');
+  EXCEPTION WHEN OTHERS THEN RAISE insufficient_privilege USING MESSAGE='Servicio sin confirmar';
+  END $endpoint$;
+  REVOKE ALL ON FUNCTION public.sm_routine(text,text) FROM PUBLIC,anon,authenticated,service_role;
+  GRANT EXECUTE ON FUNCTION public.sm_routine(text,text) TO anon;
+  -- Corte por política de publicación, distinto de las órdenes y del permiso de contacto.
+  CREATE FUNCTION catalogo_privado.routine_cut(inst uuid,pin bytea) RETURNS jsonb
+    LANGUAGE sql VOLATILE SET search_path=pg_catalog,catalogo_privado,pg_temp AS $cut$
+    WITH sources AS (
+      SELECT s.*,i.name,i.slug,p.site_type,sha256(convert_to(to_jsonb(s)::text,'UTF8')) stamp
+        FROM routine_source s JOIN institutions i ON i.id=s.institution
+        JOIN institution_profiles p ON p.institution_id=i.id
+        WHERE s.institution=inst AND pin=sha256(convert_to('service-016/'||encode(s.pair_hash,'hex'),'UTF8'))
+          AND s.pair_hash=sha256(convert_to(jsonb_build_array(to_jsonb(i)-'is_active',to_jsonb(p)-'is_active')::text,'UTF8'))
+    ), latest AS (
+      SELECT DISTINCT ON (source,address,station) * FROM routine_run rr WHERE rr.station IN ('FG2','FG3')
+      ORDER BY source,address,station,began DESC
+    ), live AS (
+      SELECT s.id sid,b.address,b.result->'fields' f,b.job,b.result->>'hash' raw_hash,
+        b.finished captured,b.result->>'approval' approval,
+        m.job monitor,m.finished observed,least(b.finished+interval '7 days',m.finished+interval '1 day',
+          s.publish_until,s.until_at) deadline
+      FROM sources s JOIN latest b ON b.source=s.id AND b.station='FG2' AND b.policy=s.stamp
+      JOIN latest m ON m.source=s.id AND m.address=b.address AND m.station='FG3' AND m.policy=s.stamp
+      WHERE s.enabled AND s.publish_until>clock_timestamp() AND s.until_at>clock_timestamp()
+        AND b.result->>'state'='qualified' AND b.result?'approval' AND m.result->>'state'='current'
+        AND b.result->>'hash'=m.result->>'hash' AND m.began>b.finished
+        AND m.finished>clock_timestamp()-interval '1 day' AND b.finished>clock_timestamp()-interval '7 days'
+        AND (b.result#>>'{fields,start}')::date>=(clock_timestamp() AT TIME ZONE 'America/Lima')::date
+        AND NOT EXISTS(SELECT FROM routine_run w WHERE w.address=b.address AND w.result->>'state'='retired')
+        AND NOT EXISTS(SELECT FROM routine_run u WHERE u.address=b.address AND u.station='FG3'
+          AND u.result->>'state'='date_changed' AND u.began>b.finished)
+        AND NOT EXISTS(SELECT FROM courses c WHERE c.url=b.address OR c.id=(b.result#>>'{fields,course}')::uuid)
+        AND NOT EXISTS(SELECT FROM pair_event e WHERE e.institution_id=inst)
+    )
+    SELECT jsonb_build_object('service','016','type',s.site_type,'origin',s.origin,
+      'generation',((SELECT count(*) FROM routine_run)+1)::text,'rows',
+      coalesce((SELECT jsonb_agg(jsonb_build_object('job',job,'approval',approval,'monitor',monitor,
+        'captured',extract(epoch FROM captured)*1000000,'observed',extract(epoch FROM observed)*1000000,
+        'until',floor(extract(epoch FROM deadline)*1000),'raw',raw_hash,'edition',f->>'edition',
+        'projection',jsonb_build_array(
+          to_jsonb(jsonb_populate_record(NULL::courses,jsonb_build_object(
+            'id',f->>'course','institution_id',inst,'category_id',f->>'category','name',f->>'name',
+            'slug',f->>'slug','url',address,'price_pen',f->'price_pen','price_status',f->>'price_status',
+            'mode',f->>'mode','duration',f->>'duration','description_long',f->>'description_long',
+            'start_date',f->>'start','course_type','course','created_at',captured,'updated_at',captured)))
+            ||jsonb_build_object('view_count',NULL,'comparison_count',NULL,'roi_months',NULL),
+          jsonb_build_object('id',inst,'name',s.name,'slug',s.slug),
+          jsonb_build_object('id',f->>'category','name',f->>'category_name'))) ORDER BY address)
+       FROM live WHERE sid=s.id),'[]'::jsonb)) FROM sources s
+  $cut$;
+  REVOKE ALL ON FUNCTION catalogo_privado.routine_cut(uuid,bytea) FROM PUBLIC,anon,authenticated,service_role;
+  definition:=pg_get_functiondef('catalogo_privado.edition_cut(uuid,bytea)'::regprocedure);
+  original:=' PERFORM pg_advisory_xact_lock_shared(28031406);';
+  IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Corte no reconocido'; END IF;
+  EXECUTE replace(definition,original,original||$new$
+    snapshot:=routine_cut(inst,pair);
+    IF snapshot IS NOT NULL THEN RETURN snapshot; END IF;
+  $new$);
+
+  -- La frecuencia mensual es una propiedad del calendario, nunca de la hora del servidor.
+  ALTER TABLE flow_control ADD COLUMN last_sunday boolean NOT NULL DEFAULT false
+    CHECK(NOT last_sunday OR (station='FG1' AND week_mask=64 AND local_minute IS NOT NULL));
+  CREATE FUNCTION catalogo_privado.month_slot(local_now timestamp, minute_of_day int,last_used date)
+    RETURNS timestamp LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $month$
+    SELECT min(slot) FROM (SELECT local_now::date+n+make_time(minute_of_day/60,minute_of_day%60,0) slot
+      FROM generate_series(0,62) n) slots
+    WHERE extract(isodow FROM slot)=7 AND extract(month FROM slot)<>extract(month FROM slot+interval '7 days')
+      AND slot>local_now AND (last_used IS NULL OR slot::date>last_used)
+  $month$;
+  REVOKE ALL ON FUNCTION catalogo_privado.month_slot(timestamp,int,date) FROM PUBLIC,anon,authenticated,service_role;
+  definition:=pg_get_functiondef('catalogo_privado.schedule_status()'::regprocedure);
+  original:='next_slot(localtime_lima,local_minute,week_mask,last_slot) END,';
+  IF position(original in definition)=0 THEN RAISE EXCEPTION 'Calendario incompatible'; END IF;
+  EXECUTE replace(definition,original,$new$CASE WHEN last_sunday THEN month_slot(localtime_lima,local_minute,last_slot)
+    ELSE next_slot(localtime_lima,local_minute,week_mask,last_slot) END END,
+    'lastSunday',coalesce(last_sunday,false),
+    'pending',coalesce(requested_at>clock_timestamp()-interval '5 minutes' AND (claimed_at IS NULL OR requested_at>claimed_at),false),
+    'history',coalesce((SELECT jsonb_agg(entry ORDER BY started DESC) FROM (
+      SELECT e.started,jsonb_build_object('at',to_char(e.started AT TIME ZONE 'America/Lima','DD/MM/YYYY HH24:MI:SS'),
+        'duration',round(extract(epoch FROM coalesce(e.ended,statement_timestamp())-e.started)::numeric,2),
+        'manual',e.manual,'calendar',e.window_day IS NOT NULL,'actions',e.action_id IS NOT NULL,
+        'status',c.latest,'captures',coalesce(c.items,'[]'),
+        'state',CASE WHEN e.ended IS NULL THEN CASE WHEN c.lost OR
+          e.started<=statement_timestamp()-interval '45 minutes' THEN 'uncertain' ELSE 'running' END
+          WHEN e.reconciliation IS NOT NULL THEN 'reconciled' WHEN c.items IS NULL THEN 'idle' WHEN c.failed THEN 'error' ELSE c.state END) entry
+      FROM routine_execution e CROSS JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object('step',w.step_no,'status',w.result->>'status',
+          'duration',round(extract(epoch FROM w.finished-w.began)::numeric,2),
+          'state',phase) ORDER BY w.step_no) items,
+          bool_or(w.finished IS NULL AND w.began<=statement_timestamp()-interval '30 seconds') lost,
+          bool_or(w.result->>'status'<>'200' OR w.result?'issue') failed,
+          (array_agg(w.result->>'status' ORDER BY w.step_no DESC))[1] latest,
+          (array_agg(phase ORDER BY w.step_no DESC))[1] state
+        FROM routine_run w CROSS JOIN LATERAL (SELECT CASE WHEN w.finished IS NULL THEN 'pending'
+          WHEN w.result->>'issue'='transport' THEN 'uncertain' WHEN w.result?'issue' THEN 'review' ELSE coalesce(w.result->>'state',
+            CASE WHEN w.result->>'status'='200' THEN 'recorded' ELSE 'hold' END) END phase) d
+        WHERE w.station=e.station AND w.execution=e.execution) c
+      WHERE e.station=n ORDER BY e.started DESC LIMIT 10) h),'[]'),$new$);
+  definition:=pg_get_functiondef('catalogo_privado.panel_command(text,text)'::regprocedure);
+  original:='week_mask=coalesce(mask,127),configured_at=';
+  IF position(original in definition)=0 THEN RAISE EXCEPTION 'Edición incompatible'; END IF;
+  definition:=replace(definition,original,$new$week_mask=coalesce(mask,127),
+          last_sunday=CASE WHEN NOT args?'lastSunday' THEN false
+            WHEN jsonb_typeof(args->'lastSunday')='boolean' THEN (args->>'lastSunday')::boolean END,
+          configured_at=$new$);
+  original:='ELSE ''schedule/''||';
+  IF position(original in definition)=0 THEN RAISE EXCEPTION 'Auditoría incompatible'; END IF;
+  definition:=replace(definition,original,$new$ELSE (CASE WHEN args->'lastSunday'='true' THEN 'monthly/' ELSE 'schedule/' END)||$new$);
+  original:=$old$ELSIF op='settings' THEN$old$;
+  IF position(original in definition)=0 THEN RAISE EXCEPTION 'Panel incompatible'; END IF;
+  definition:=replace(definition,original,$new$ELSIF op='settings' AND args->>'action'='run' THEN
+    PERFORM pg_advisory_xact_lock(28031407);
+    IF business IS DISTINCT FROM 'admin' OR EXISTS(SELECT FROM pilot_night) OR EXISTS(SELECT FROM pilot_order)
+      OR (args->>'station' IN ('FG1','FG2','FG3') AND args-ARRAY['action','station','scheduleRevision']='{}') IS NOT TRUE
+      THEN RAISE insufficient_privilege; END IF;
+    INSERT INTO flow_control(station,max_attempts,budget) VALUES(args->>'station',1,1) ON CONFLICT DO NOTHING;
+    UPDATE flow_control SET requested_at=clock_timestamp() WHERE station=args->>'station'
+      AND station||':'||coalesce(extract(epoch FROM configured_at)::text,'0')=args->>'scheduleRevision'
+      AND (requested_at IS NULL OR requested_at<clock_timestamp()-interval '5 minutes')
+      AND (claimed_at IS NULL OR completed_at IS NOT NULL OR claimed_at>=date_trunc('minute',clock_timestamp()))
+      AND NOT EXISTS(SELECT FROM routine_run u WHERE u.station=args->>'station' AND u.finished IS NULL
+        AND u.began<=clock_timestamp()-interval '30 seconds');
+    IF NOT FOUND THEN RAISE insufficient_privilege; END IF;
+    UPDATE routine_execution SET manual=true WHERE station=args->>'station'
+      AND started>=date_trunc('minute',clock_timestamp()) AND NOT manual
+      AND execution=(SELECT ticket FROM flow_control WHERE station=args->>'station');
+    IF FOUND THEN
+      UPDATE flow_control SET requested_at=claimed_at WHERE station=args->>'station';
+    END IF;
+    result:=accounts('setting',jsonb_build_object('name','run','station',args->>'station','reason','Ejecución manual desde el portal'),who);
+  ELSIF op='settings' THEN$new$);
+  original:=$old$'issues',(SELECT coalesce(jsonb_agg$old$;
+  IF position(original in definition)=0 THEN RAISE EXCEPTION 'Cola incompatible'; END IF;
+  EXECUTE replace(definition,original,$new$'issues',(SELECT coalesce(jsonb_agg(jsonb_build_object(
+    'institution',i.name,'reason',CASE WHEN w.result->>'state'='date_changed' THEN 'date'
+      ELSE 'evidence' END,'source',w.address)),'[]')
+    FROM (SELECT DISTINCT ON (address) * FROM routine_run rr WHERE rr.station IN ('FG2','FG3')
+      AND (rr.station='FG2' OR rr.result->>'state' IN ('date_changed','retired','current'))
+      ORDER BY address,began DESC) w JOIN routine_source src ON src.id=w.source JOIN institutions i ON i.id=src.institution
+      WHERE src.enabled AND w.result->>'state' IN ('review','date_changed')) ||
+    (SELECT coalesce(jsonb_agg$new$);
   definition:=pg_get_functiondef('public.sm_night(text,text)'::regprocedure);
   IF array_length(string_to_array(definition,'20261230093015'),1)<>2 THEN RAISE EXCEPTION 'RPC incompatible'; END IF;
   EXECUTE replace(definition,'20261230093015','20261230150016');
@@ -272,6 +722,6 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
    FROM pg_proc p WHERE pronamespace IN (SELECT oid FROM ns) OR pronamespace='public'::regnamespace
 )
 SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,'UTF8')),'hex') FROM items) INTO actual;
-  IF actual IS DISTINCT FROM '3e864faae75c374642895b15749015b98c36e8e5aa95443a3ca6928166e9bfbb' THEN RAISE EXCEPTION 'Inventario 016 %',actual; END IF;
+  IF actual IS DISTINCT FROM '3ced5983710886e5146f4d6c4df68ef3592b3da2c31439c04fd93c43912b1436' THEN RAISE EXCEPTION 'Inventario 016 %',actual; END IF;
 END
 $certificacion$;

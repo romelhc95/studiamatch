@@ -1,0 +1,31 @@
+name: Flujos de catálogo
+'on':
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: flujos-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  ejecutar:
+    if: >-
+      github.repository == 'romelhc95/studiamatch' && github.repository_id == '1510608913' &&
+      github.repository_owner_id == '18040405' && github.ref_protected &&
+      github.run_attempt == 1 && github.event.repository.fork == false &&
+      ((github.ref == 'refs/heads/develop' && github.event_name == 'workflow_dispatch') ||
+       (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/certificacion/acciones
+      - name: FG1 · Instituciones
+        run: node scripts/certificacion/acciones/trigger.mjs FG1
+      - name: FG2 · Cursos
+        run: node scripts/certificacion/acciones/trigger.mjs FG2
+      - name: FG3 · Seguimiento
+        run: node scripts/certificacion/acciones/trigger.mjs FG3

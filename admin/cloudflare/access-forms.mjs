@@ -114,8 +114,8 @@ export const style = `
   .schedules .paused { color: #764309; background: #fff0d5; }
   .schedules button[value^="control:edit:"], .schedules button[value="control:back"] {
     background: #eef0ff; color: #31379b; margin: 0; min-height: 2.75rem; }
-  #horarios article > form { float: right; margin: 0 0 .4rem .5rem; }
-  #horarios article > form button:hover, .schedules button[value="control:back"]:hover { background: #e0e4ff; }
+  #horarios article > form:has(> button[value^="control:edit:"]) { float: right; margin: 0 0 .4rem .5rem; }
+  #horarios article > form button[value^="control:edit:"]:hover, .schedules button[value="control:back"]:hover { background: #e0e4ff; }
   .schedules dl { clear: both; margin: 0; border-top: 1px solid #e4e8f5; display: grid; gap: 0 .5rem;
     grid-template-columns: 1fr .86fr 1.65fr 1.34fr; font-size: .89rem; font-variant-numeric: tabular-nums; }
   .schedules dd { white-space: normal; }
@@ -284,7 +284,7 @@ function render(title, label, content, status = 200, script = '') {
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
-    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-/9upbf8RG0jQ04nO+QL6tvVcd0UuDNI8TR7x2N8Lf5M='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-f/Lk1K6YSQAcQk7xMfdeKZ71ELSQbYvFH/jbssyxtY8='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
       + (script === checkLogin ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'"
         : script === checkTotp ? "; script-src 'sha256-n4FZkqq2KH2W3Lspgn5hODrse1BnKpoerxC/15hAKMQ='" : ""),
     'X-Robots-Tag': 'noindex, nofollow',

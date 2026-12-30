@@ -209,7 +209,7 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
     const reasons=new Map([['identity','identidad de la ficha'],['date','fecha de inicio'],['schedule','horario'],
       ['classification','categoría'],['evidence','evidencia de origen'],['mode','modalidad']]);
     const entries=row(result).issues ?? [];
-    check(Array.isArray(entries) && entries.length<=6);
+    check(Array.isArray(entries) && entries.length<=306);
     issues=entries.map(item=>{
       check(text(item?.institution) && reasons.has(item.reason) &&
         typeof item.source==='string' && item.source.length<=2048);

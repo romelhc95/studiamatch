@@ -1,4 +1,4 @@
-import { certificationTarget } from './targets.mjs';
+import { certificationTarget, productionTarget } from './targets.mjs';
 import { loginPath, missingFlow, panelPath, redirect } from './access.mjs';
 import { accessError } from './access-forms.mjs';
 import { configured, createCertificationAccess, digest, trustedQuotaIp } from './free.js';
@@ -223,7 +223,9 @@ export function directAccess(Session, transport, target = certificationTarget, e
       const source = request.headers.get('origin');
       if (source !== null && source !== origin) return reject(403);
       const get = request.method === 'GET' && getPaths.has(url.pathname);
-      const panelForm = resolve(env) && url.pathname === panelPath && request.headers.has('cookie');
+      const flows=target.project===productionTarget.project && target.origin===productionTarget.origin &&
+        typeof env.ADMIN_PRO_FLOWS?.command==='function';
+      const panelForm = (resolve(env)||flows) && url.pathname === panelPath && request.headers.has('cookie');
       const post = request.method === 'POST' && (panelForm || ['/access/login', '/access/totp', '/access/logout'].includes(url.pathname));
       if (!get && !post) return reject(404);
       if (post && (url.search || source !== origin)) return reject(403);

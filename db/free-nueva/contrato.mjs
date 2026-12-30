@@ -68,7 +68,7 @@ export const guard014 = `(${httpsScope} AND ${inventorySQL}='d668f61815c1cf3d080
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 export const guard015 = `(${httpsScope} AND ${inventorySQL}='da2295551d3b61ba9df121d36922bc64e31352c72b8f09b3d3a8e4d84deef205' AND ${history015}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
-export const guard016 = `(${httpsScope} AND ${inventorySQL}='3e864faae75c374642895b15749015b98c36e8e5aa95443a3ca6928166e9bfbb' AND ${history016}
+export const guard016 = `(${httpsScope} AND ${inventorySQL}='3ced5983710886e5146f4d6c4df68ef3592b3da2c31439c04fd93c43912b1436' AND ${history016}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 const releaseGuard = `(${guard015} OR ${guard016})`;
 export const nightGuard = `(${guard014} OR ${releaseGuard})`;

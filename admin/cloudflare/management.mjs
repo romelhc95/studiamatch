@@ -2,9 +2,9 @@ import {integrations,compatible,modelName} from './harvester-models.mjs';
 // Formularios de gestión. Las únicas referencias expuestas son posiciones en
 // la vista privada, de un solo uso. No aceptar roles del actor ni UUID del cliente.
 const stations={
-  FG1:['Descubrimiento','Busca la ficha del curso en la fuente autorizada.'],
-  FG2:['Extracción','Lee la ficha, organiza los datos del curso y comprueba su calidad.'],
-  FG3:['Seguimiento','Verifica si la ficha publicada sigue disponible y registra los cambios.'],
+  FG1:['Descubrimiento','Descubre instituciones nuevas en directorios autorizados.'],
+  FG2:['Extracción','Alterna instituciones, descubre cursos y comprueba la calidad de cada ficha.'],
+  FG3:['Seguimiento','Comprueba fechas y disponibilidad de los cursos y registra posibles retiros.'],
 };
 const week=['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
 const dayFields=week.map((_,i)=>'day'+(i+1));
@@ -21,8 +21,9 @@ function editable(row){
 
 export function controlFields(move,form) {
   if(!move?.startsWith('control:'))return;
+  if(/^control:(night-|confirm-order:)/.test(move))return;
   const fields=['view','move'];
-  if(/^control:edit:FG[123]$/.test(move) || move==='control:back')return fields;
+  if(/^control:(?:run|edit):FG[123]$/.test(move) || move==='control:back')return fields;
   if(move==='control:directory')return [...fields,'slot'];
   if(move==='control:search')return [...fields,'query'];
   if(/^control:select:[012]$/.test(move))return [...fields,'provider'];
@@ -49,7 +50,16 @@ export async function controlPage(request,execute,capabilities,digest) {
   let status,selected,choice,entries,message,editing,focus,notice,draftSchedule;
   const fg2=controls=>controls.flows.find(f=>f.station==='FG2');
   let menu;
-  if(action.startsWith('edit:') || action==='back'){
+  if(/^run:FG[123]$/.test(action)){
+    focus=action.slice(4);
+    const row=previous?.controls?.flows.find(r=>r.station===focus);
+    try{
+      check(editable(row)&&!row.pending);
+      const ack=await execute('settings',{action:'run',station:focus,scheduleRevision:row.scheduleRevision},true);
+      check(ack?.committed===true&&ack.event);
+      notice='queued';
+    }catch{notice='No se confirmó el inicio. Consulta el historial antes de continuar.';}
+  }else if(action.startsWith('edit:') || action==='back'){
     const station=action==='back'?previous?.editing:action.slice(5);
     if(editable(previous?.controls?.flows.find(r=>r.station===station))){
       focus=station;
@@ -108,11 +118,12 @@ export async function controlPage(request,execute,capabilities,digest) {
     const station=previous?.editing, state=form.get('status');
     const prior=previous?.controls?.flows.find(r=>r.station===station);
     const manual=form.get('frequency')==='manual';
+    const monthly=station==='FG1' && form.get('frequency')==='monthly';
     const hour=manual?'':form.get('time');
-    const days=manual?[]:dayFields.flatMap((key,i)=>form.has(key)?[i+1]:[]);
+    const days=manual?[]:monthly?[7]:dayFields.flatMap((key,i)=>form.has(key)?[i+1]:[]);
     const validTime=manual || /^([01]\d|2[0-3]):[0-5]\d$/.test(hour);
     const validState=['pause','resume'].includes(state);
-    if(!editable(prior) || station!==form.get('station') || (!manual && form.get('frequency')!=='weekly')
+    if(!editable(prior) || station!==form.get('station') || (!manual && !monthly && form.get('frequency')!=='weekly')
       || !dayFields.every(k=>!form.has(k) || (form.getAll(k).length===1 && form.get(k)==='1'))){
       status='unknown';
     }else{
@@ -124,11 +135,11 @@ export async function controlPage(request,execute,capabilities,digest) {
         notice='Escribe un motivo de 8 a 1000 caracteres sin datos de contacto.';
       if(notice){
         editing=station;
-        draftSchedule={paused:validState?state==='pause':prior.paused,hour:validTime?hour:'',days,manual};
+        draftSchedule={paused:validState?state==='pause':prior.paused,hour:validTime?hour:'',days,manual,monthly};
       }else{
         try{
           const minute=hour===''?null:Number(hour.slice(0,2))*60+Number(hour.slice(3));
-          const receipt=await execute('settings',{action,station,paused:state==='pause',minute,days,scheduleRevision:prior.scheduleRevision,reason},true);
+          const receipt=await execute('settings',{action,station,paused:state==='pause',minute,days,...monthly&&{lastSunday:true},scheduleRevision:prior.scheduleRevision,reason},true);
           check(receipt?.committed===true && receipt.event);
           notice='ok';
         }catch{
@@ -136,25 +147,11 @@ export async function controlPage(request,execute,capabilities,digest) {
         }
       }
     }
-  }else if(/^night-(now|night|revoke)$/.test(action) &&
-      (!reason || Array.from(reason).length<8 || Array.from(reason).length>500 || /[@\x00-\x1f\x7f]/.test(reason))){
-    status='night-reason';
   }else if(action!=='open'){
     try{
       check(previous && reason && Array.from(reason).length>=8 && Array.from(reason).length<=1000);
       let operation='manage', args;
-      if(/^night-(now|night|revoke)$/.test(action)){
-        const plan=previous.controls.night, mode=action.slice(6);
-        check(plan && /^[a-f0-9]{64}$/.test(plan.digest) && Array.from(reason).length<=500 &&
-          !/[@\x00-\x1f]/.test(reason) && (mode==='revoke'?['waiting','running'].includes(plan.state):
-            plan.state==='ready'||(plan.state==='immediate'&&mode==='now')));
-        args={action:'night',mode,digest:plan.digest,reason};
-      }else if(/^confirm-order:(0|[1-9]\d?)$/.test(action)){
-        const row=previous.controls.orders[Number(action.split(':')[1])];
-        check(row.state==='pending' && Date.parse(row.expires)>Date.now() &&
-          Array.from(reason).length<=500 && !/[@\x00-\x1f]/.test(reason));
-        args={action:'confirm_order',ref:row.ref,digest:row.digest,reason};
-      }else if(action==='quality'){
+      if(action==='quality'){
         const {course,version}=previous.draft;
         operation='quality';
         args={course,version,value:form.get('value'),reason};
@@ -198,18 +195,15 @@ export async function controlPage(request,execute,capabilities,digest) {
       }
       const receipt=await execute(operation,args,true);
       check(receipt?.committed===true && receipt.event);
-      if(args.action==='night')message=args.mode==='revoke'?'Permiso revocado. Comprueba el cierre de las fuentes':
-        'Permiso registrado. Actualiza para comprobar el avance del coordinador';
-      if(args.action==='confirm_order')message='Orden autorizada. La ejecución se comprueba por separado';
       if(action==='invite') check(await capabilities.send(receipt.event,form.get('address').trim().toLowerCase())===true);
       status='ok';
       if(operation==='settings' && args.action==='engine'){
         message=args.change==='put'?'Guardado para FG2 · '+integrations[args.provider].label+' · '+modelName(args.provider,args.sealed.model):
           {remove:'Proveedor desactivado',up:'Prioridad actualizada',down:'Prioridad actualizada',rules:'Solo reglas activado'}[args.change];
       }
-    }catch{ status??=action.startsWith('night-')?'night-unknown':'unknown'; }
+    }catch{ status??='unknown'; }
   }
-  const controls=await execute('manage',{action:'overview'});
+  const {night:_night,orders:_orders,...controls}=await execute('manage',{action:'overview'});
   check(Array.isArray(controls?.members) && Array.isArray(controls.pending) && Array.isArray(controls.audit) && Array.isArray(controls.flows));
   const pending=choice??selected??menu;
   if(pending?.generation!==undefined && pending.generation!==fg2(controls).generation){
@@ -230,7 +224,7 @@ export async function controlPage(request,execute,capabilities,digest) {
     editing,focus,notice,draftSchedule}};
 }
 
-export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:[]},entries,message,editing,focus,notice,draftSchedule},escape,button) {
+export function settingsPage({controls,flowsOnly,csrf,status,offer,selected,menu={enabled:[]},entries,message,editing,focus,notice,draftSchedule},escape,button) {
   const text=v=>escape(String(v??'—'));
   const chain=controls.flows.find(row=>row.station==='FG2')?.chain??[];
   const labels=Object.fromEntries(Object.entries(integrations).map(([id,spec])=>[id,spec.label]));
@@ -310,18 +304,20 @@ export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:
     const pause=draftSchedule?.paused??paused;
     const manual=draftSchedule?.manual??(minute===null);
     const days=draftSchedule?.days??row.days;
-    const weekdays=row.days.length===7?'Todos los días':row.days.map(n=>week[n-1].slice(0,3)).join(', ');
+    const monthly=draftSchedule?.monthly??row.lastSunday;
+    const weekdays=row.lastSunday?'Último domingo del mes':row.days.length===7?'Todos los días':row.days.map(n=>week[n-1].slice(0,3)).join(', ');
     const editor=edit && post(`<input type="hidden" name="station" value="${station}">
       <div class="fields"><label>Estado<select name="status">
-        <option value="resume"${pause?'':' selected'}>Disponible con orden</option>
+        <option value="resume"${pause?'':' selected'}>Habilitado</option>
         <option value="pause"${pause?' selected':''}>En pausa</option>
       </select></label>
       <label>Frecuencia<select name="frequency">
-        <option value="weekly"${manual?'':' selected'}>Semanal</option>
+        ${station==='FG1'?'<option value="monthly"'+(monthly?' selected':'')+'>Último domingo del mes</option>':''}
+        <option value="weekly"${manual||monthly?'':' selected'}>Semanal</option>
         <option value="manual"${manual?' selected':''}>Manual</option>
       </select></label></div>
       <div class="week">
-        <fieldset><legend>Días de la semana</legend>
+        <fieldset><legend>Días para frecuencia semanal</legend>
           <div>${week.map((day,i)=>`<label><input type="checkbox" name="${dayFields[i]}" value="1"${days.includes(i+1)?' checked':''}>${day}</label>`).join('')}</div>
         </fieldset>
         <label>Hora de Lima (24 h)<input type="text" name="time" value="${draftSchedule?.hour??time}"
@@ -330,66 +326,47 @@ export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:
       </div>
       <p class="manual">Al guardar en modo manual se quitan los días y la hora.</p>
       ${reason}${button('control:schedule','Guardar horario')}`);
+    const labels={recorded:'Registrado',qualified:'Completo',review:'En revisión',hold:'En espera',current:'Vigente',
+      retired:'Retirado',date_changed:'Cambio de fecha',pending:'Pendiente de conciliación'};
+    Object.assign(labels,{idle:'Sin capturas',running:'En ejecución',error:'Con errores',
+      uncertain:'Acuse incierto · requiere conciliación',reconciled:'Conciliada sin reenvío'});
+    const summary=h=>(labels[h.state]??'Sin confirmar')+
+      (h.duration==null?'':' · '+text(String(h.duration))+' s')+(h.status?' · HTTP '+text(String(h.status)):'');
+    const runs=(row.history??[]).slice(0,10);
+    const label=h=>text(h.at)+' · '+summary(h);
+    const lines=runs.map(h=>{
+      const causes=[h.manual&&'Admin',h.actions&&'Actions',h.calendar&&'Horario'].filter(Boolean).join(' + ');
+      const details=(h.captures??[]).map(c=>'<li>Captura '+text(c.step)+' · '+summary(c)+'</li>').join('');
+      return label(h)+(causes?' · '+causes:'')+(details?'<ol>'+details+'</ol>':'');
+    });
     const editButton=post('<button type="submit" name="move" value="control:edit:'+station+'" aria-label="Editar horario de '+station+'">Editar</button>');
     return `<article aria-labelledby="title-${station}"${current?' tabindex="-1" autofocus':''}>
       ${edit?'':editButton}
       <div class="flow-title"><h4 id="title-${station}">${station} · ${title}</h4>
-        <span class="${paused?'paused':'available'}">${paused?'En pausa':'Disponible con orden'}</span></div>
+        <span class="${paused?'paused':'available'}">${paused||!time?'Horario apagado':'Horario activo'}</span></div>
       <p>${description}</p>
-      ${current && notice?(notice==='ok'?'<p role="status">Horario de '+station+' guardado.</p>':'<p role="alert">'+text(notice)+'</p>'):''}
+      ${current && notice?(notice==='queued'?'<p role="status">Solicitud registrada. Consulta el resultado al actualizar.</p>':notice==='ok'?'<p role="status">Horario de '+station+' guardado.</p>':'<p role="alert">'+text(notice)+'</p>'):''}
       <dl><div><dt>Días</dt><dd>${time?weekdays:'Manual'}</dd></div>
         <div><dt>Hora de Lima</dt><dd>${time||'Sin hora'}</dd></div>
-        <div><dt>Próxima ejecución prevista</dt><dd>${windowLabel}</dd></div>
+        <div><dt>Próxima ventana configurada</dt><dd>${windowLabel}</dd></div>
         <div><dt>Última ventana usada</dt><dd>${used?used[3]+'/'+used[2]+'/'+used[1]:'Sin registro'}</dd></div></dl>
+      <p>Último resultado · ${runs.length?label(runs[0]):'Sin registros'}</p>
+      ${lines.length?'<details><summary>Historial de ejecuciones y capturas</summary><ol>'+lines.map(l=>'<li>'+l+'</li>').join('')+'</ol></details>':''}
+      ${edit?'':row.pending?'<p role="status">En cola</p>':runs[0]?.state==='uncertain' || runs[0]?.state==='running'?'':post(button('control:run:'+station,'Ejecutar ahora'))}
       ${edit?'<div class="flow-edit"><h5>Editar horario de '+station+'</h5>'+editor+
         post(button('control:back','Cancelar'))+'</div>':''}
     </article>`;
   }
-  const orders=controls.orders??[];
-  const operations={enable:'Habilitar la fuente',FG1:'FG1 · Descubrir la ficha',origin:'Aprobar el origen',
-    FG2:'FG2 · Capturar y revisar calidad',FG3:'FG3 · Comprobar disponibilidad',disable:'Cerrar la fuente'};
-  const progress={pending:'Por confirmar',confirmed:'Autorizada, sin consumir',expired:'Vencida',
-    consumed:'Consumida, revisar recibo antes de continuar',recorded:'Efecto registrado'};
-  const lima=stamp=>new Date(stamp).toLocaleString('es-PE',{timeZone:'America/Lima'});
-  const pilot=n=>{
-    const labels={ready:'Pendiente de autorización',immediate:'Pasó la ventana reservada',waiting:'En espera de la ventana de Lima',
-      running:'Autorización vigente',expired:'Permiso vencido',closed:'Tres fuentes cerradas',revoked:'Revocado'};
-    const allow=n.state==='ready'||n.state==='immediate';
-    const reason='<label>Motivo · 8 a 500 caracteres en una línea, sin @<textarea required minlength="8" maxlength="500" name="reason"></textarea></label>';
-    return `<article class="pilot-order"><h4>Piloto único · ${text(labels[n.state])}</h4>
-      <p>Una captura por ficha. Alta, descubrimiento, aprobación del origen, extracción, vigilancia si hay decisión y cierre.
-      Las fichas completas podrán aprobarse internamente hasta el fin del plazo. Sin IA ni publicación web.</p>
-      ${n.urls.map(url=>'<p>'+text(url)+'</p>').join('')}
-      ${allow?'<p>Elige una sola vez. Ahora dura hasta cuatro horas desde la confirmación.</p>':''}
-      ${n.state==='ready'?'<p>Próxima ventana en Lima · '+text(lima(n.planned))+' a 05:00</p>':''}
-      ${n.starts?'<p>Lima · '+text(lima(n.starts))+' a '+text(lima(n.ends))+'</p>':''}
-      <p>Órdenes consumidas · ${text(String(n.steps))}. Fuentes activas · ${text(String(n.active))}.</p>
-      ${allow?post(reason+button('control:night-now','Ejecutar ahora')+
-        (n.state==='ready'?button('control:night-night','Autorizar 01:00–05:00'):'')):
-        ['waiting','running'].includes(n.state)?post(reason+button('control:night-revoke','Revocar')):''}</article>`;
-  };
-  const card=(row,i)=>`<article class="pilot-order">
-    <h4>${text(operations[row.action])} · ${text(row.name)}</h4>
-    <p>${text(progress[row.state])} · Vence el ${text(lima(row.expires))} (Lima)</p>
-    <p>${text(row.url)}</p>
-    ${row.action==='disable'?'':`<p>Límite del permiso interno · ${text(lima(row.until))} (Lima)</p>`}
-    <p>Huella de la orden <code>${text(row.digest)}</code></p>
-    <details><summary>Comprobar destino y regla</summary><p>Certificación · ${text(row.target)}</p>
-    <p>Regla · ${text(row.rule)}</p><p>Operador · ${text(row.operator)}</p></details>
-    ${row.state==='pending'?post('<label>Motivo de autorización<textarea required minlength="8" maxlength="500" name="reason"></textarea></label>'+
-      button('control:confirm-order:'+i,'Confirmar · '+text(operations[row.action]))):''}</article>`;
-  return `<section aria-label="Administración"><h2>Administración</h2>
-    ${status==='night-reason'?'<p role="alert">Corrige el motivo. Escribe de 8 a 500 caracteres en una línea, sin @ ni caracteres de control.</p>':
-        status==='night-unknown'?'<p role="alert">El servicio no confirmó la operación. Actualiza las órdenes para comprobar el estado antes de continuar.</p>':
-        status==='unavailable'?'<p role="alert">No se pudo validar el acceso o no hay modelos compatibles. Revisa la conexión y vuelve a consultar.</p>':status==='ok'?'<p role="status">Operación confirmada.'+(message?' '+text(message)+'.':'')+'</p>':status?'<p role="alert">No se confirmó la operación. Revisa el estado antes de continuar.</p>':''}
-    <div class="admin-links"><a href="#ordenes">Órdenes</a><a href="#horarios">Horarios de los flujos</a><a href="/admin/">Volver a la cola</a></div>
-    <section id="ordenes" class="schedules" aria-label="Órdenes de certificación">
-      <h3>Órdenes de certificación</h3>
-      ${controls.night?pilot(controls.night):''}
-      <p>Solo revisión interna. Sin IA ni publicación web. Confirmar autoriza una ejecución manual.</p>
-      ${orders.length?orders.map(card).join(''):'<p>Sin órdenes para tu cuenta.</p>'}
-      ${post(button('control:open','Actualizar órdenes'))}
+  const hours=`    <section id="horarios" tabindex="-1" class="schedules" aria-label="Horarios de los flujos">
+      <h3>Horarios de los flujos</h3>
+      <p>Las fechas indican ventanas de ejecución en hora de Lima. El inicio manual desde este panel o GitHub Actions funciona también con el horario apagado y mantiene la próxima hora.</p>
+      ${controls.flows.map(schedule).join('')}
     </section>
+`;
+  if(flowsOnly)return hours;
+  return `<section aria-label="Administración"><h2>Administración</h2>
+    ${status==='unavailable'?'<p role="alert">No se pudo validar el acceso o no hay modelos compatibles. Revisa la conexión y vuelve a consultar.</p>':status==='ok'?'<p role="status">Operación confirmada.'+(message?' '+text(message)+'.':'')+'</p>':status?'<p role="alert">No se confirmó la operación. Revisa el estado antes de continuar.</p>':''}
+    <div class="admin-links"><a href="#horarios">Horarios de los flujos</a><a href="/admin/">Volver a la cola</a></div>
     <div class="harvester">
       <h3>Harvester</h3>
       <p>FG2 usa primero las reglas. Para añadir IA, elige un proveedor principal y hasta dos suplentes.</p>
@@ -403,11 +380,7 @@ export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:
     <h3>Cuentas</h3>${controls.members.map((r,i)=>`<h4>${text(r.alias)} · ${text(r.role)} · ${r.active?'Activa':'Suspendida'}</h4>`+
       (r.own?'Tu cuenta':form('',(r.active?'suspend:':'resume:')+i,r.active?'Suspender':'Reactivar')+
       (r.active?form('',(r.role==='admin'?'demote:':'promote:')+i,r.role==='admin'?'Cambiar a editor':'Cambiar a administrador'):''))).join('')}
-    <section id="horarios" tabindex="-1" class="schedules" aria-label="Horarios de los flujos">
-      <h3>Horarios de los flujos</h3>
-      <p>Las fechas indican ventanas de ejecución en hora de Lima. En certificación cada inicio requiere una orden autorizada. No hay arranque automático.</p>
-      ${controls.flows.map(schedule).join('')}
-    </section>
+    ${hours}
     <h3>Auditoría reciente</h3><ol>${controls.audit.map(r=>`<li>${text(r.recorded_at)} · ${text(r.principal)} · ${text(r.action)} · ${text(r.subject)}</li>`).join('')}</ol>
   </section>`;
 }

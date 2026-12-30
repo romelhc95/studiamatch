@@ -5,7 +5,7 @@ import {audience,endpoint} from '../../scripts/certificacion/acciones/contrato.m
 import {lab} from './acciones-lab.mjs';
 
 test('014 Actions · un tag protegido, sin entradas, secretos de BD ni privilegios en el banco',()=>{
-  const wf=readFileSync('.github/workflows/piloto-014.yml','utf8');
+  const wf=readFileSync('tests/catalogo/piloto-014.historico.yml','utf8');
   assert.match(wf,/tags: \['cert-fg-014-\*'\]/);
   assert.match(wf,/github\.ref_protected/);
   assert.match(wf,/github\.repository_owner_id == '18040405'/);
