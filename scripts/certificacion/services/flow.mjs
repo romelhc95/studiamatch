@@ -33,3 +33,6 @@ export default class Flow extends WorkerEntrypoint {
 }
 
 export { Flow };
+
+import {probe} from './probe.mjs';
+export const Probe=probe('flow');

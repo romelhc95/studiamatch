@@ -17,3 +17,6 @@ export class Origin extends WorkerEntrypoint {
     return approvalPort(database(this.env,'approve')).approve(order,raw);
   }
 }
+
+import {probe} from './probe.mjs';
+export const Probe=probe('approve');

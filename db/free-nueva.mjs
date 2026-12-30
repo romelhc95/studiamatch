@@ -11,7 +11,9 @@ export const flowVersion = '20261228045454';
 export const pilotVersion = '20261228144341';
 export const transportVersion = '20261229032727';
 export const seedVersion = '20261229192152';
-export const certificationVersion = '20261230093015';
+export const certificationVersion='20261230150016';
+const layout016='3e864faae75c374642895b15749015b98c36e8e5aa95443a3ca6928166e9bfbb';
+export const visibilityVersion = '20261230093015';
 const layout015 = 'da2295551d3b61ba9df121d36922bc64e31352c72b8f09b3d3a8e4d84deef205';
 const policy015 = 'a9f7e04e35e1db5c6a393aae6376cc97527b9056d9fcb6406099d8eaaebe66f9';
 export const nightVersion = '20261230053014';
@@ -38,7 +40,8 @@ const pin34 = '38f0c44aef48eb7c5aee82e7bde01a054f454140c0b4327c80df8f41d7932453'
 const pin37 = 'ba1643c83a77460ecc02c80bd3e667d96b752ee1b2747b13ce60de5df4691969';
 const pin38 = '415e75b1189fe9af0e5d6ae0db1345e303fa801cf66410b7f2f1649c87e99ddf';
 const pin39 = '8fdc35d5403da7b9c64c9ec10927c43b00dfc38a6b955e1f25537088791026cd';
-const pin = 'fbcdc79b43fa23f9ab5d384fabe3d67df1f2bbefc8d181173d8520bac9d1e29e';
+const pin = '1db38ad3a896189a26d79d48d1f45afa511df2197f49b0b25b9d7228fe281aaf';
+const pin44 = 'fbcdc79b43fa23f9ab5d384fabe3d67df1f2bbefc8d181173d8520bac9d1e29e';
 const pin43 = '89969ecf2e24fc4980a6067b6ccd57f868ffa025b03c9e909de545bf5b6c45bf';
 const pin42 = '5a51f05415d9287f1ef0255ada49b7bdc31bf2bd4accfc96e295ee5a8a4319b0';
 const pin41 = 'efdf7e5a706b5e27ff86f0d4a0eca4b08a2e20c81e63e9dfc94ec19ddfbbf81f';
@@ -132,7 +135,7 @@ function verifyLayout(total, layout) {
       }
     }
     names.sort();
-    requireMatch(layout.inventory===(total===15 ? layout015 : total===14 ? layout014 : total===13 ? layout013 : total===12 ? layout012 : total===11 ? layout011 : total===10 ? layout010 : total===9 ? layout009 : total===8 ? layout008 : total===7 ? layout007 : total===5
+    requireMatch(layout.inventory===(total===16 ? layout016 : total===15 ? layout015 : total===14 ? layout014 : total===13 ? layout013 : total===12 ? layout012 : total===11 ? layout011 : total===10 ? layout010 : total===9 ? layout009 : total===8 ? layout008 : total===7 ? layout007 : total===5
       ? 'be5849e56f64d5116fc9dd9dd59a9ff0076201bc4d7d312d056494ebc992e04f'
       : 'a6b1dedbc60756dcfc0929c8661a0cb80b9b76c5b5d57749fbfc6591e60bf161'));
   }
@@ -153,7 +156,7 @@ function verifyLayout(total, layout) {
     const schema = layout.views.studiamatch_esquema_certificacion;
     requireMatch(schema?.columns === 1 && schema.invoker === true && schema.barrier === true &&
       schema.contract === digest('[["version","text"]]') &&
-      schema.definition === digest(` SELECT '${total===9 ? seedVersion : total===10 ? typesVersion : total===11 ? qualityVersion : total===12 ? weeklyVersion : total===13 ? ordersVersion : total===14 ? nightVersion : certificationVersion}'::text AS version;`) &&
+      schema.definition === digest(` SELECT '${total===9 ? seedVersion : total===10 ? typesVersion : total===11 ? qualityVersion : total===12 ? weeklyVersion : total===13 ? ordersVersion : total===14 ? nightVersion : total===15 ? visibilityVersion : certificationVersion}'::text AS version;`) &&
       layout.anonSchemaMarker === true);
   }
   if (!total) return;
@@ -189,13 +192,14 @@ export function inspectBundle(paths, read, initial = false) {
   const pr34=initial && !legacy && digest(read(manifest))===pin34;
   const pr35=initial && !legacy && digest(read(manifest))===pin35;
   const pr37=initial && !legacy && digest(read(manifest))===pin37;
+  const pr44=initial && !legacy && digest(read(manifest))===pin44;
   const pr43=initial && !legacy && digest(read(manifest))===pin43;
   const pr42=initial && !legacy && digest(read(manifest))===pin42;
   const pr41=initial && !legacy && digest(read(manifest))===pin41;
   const pr40=initial && !legacy && digest(read(manifest))===pin40;
   const pr39=initial && !legacy && digest(read(manifest))===pin39;
   const pr38=initial && !legacy && digest(read(manifest))===pin38;
-  const data = JSON.parse(take(manifest, pr43 ? pin43 : pr42 ? pin42 : pr41 ? pin41 : pr40 ? pin40 : pr39 ? pin39 : pr38 ? pin38 : pr37 ? pin37 : pr35 ? pin35 : pr34 ? pin34 : old006 ? pin006 : legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
+  const data = JSON.parse(take(manifest, pr44 ? pin44 : pr43 ? pin43 : pr42 ? pin42 : pr41 ? pin41 : pr40 ? pin40 : pr39 ? pin39 : pr38 ? pin38 : pr37 ? pin37 : pr35 ? pin35 : pr34 ? pin34 : old006 ? pin006 : legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
   if (!legacy && !pr31) take(prefix+'perfiles.mjs',data.privateSha256);
   if (!legacy && !pr31 && !pr32) take(prefix+'membresia.mjs',data.operatorSha256);
   const entries = [...data.installed];
@@ -217,9 +221,10 @@ export function inspectBundle(paths, read, initial = false) {
         if(!initial || !pr42 && !pr41 && !pr40 && !pr39 && !pr38 && !pr37 && !pr35 && !pr34)
           requireMatch(marker.migrations[9]?.version===nightVersion);
         if(!initial || !pr43 && !pr42 && !pr41 && !pr40 && !pr39 && !pr38 && !pr37 && !pr35 && !pr34)
-          requireMatch(marker.migrations[10]?.version===certificationVersion);
+          requireMatch(marker.migrations[10]?.version===visibilityVersion);
+        if(marker.migrations.length===12)requireMatch(marker.migrations[11].version===certificationVersion);
       }
-      requireMatch(marker.migrations.length===(old006?2:pr34||pr35?3:pr37?4:pr38?5:pr39?6:pr40?7:pr41?8:pr42?9:pr43?10:11) && marker.migrations[0].version===profileVersion &&
+      requireMatch(marker.migrations.length===(old006?2:pr34||pr35?3:pr37?4:pr38?5:pr39?6:pr40?7:pr41?8:pr42?9:pr43?10:pr44?11:12) && marker.migrations[0].version===profileVersion &&
         marker.migrations[1].version===flowVersion);
       entries.push(...marker.migrations);
     }

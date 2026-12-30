@@ -83,6 +83,12 @@ jobs:
           test "$(grep -Fxc '015 PG17 transición exacta desde 014, transporte 008, reversión y permisos' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '015 Admin AAL2, incidencia de modalidad con fuente exacta, cero fichas editables' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '015 piloto cerrado, permiso independiente, dos ediciones, una pendiente y retiro terminal' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 PG17 transición exacta y rollback' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 now exige dos ámbitos y margen estricto, revocación sin observador vigente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 stop baja única sin consumir FG1' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 expired baja única sin consumir FG1' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 lost consumo sin recibo bloqueado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 dos observaciones por transición, 34 RPC y 17 órdenes' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
 
       - name: Horarios de certificación · laboratorio PG17
         if: (github.base_ref || github.ref_name) == 'develop'

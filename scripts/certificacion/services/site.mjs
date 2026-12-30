@@ -59,3 +59,6 @@ export class StaticSite extends WorkerEntrypoint {
   claim(data){return service(this.env,'static').claim(data);}
   finish(data){return service(this.env,'static').finish(data);}
 }
+
+import {probe} from './probe.mjs';
+export const Probe=probe('site');

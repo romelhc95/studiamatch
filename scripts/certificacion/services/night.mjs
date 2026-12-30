@@ -23,8 +23,9 @@ export class Night extends WorkerEntrypoint {
       const doc=nextCommand(plan);
       if(!doc)return plan.history.some(x=>!x.recorded)?'RECONCILE':'IDLE';
       const raw=JSON.stringify(doc),digest=hash(raw);
-      const operator=await left.prove(pin,raw);
-      const verifier=await right.prove(pin,raw);
+      const began=Date.now();
+      const [operator,verifier]=await Promise.all([left.prove(pin,raw),right.prove(pin,raw)]);
+      check(Date.now()-began<30000);
       check(operator!==verifier && [operator,verifier].every(x=>/^[0-9a-f]{64}$/.test(x)));
       check(await port.propose(pin,raw,{operator,verifier})===digest);
       // El alta y el cierre se consumen dentro de la propia propuesta.
@@ -92,11 +93,63 @@ export class Prover extends WorkerEntrypoint {
       purpose:env.CERT_PURPOSE,key:Buffer.from(env.CERT_PROOF_KEY,'hex'),
       read:p=>env.CERT_WITNESS.read(p),async inspect(id,doc){
         const nonce=randomUUID(),digest=hash(doc),since=Date.now();
-        const cut=await env.CERT_INSPECT.inspect({nonce,digest,institution:id,purpose:env.CERT_PURPOSE,night:pin});
+        const cut=await env.CERT_INSPECT.inspect({nonce,digest,raw,institution:id,purpose:env.CERT_PURPOSE,night:pin});
         check(cut.nonce===nonce && cut.digest===digest && cut.purpose===env.CERT_PURPOSE &&
           cut.institution===id && Number.isSafeInteger(cut.measured) && cut.measured>=since &&
-          cut.measured<=Date.now() && Date.now()-since<=15000);
+          cut.measured<=Date.now() && Date.now()-since<15000);
         return cut;
       }}).prove(pin,raw);
   }
 }
+
+// Cada instalación recibe una capacidad HTTPS distinta y sus propias referencias.
+export class Inspector extends WorkerEntrypoint {
+  async inspect(request){
+    let timer;
+    const stop=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Inspección vencida')),14500);});
+    try{return await Promise.race([inspect(this.env,request),stop]);}
+    finally{clearTimeout(timer);}
+  }
+}
+async function inspect(e,{nonce,digest,raw,institution,purpose,night}){
+    const began=Date.now();
+    check(['operator','verifier'].includes(purpose)&&purpose===e.CERT_PURPOSE&&night===e.CERT_NIGHT&&
+      /^[a-f0-9]{64}$/.test(night)&&typeof raw==='string'&&raw.length<=32768&&hash(raw)===digest&&
+      /^[a-f0-9-]{36}$/.test(nonce)&&Object.keys(e).every(k=>['CERT_PURPOSE','CERT_NIGHT','CERT_ORDER_TARGET',
+        'CERT_SERVICE','CERT_VERSION','CERT_HTTPS_KEY','CERT_DB_WITNESS','CERT_AUTH_PUBLICABLE',
+        'FLOW','APPROVE','SITE','FLOW_ID','APPROVE_ID','SITE_ID'].includes(k)));
+    const roles=['FLOW','APPROVE','SITE'];
+    check(new Set(roles.map(k=>e[k+'_ID'])).size===3);
+    const doc=JSON.parse(raw),q=doc.order??doc;
+    const args=[night,institution,digest,nonce];
+    if(doc.action==='disable')args.push(doc.previous);
+    const db=database(e,'observe_'+purpose);
+    const observations=roles.map(async k=>{
+      const pin=e[k+'_ID'], r=await e[k].check(nonce);
+      check(/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(pin)&&r.id===pin&&
+        r.role===k.toLowerCase()&&r.nonce===nonce&&r.night===(k==='SITE'?null:night)&&
+        r.version===db.version&&r.witness===e.CERT_DB_WITNESS);
+      return r;
+    });
+    const [{cut,https},flow,approve,site]=await Promise.all([db.observe(args),...observations]);
+    const p=cut.plan;
+    const missing=p.history.filter(x=>x.recorded!==true);
+    const closureOnly=doc.action==='disable'&&['expired','revoked'].includes(p.state)&&missing.length===1&&
+      missing[0].consumed===null&&missing[0].institution===institution&&missing[0].ref===cut.pendingWithoutEffect&&
+      ['FG1','origin','FG2','FG3'].includes(missing[0].action)&&
+      p.history.some(x=>x.action==='enable'&&x.ref===doc.previous&&x.institution===institution&&x.recorded===true);
+    const second=doc.action?Number(doc.since):doc.since/1000;
+    check(JSON.stringify(cut.challenge)===JSON.stringify(args)&&cut.schema==='20261230150016'&&
+      p.mode==='now'&&p.digest===night&&p.target===e.CERT_ORDER_TARGET&&q.institution===institution&&q.pair===cut.pair&&
+      new Set([p.operator,p.verifier,p.human]).size===3&&(missing.length===0||closureOnly)&&
+      Number.isSafeInteger(second)&&Math.abs(Date.now()-second*1000)<30000&&Date.now()-began<15000&&
+      JSON.stringify(nextCommand(p,second,doc.id??q.job??q.approval))===raw);
+    // Solo después de comprobar corte PG, historial, reto, versiones y vínculos.
+    return {nonce,digest,purpose,institution,night,measured:Date.now(),schema:cut.schema,target:p.target,pair:cut.pair,
+      siteClosed:site.night===null&&site.bindings===6,
+      manualOnly:flow.night===night&&approve.night===night&&p.mode==='now',
+      engineAbsent:flow.bindings===9&&approve.bindings===8,
+      tlsVerified:https&&db.version===site.version&&db.version===flow.version,
+      separated:p[purpose]!==p.human&&p.operator!==p.verifier,
+      priorReconciled:missing.length===0,closureOnly};
+  }

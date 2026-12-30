@@ -102,7 +102,7 @@ async function head(send, commit, stage, budget) {
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function verifyCI(env, send, wait = () => pause(20000), { previous, budget = {
+export async function verifyCI(env, send, wait = () => pause(40000), { previous, budget = {
   retries: 1, delay: () => pause(1000),
 } } = {}) {
   const commit = validatePages(env);

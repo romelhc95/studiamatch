@@ -29,7 +29,7 @@ try{
   // Node carga los ESM finales. Solo el módulo propio del runtime se sustituye.
   register('data:text/javascript,'+encodeURIComponent(`
     export function resolve(id,context,next) {
-      if(id==='cloudflare:workers') return {shortCircuit:true,url:'data:text/javascript,export class WorkerEntrypoint {} export class WorkflowEntrypoint {constructor(ctx,env){this.env=env}}'};
+      if(id==='cloudflare:workers') return {shortCircuit:true,url:'data:text/javascript,export class DurableObject {} export class WorkerEntrypoint {} export class WorkflowEntrypoint {constructor(ctx,env){this.env=env}}'};
       return next(id,context);
     }
   `));
@@ -64,9 +64,13 @@ try{
   assert.deepEqual(output.attempts,[{...sealed,result:'confirmed'}]);
   assert.equal(calls,1);
   console.log('Custodia aislada. Seal y Engine compilados con enlace AI simulado.');
+  for(const service of ['site','approve','flow']){
+    const {Probe}=await import(pathToFileURL(join(pack,service+'.mjs')));
+    assert.equal(typeof Probe.prototype.check,'function');assert.ok(!('fetch' in Probe.prototype));
+  }
   const nightModule=await import(pathToFileURL(join(pack,'night.mjs')));
   const {Night}=nightModule;
-  for(const name of ['Night','StationStep','OriginStep','Custodian','Reader','Witness','Prover']){
+  for(const name of ['Night','StationStep','OriginStep','Custodian','Reader','Witness','Prover','Inspector']){
     assert.equal(typeof nightModule[name],'function',name);
     assert.ok(!('fetch' in nightModule[name].prototype));
   }

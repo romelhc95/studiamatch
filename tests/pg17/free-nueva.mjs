@@ -31,7 +31,7 @@ const read = path => readFileSync('../../'+path, 'utf8');
 const files = readdirSync('../../db',{recursive:true}).filter(p=>lstatSync('../../db/'+p).isFile()).map(p=>'db/'+p);
 const base = 'db/free-nueva/';
 const versions = inspectBundle(files,read);
-assert.equal(versions.length,15);
+assert.equal(versions.length,16);
 const file = row => nativeRoot + 'migrations/' + row.version + '_' + row.name + '.sql';
 assert.deepEqual(plan(files,read),JSON.parse(read('db/migraciones.json')).migrations);
 for (const path of files.filter(bundlePath)) {
@@ -308,7 +308,7 @@ function copy002(name) {
   assert.deepEqual(snapshot(),exact);
 }
 copy002('version_lab');
-const [marker,privateVersion,flow,pilot,https,canonical,types,quality,weekly,orders,night,visibility]=versions.slice(3);
+const [marker,privateVersion,flow,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection]=versions.slice(3);
 const initial=observe();
 applyNext(marker,true);
 assert.equal(observe(),initial);
@@ -323,7 +323,7 @@ assert.deepEqual(snapshot(),exact);
 applyNext(marker);
 const ready=snapshot();
 assert.deepEqual(ready.history.slice(0,3),exact.history);
-assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version,flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]});
+assert.deepEqual(inspect(ready),{state:'partial',count:4,pending:[privateVersion.version,flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version,inspection.version]});
 assert.deepEqual(ready.layout.admin,exact.layout.admin);
 assert.equal(sql(`BEGIN READ ONLY; SET LOCAL ROLE anon;
   SELECT version FROM public.studiamatch_version_certificacion;
@@ -338,7 +338,7 @@ assert.equal(sql(`SELECT has_table_privilege('anon','public.studiamatch_version_
 denied('SET ROLE authenticated; SELECT * FROM public.studiamatch_version_certificacion;','42501');
 const committed=observe();
 assert.throws(()=>applyNext(marker));
-assert.deepEqual(inspect().pending,[privateVersion.version,flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]);
+assert.deepEqual(inspect().pending,[privateVersion.version,flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version,inspection.version]);
 assert.equal(observe(),committed);
 assert.throws(()=>inspect(modified('REVOKE SELECT ON public.studiamatch_version_certificacion FROM anon;',false)));
 assert.throws(()=>inspect(modified(`CREATE OR REPLACE VIEW public.studiamatch_version_certificacion
@@ -349,15 +349,15 @@ applyNext(privateVersion,true);
 assert.deepEqual(snapshot(),ready);
 applyNext(privateVersion);
 const template005=snapshot();
-assert.deepEqual(inspect(),{state:'partial',count:5,pending:[flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]});
+assert.deepEqual(inspect(),{state:'partial',count:5,pending:[flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version,inspection.version]});
 applyNext(flow);
 const template006=snapshot();
-assert.deepEqual(inspect().pending,[pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]);
+assert.deepEqual(inspect().pending,[pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version,inspection.version]);
 copy002('replay_lab');
 applyNext(marker,false,true);
 const registered=snapshot();
 assert.equal(registered.history[3].bytes,3838);
-assert.deepEqual(inspect(registered).pending,[privateVersion.version,flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]);
+assert.deepEqual(inspect(registered).pending,[privateVersion.version,flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version,inspection.version]);
 for (const patch of [{bytes:3839},{sha256:sha(read(file(marker)).slice(0,-1))},{statements:2}]) {
   const obs=structuredClone(registered);
   Object.assign(obs.history[3],patch);
@@ -401,7 +401,7 @@ assert.equal(observe(),frozen005);
 applyNext(flow,true);
 assert.equal(counters(),'2');
 assert.equal(observe(),frozen005);
-assert.deepEqual(inspect().pending,[flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]);
+assert.deepEqual(inspect().pending,[flow.version,pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version,inspection.version]);
 const early=profileCut();
 denied(privateSQL(early,sha(early)),'Carga privada rechazada');
 assert.equal(JSON.parse(sql(receiptSQL(sha(early)))).verified,false);
@@ -445,7 +445,7 @@ fields(241);
 console.log('OK contadores privados, deriva y dependencia rechazadas, rollback conserva ambos y 006 deja 241 campos');
 assert.deepEqual(installed.history.slice(0,4),registered.history);
 assert.deepEqual(installed.layout,template006.layout);
-assert.deepEqual(inspect(),{state:'partial',count:6,pending:[pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]});
+assert.deepEqual(inspect(),{state:'partial',count:6,pending:[pilot.version,https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version,inspection.version]});
 assert.throws(()=>applyNext(privateVersion));
 assert.throws(()=>applyNext(flow));
 assert.equal(sql(`SELECT count(*) FROM pg_proc p CROSS JOIN pg_roles r
@@ -895,4 +895,4 @@ function copy011(run) {
   database='weekly_lab';
   try {run();} finally {database='replay_lab';}
 }
-await (await import('./operacion.mjs')).testPilot({sql,copy011,sha,denied,read,applyNext,inspect,snapshot,modified,pin,pilot,https,canonical,types,quality,weekly,orders,night,visibility,receiptSQL,physical,unchanged});
+await (await import('./operacion.mjs')).testPilot({sql,copy011,sha,denied,read,applyNext,inspect,snapshot,modified,pin,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection,receiptSQL,physical,unchanged});

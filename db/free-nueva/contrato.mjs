@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { guard,inventorySQL } from './perfiles.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const [,,pilot,https,canonical,types,quality,weekly,orders,night,visibility]=JSON.parse(read('manifiesto.json')).native.migrations;
+const [,,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection]=JSON.parse(read('manifiesto.json')).native.migrations;
 const {version,name,sha256}=pilot;
 const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
 const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
@@ -41,6 +41,8 @@ const history014=history013.replace("'"+orders.version+"')","'"+orders.version+"
   .replace(/'\]\s*$/, "', '"+night.version+':'+night.name+':1:'+night.sha256+"']");
 const history015=history014.replace("'"+night.version+"')","'"+night.version+"','"+visibility.version+"')")
   .replace(/'\]\s*$/, "', '"+visibility.version+':'+visibility.name+':1:'+visibility.sha256+"']");
+const history016=history015.replace("'"+visibility.version+"')","'"+visibility.version+"','"+inspection.version+"')")
+  .replace(/'\]\s*$/, "', '"+inspection.version+':'+inspection.name+':1:'+inspection.sha256+"']");
 export const httpsScope = `(${serviceScope} AND (SELECT count(*)=5 AND bool_and(
   (SELECT count(*)=1 AND bool_and(grantor=10 AND member='postgres'::regrole AND admin_option AND NOT inherit_option AND NOT set_option)
    FROM pg_auth_members WHERE roleid=r.oid))
@@ -66,7 +68,10 @@ export const guard014 = `(${httpsScope} AND ${inventorySQL}='d668f61815c1cf3d080
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 export const guard015 = `(${httpsScope} AND ${inventorySQL}='da2295551d3b61ba9df121d36922bc64e31352c72b8f09b3d3a8e4d84deef205' AND ${history015}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
-export const nightGuard = `(${guard014} OR ${guard015})`;
+export const guard016 = `(${httpsScope} AND ${inventorySQL}='3e864faae75c374642895b15749015b98c36e8e5aa95443a3ca6928166e9bfbb' AND ${history016}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+const releaseGuard = `(${guard015} OR ${guard016})`;
+export const nightGuard = `(${guard014} OR ${releaseGuard})`;
 export const orderGuard = `(${guard013} OR ${nightGuard})`;
 export const httpsGuard = `(${guard008} OR ${guard009} OR ${guard010} OR ${guard011} OR ${guard012} OR ${orderGuard})`;
 const guard007 = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}
@@ -179,7 +184,7 @@ export const review015SQL=`SELECT d.request_id AS approval,n.digest AS plan,n.ta
  FROM catalogo_privado.pilot_night n CROSS JOIN catalogo_privado.decision d
  CROSS JOIN LATERAL (SELECT catalogo_privado.pilot_candidate(d.request_id,n.digest) cut OFFSET 0) q
  WHERE n.digest=$1 AND q.cut IS NOT NULL AND session_user='postgres'
- AND current_setting('transaction_read_only')='on' AND ${guard015}`;
+ AND current_setting('transaction_read_only')='on' AND ${releaseGuard}`;
 
 // El custodio obtiene los bytes del titular por un canal independiente de la
 // orden. El recibo es la huella de esos bytes exactos, nunca un ID libre.
@@ -198,7 +203,7 @@ BEGIN
  doc:=record_text::jsonb;
  PERFORM pg_advisory_xact_lock(28031406);
  IF session_user<>'postgres' OR current_user<>session_user OR current_setting('role')<>'none'
-   OR current_setting('transaction_isolation')<>'read committed' OR ${guard015} IS NOT TRUE
+   OR current_setting('transaction_isolation')<>'read committed' OR ${releaseGuard} IS NOT TRUE
    OR (q-ARRAY['plan','approval','action','authority','receipt','evidence','reason','until']='{}'
        AND q->>'action' IN ('publish','withdraw') AND jsonb_typeof(q->'reason')='string'
        AND jsonb_typeof(q->'approval')='string' AND q->>'approval'=((q->>'approval')::uuid)::text
@@ -243,5 +248,5 @@ BEGIN
         decode(q->>'receipt','hex'),q->>'reason',to_timestamp((q->>'until')::bigint/1000.0));
  SET LOCAL ROLE NONE;
  REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;
- IF ${guard015} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva de permisos'; END IF;
+ IF ${releaseGuard} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva de permisos'; END IF;
 END $release$;`;

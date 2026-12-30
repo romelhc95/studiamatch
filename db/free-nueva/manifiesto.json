@@ -142,13 +142,22 @@
           "bytes": 29918,
           "sha256": "f1ae33e0db6c309461b9b6d14c2aace642b3aea31fb13f6536975ec49df53912"
         }
+      },
+      {
+        "version": "20261230150016",
+        "name": "studiamatch_inspeccion",
+        "sha256": "ac9bf895a157bdc1634a484184a53eafce884b0405bd9d38961a840a73623de7",
+        "statement": {
+          "bytes": 24969,
+          "sha256": "b547274844856dad25b4c2ebd3aa8bc20986e4ed9ff941b009f6e19ebd15e7ae"
+        }
       }
     ]
   },
   "privateSha256": "6b3f69a0e4574b6952c7edd088d324107ce3ae0bac9bd8b103bb6e06596e93e9",
   "operatorSha256": "e3e16aab928056b05e7e3a869eb37b5730e59f0306fff25e9704f3dc0c22e039",
   "operations": {
-    "contrato.mjs": "e3b5d621dfa6826da518264d8f951e59710c3bc25fea777991426f9b8f492777",
+    "contrato.mjs": "426b9a183c69898307283b2eb018b1767fce6636062cbad5a8f82188484586e5",
     "conciliar.mjs": "546effc86fbfba5fed9016aa70a25c83a6844cbfe6357cb2bb55b33b813fc6a0",
     "operar.sql": "454f1f6b80a262bb8555f3f4007e2ccab602bbeaad7ac13fb7259d19fadf54d7"
   }

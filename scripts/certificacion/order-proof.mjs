@@ -36,12 +36,14 @@ export function issuer(policy,key,inspect){
     const observed=await inspect();
     const suffix=[];
     if(policy.night!==undefined){
-      check(hex(policy.night) && observed.night===policy.night && ['20261230053014','20261230093015'].includes(observed.schema));
+      check(hex(policy.night) && observed.night===policy.night && ['20261230053014','20261230093015','20261230150016'].includes(observed.schema));
       suffix.push('night-014/'+policy.night);
     }
-    check(['20261230033611','20261230053014','20261230093015'].includes(observed.schema) && observed.target===target && observed.pair===pair &&
+    check(['20261230033611','20261230053014','20261230093015','20261230150016'].includes(observed.schema) && observed.target===target && observed.pair===pair &&
       observed.siteClosed===true && observed.manualOnly===true && observed.engineAbsent===true &&
-      observed.tlsVerified===true && observed.separated===true && observed.priorReconciled===true &&
+      observed.tlsVerified===true && observed.separated===true && (observed.priorReconciled===true ||
+        (doc.action==='disable' && policy.night!==undefined && observed.closureOnly===true &&
+          observed.priorReconciled===false && observed.digest===digest && observed.institution===institution)) &&
       begin<=Date.now() && Date.now()<end);
     return createHmac('sha256',key).update(['sm-order-013/'+purpose,target,digest,...suffix].join('\n')).digest('hex');
   };
