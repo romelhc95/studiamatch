@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {adminBank} from './pilot-admin.mjs';
 import {pilotSQL} from '../../db/free-nueva/conciliar.mjs';
-import {pairSQL as act,firstReservationSQL,identifyOwnerSQL} from '../../db/free-nueva/contrato.mjs';
+import {pairSQL,guard012,guard013,firstReservationSQL,identifyOwnerSQL} from '../../db/free-nueva/contrato.mjs';
 import {inventorySQL} from '../../db/free-nueva/perfiles.mjs';
-export async function testPilot({sql,copy011,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,quality,weekly,receiptSQL}) {
+export async function testPilot({sql,copy011,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,quality,weekly,orders,receiptSQL}) {
+// La regresión histórica sobre 012 conserva su inventario exacto.
+const act=pairSQL.replaceAll(guard013,()=>guard012);
 const bench=(body,ts=['institutions','institution_profiles','flow_control','flow_batch'])=>`BEGIN;
  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
  SET LOCAL ROLE sm_catalog_owner;
@@ -91,7 +93,7 @@ assert.equal(stable(),old);
 assert.equal(sql(receiptSQL(pin)),receipt006);
 applyNext(pilot,false,true);
 await (await import('./clientes.mjs')).clients(sql,inspect,sql(witness));
-await (await import('./https.mjs')).transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,denied,read});
+await (await import('./https.mjs')).transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,orders,denied,read});
 await (await import('./first-race.mjs')).firstRace('replay_lab',witness,first);
 const identify=subject=>`BEGIN; SET LOCAL sm.expected_target='${sql(witness)}';
  SET LOCAL sm.owner_request='${JSON.stringify({subject,workName:first.workName})}';
@@ -103,7 +105,7 @@ const extended=inventory();
 const changed=snapshot();
 changed.layout.serviceScope=false;
 assert.throws(()=>inspect(changed));
-assert.equal(inspect().state,'exact');
+assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version]});
 assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
 assert.equal(JSON.parse(sql(receiptSQL(pin))).verified,false);
 assert.throws(()=>applyNext(pilot));
@@ -198,11 +200,12 @@ cycle('Desactivado',true);
 denied(command(off),'Par, origen o estado incompatible');
 denied(command({...order,id:randomUUID()}),'Par, origen o estado incompatible');
 assert.equal(inventory(),extended);
-assert.equal(inspect().state,'exact');
+assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version]});
   assert.equal(original,others());
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.institutions WHERE is_active'),'0');
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.institution_profiles WHERE is_active'),'0');
   assert.equal(sql("SET ROLE anon;SELECT count(*) FROM (SELECT 1 FROM public.institutions UNION ALL SELECT 1 FROM public.categories UNION ALL SELECT 1 FROM public.courses_public_effective) v;"),'0');
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.pair_event'),'4');
 console.log('010 cerrada con 26 intactos, 28 inactivos y 4 decisiones');
+await (await import('./orders.mjs')).testOrders(sha,actor,witness);
 }

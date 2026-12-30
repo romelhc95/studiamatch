@@ -2713,3 +2713,55 @@ test('012 horarios por flujo. Vista de un uso, motivo, cancelación y relectura 
   assert.equal(writes[1].minute,1439);
   assert.equal(writes[1].paused,true);
 });
+
+test('013 la vista de Admin confirma una única referencia privada con motivo en /admin/',async t=>{
+  const db=dataset(),calls=[];
+  const item={action:'FG2',name:'Escuela & Prueba',url:'https://curso.invalid/uno',ref:crypto.randomUUID(),
+    digest:'a'.repeat(64),target:'b'.repeat(64),rule:'c'.repeat(64),operator:'d'.repeat(64),
+    expires:new Date(Date.now()+200000).toISOString(),until:new Date(Date.now()+300000).toISOString(),state:'pending'};
+  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_PANEL:{
+    render:async()=>assert.fail(),
+    async command(body){
+      const {operation,args}=JSON.parse(body);
+      if(operation==='identity')return {alias:'Operación de prueba'};
+      if(operation===pendingRpc)return db.courses.slice(0,21);
+      if(operation==='contacts')return [];
+      if(operation==='manage'){
+        if(args.action==='overview')return {members:[],audit:[],pending:[],flows:[],orders:[{...item},{...item,action:'origin',state:'recorded',
+          ref:crypto.randomUUID(),digest:'e'.repeat(64)}]};
+        calls.push(args);
+        item.state='confirmed';
+        return {committed:true,event:crypto.randomUUID()};
+      }
+      return answer(db,operation,args)[0];
+    }
+  }});
+  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
+  const {cookie}=await enter(f.send);
+  function post(html,move,fields={}){
+    const view=html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+    const request=new Request(origin+'/admin/',{method:'POST',headers:{origin,cookie,'CF-Connecting-IP':ip},
+      body:new URLSearchParams({view,move:'control:'+move,...fields})});
+    Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
+    return f.send(request);
+  }
+  const queue=await page(await get(f.send,cookie),cookie);
+  const controls=await page(await post(queue.html,'open'),cookie);
+  assert.ok(controls.html.includes(item.url) && controls.html.includes(item.digest) &&
+    controls.html.includes('Escuela &amp; Prueba') && !controls.html.includes(item.ref));
+  // Órdenes y horarios comparten la base de tarjeta, solo Editar puede flotar.
+  const cards=[...controls.html.matchAll(/<article class="pilot-order">([\s\S]*?)<\/article>/g)];
+  assert.equal(cards.length,2);
+  assert.match(cards[0][1],/<textarea[^>]*name="reason"[\s\S]*control:confirm-order:0/);
+  assert.doesNotMatch(cards[1][1],/<form/);
+  const css=controls.html.match(/<style>([\s\S]*?)<\/style>/)[1];
+  assert.doesNotMatch(css,/\.schedules\s+article\s*>\s*form/,'El formulario de la orden debe quedar en el flujo de su tarjeta');
+  assert.match(css,/#horarios article > form\s*\{\s*float:\s*right/);
+  const reason='Verificación de fuente';
+  const send=()=>post(controls.html,'confirm-order:0',{reason});
+  const after=await page(await send(),cookie);
+  assert.match(after.html,/Orden autorizada/);
+  assert.doesNotMatch(after.html,/control:confirm-order/);
+  assert.equal((await send()).status,409);
+  assert.deepEqual(calls,[{action:'confirm_order',reason,digest:item.digest,ref:item.ref}]);
+});

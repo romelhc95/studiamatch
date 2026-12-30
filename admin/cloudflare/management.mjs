@@ -140,7 +140,12 @@ export async function controlPage(request,execute,capabilities,digest) {
     try{
       check(previous && reason && Array.from(reason).length>=8 && Array.from(reason).length<=1000);
       let operation='manage', args;
-      if(action==='quality'){
+      if(/^confirm-order:(0|[1-9]\d?)$/.test(action)){
+        const row=previous.controls.orders[Number(action.split(':')[1])];
+        check(row.state==='pending' && Date.parse(row.expires)>Date.now() &&
+          Array.from(reason).length<=500 && !/[@\x00-\x1f]/.test(reason));
+        args={action:'confirm_order',ref:row.ref,digest:row.digest,reason};
+      }else if(action==='quality'){
         const {course,version}=previous.draft;
         operation='quality';
         args={course,version,value:form.get('value'),reason};
@@ -184,6 +189,7 @@ export async function controlPage(request,execute,capabilities,digest) {
       }
       const receipt=await execute(operation,args,true);
       check(receipt?.committed===true && receipt.event);
+      if(args.action==='confirm_order')message='Orden autorizada. La ejecución se comprueba por separado';
       if(action==='invite') check(await capabilities.send(receipt.event,form.get('address').trim().toLowerCase())===true);
       status='ok';
       if(operation==='settings' && args.action==='engine'){
@@ -328,9 +334,31 @@ export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:
         post(button('control:back','Cancelar'))+'</div>':''}
     </article>`;
   }
+  const orders=controls.orders??[];
+  const operations={enable:'Habilitar la fuente',FG1:'FG1 · Descubrir la ficha',origin:'Aprobar el origen',
+    FG2:'FG2 · Capturar y revisar calidad',FG3:'FG3 · Comprobar disponibilidad',disable:'Cerrar la fuente'};
+  const progress={pending:'Por confirmar',confirmed:'Autorizada, sin consumir',expired:'Vencida',
+    consumed:'Consumida, revisar recibo antes de continuar',recorded:'Efecto registrado'};
+  const lima=stamp=>new Date(stamp).toLocaleString('es-PE',{timeZone:'America/Lima'});
+  const card=(row,i)=>`<article class="pilot-order">
+    <h4>${text(operations[row.action])} · ${text(row.name)}</h4>
+    <p>${text(progress[row.state])} · Vence el ${text(lima(row.expires))} (Lima)</p>
+    <p>${text(row.url)}</p>
+    ${row.action==='disable'?'':`<p>Límite del permiso interno · ${text(lima(row.until))} (Lima)</p>`}
+    <p>Huella de la orden <code>${text(row.digest)}</code></p>
+    <details><summary>Comprobar destino y regla</summary><p>Certificación · ${text(row.target)}</p>
+    <p>Regla · ${text(row.rule)}</p><p>Operador · ${text(row.operator)}</p></details>
+    ${row.state==='pending'?post('<label>Motivo de autorización<textarea required minlength="8" maxlength="500" name="reason"></textarea></label>'+
+      button('control:confirm-order:'+i,'Confirmar · '+text(operations[row.action]))):''}</article>`;
   return `<section aria-label="Administración"><h2>Administración</h2>
     ${status==='unavailable'?'<p role="alert">No se pudo validar el acceso o no hay modelos compatibles. Revisa la conexión y vuelve a consultar.</p>':status==='ok'?'<p role="status">Operación confirmada.'+(message?' '+text(message)+'.':'')+'</p>':status?'<p role="alert">No se confirmó la operación. Revisa el estado antes de continuar.</p>':''}
-    <div class="admin-links"><a href="#horarios">Horarios de los flujos</a><a href="/admin/">Volver a la cola</a></div>
+    <div class="admin-links"><a href="#ordenes">Órdenes</a><a href="#horarios">Horarios de los flujos</a><a href="/admin/">Volver a la cola</a></div>
+    <section id="ordenes" class="schedules" aria-label="Órdenes de certificación">
+      <h3>Órdenes de certificación</h3>
+      <p>Solo revisión interna. Sin IA ni publicación web. Confirmar autoriza una ejecución manual.</p>
+      ${orders.length?orders.map(card).join(''):'<p>Sin órdenes para tu cuenta.</p>'}
+      ${post(button('control:open','Actualizar órdenes'))}
+    </section>
     <div class="harvester">
       <h3>Harvester</h3>
       <p>FG2 usa primero las reglas. Para añadir IA, elige un proveedor principal y hasta dos suplentes.</p>

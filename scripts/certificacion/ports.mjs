@@ -31,9 +31,9 @@ export function approvalPort(connection) {
   const call=adapter(connection);
   return {
     admit:data=>call('SELECT catalogo_privado.admit_station($1::jsonb) AS value',[JSON.stringify(data)]),
-    approve:({institution,proposal,approval,actor,origin,pair,until})=>call(
+    approve:({institution,proposal,approval,actor,origin,pair,until},command=origin)=>call(
     "SELECT catalogo_privado.approve_origin($1,$2,$3,decode($4,'hex'),$5,decode($6,'hex'),$7) AS value",
-    [institution,proposal,approval,actor,origin,pair,until])};
+    [institution,proposal,approval,actor,command,pair,until])};
 }
 export function sitePort(connection,limit) {
   const call=adapter(connection);
