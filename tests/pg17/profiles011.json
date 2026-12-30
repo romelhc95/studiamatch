@@ -1,0 +1,47 @@
+[
+  {
+    "raw": "3d1b3305a9798d75bc7808f1559d7d97723e0e7c07a92b6bfef879a50acd7e54",
+    "recipe": "[\"profile-v1\",{\"institution\":\"1c6e63e0-8869-be0d-263e-63211233fe61\",\"url\":\"https://posgrado.utec.edu.pe/cursos/programa-en-python\",\"slug\":\"ensayo-0\",\"edition\":\"1\",\"course\":\"00000000-0000-4000-8000-000000000001\",\"category\":\"00000000-0000-4000-8000-000000000002\",\"category_name\":\"Ensayo\",\"topic\":\"Programa en Python\",\"zone\":\"America/Lima\",\"authority\":\"Ensayo\",\"reader\":{\"type\":\"traditional_ssr\",\"format\":\"facts\",\"config\":{\"version\":1,\"root\":\"section.relative > div.template__container > div\",\"title\":\"h1\",\"description\":\"div.flex.flex-col > p > span\",\"facts\":{\"start\":{\"path\":\"div.flex.flex-col.border-b > div > p\",\"label\":\"Inicio:\"},\"duration\":{\"path\":\"div.flex.flex-col.border-b > div > p\",\"label\":\"Duración:\"},\"mode\":{\"path\":\"div.flex.flex-col.border-b > div > p\",\"label\":\"Modalidad:\"}},\"date\":\"es\",\"schedule\":{\"block\":\"div.border-t\",\"heading\":\"p.font-medium\",\"label\":\"Horario de clases\",\"line\":\"div.flex.flex-col > p.flex.items-center\",\"exception\":\"Sesión presencial:\"}}}}]",
+    "outputs": [
+      "{\"name\":\"Programa en Python\",\"start\":\"2099-02-15\",\"mode\":\"Online en vivo\",\"duration\":\"94 horas lectivas\",\"description_long\":\"Descripción de ensayo del programa en Python. · Lunes y Miércoles de 7:30 p. m. a 10:00 p. m. · Sesión presencial: 22 de mayo de 2099\",\"offers\":null}",
+      "{\"name\":\"Programa en Python\",\"start\":\"2099-02-15\",\"mode\":\"Online en vivo\",\"duration\":\"94 horas lectivas\",\"description_long\":\"Descripción de ensayo del programa en Python. · Lunes y Miércoles de 7:30 p. m. a 10:00 p. m. · Sesión presencial: 22 de mayo de 2099\",\"price_pen\":null,\"price_status\":\"consultar\"}",
+      "{\"name\":\"Programa en Python\",\"start\":\"2099-02-15\",\"mode\":\"Online en vivo\",\"duration\":\"94 horas lectivas\",\"description_long\":\"Descripción de ensayo del programa en Python. · Lunes y Miércoles de 7:30 p. m. a 10:00 p. m. · Sesión presencial: 22 de mayo de 2099\",\"price_pen\":null,\"price_status\":\"consultar\",\"course\":\"00000000-0000-4000-8000-000000000001\",\"category\":\"00000000-0000-4000-8000-000000000002\",\"category_name\":\"Ensayo\",\"edition\":\"1\",\"slug\":\"ensayo-0\",\"zone\":\"America/Lima\",\"authority\":\"Ensayo\",\"course_type\":\"course\"}"
+    ],
+    "extractor": "de923a8f4cf1b9eec3e914c56d3278d7e3df3000ef61792ffeedc32f6a6aac05"
+  },
+  {
+    "raw": "a7a4f80d0c7f3e421cf052272b97e83753fc21242ef10d12685b6cf831cc7cff",
+    "recipe": "[\"profile-v1\",{\"institution\":\"57acb38a-4321-f3ce-4cd4-465765f224ab\",\"url\":\"https://www.datapath.ai/rutas/bootcamp-data-engineer\",\"slug\":\"ensayo-1\",\"edition\":\"2\",\"course\":\"00000000-0000-4000-8000-000000000002\",\"category\":\"00000000-0000-4000-8000-000000000002\",\"category_name\":\"Ensayo\",\"topic\":\"Data Engineer\",\"zone\":\"America/Lima\",\"authority\":\"Ensayo\",\"reader\":{\"type\":\"spa_js_heavy\",\"format\":\"course-faq\",\"config\":{\"term\":\"Data Engineer\",\"hours\":120,\"sessions\":30,\"weeks\":10,\"title\":\"main h1\",\"summary\":\"main section.relative > div.relative.mx-auto.text-center > div.flex.flex-wrap.justify-center\",\"question\":\"main section details.group\"}}}]",
+    "outputs": [
+      "{\"name\":\"Bootcamp Data Engineer de ensayo\",\"start\":\"2099-01-16\",\"mode\":\"Online en vivo\",\"duration\":\"10 semanas\",\"offers\":null,\"description_long\":\"Descripción sintética · 30 sesiones · 120 horas académicas\"}",
+      "{\"name\":\"Bootcamp Data Engineer de ensayo\",\"start\":\"2099-01-16\",\"mode\":\"Online en vivo\",\"duration\":\"10 semanas\",\"description_long\":\"Descripción sintética · 30 sesiones · 120 horas académicas\",\"price_pen\":null,\"price_status\":\"consultar\"}",
+      "{\"name\":\"Bootcamp Data Engineer de ensayo\",\"start\":\"2099-01-16\",\"mode\":\"Online en vivo\",\"duration\":\"10 semanas\",\"description_long\":\"Descripción sintética · 30 sesiones · 120 horas académicas\",\"price_pen\":null,\"price_status\":\"consultar\",\"course\":\"00000000-0000-4000-8000-000000000002\",\"category\":\"00000000-0000-4000-8000-000000000002\",\"category_name\":\"Ensayo\",\"edition\":\"2\",\"slug\":\"ensayo-1\",\"zone\":\"America/Lima\",\"authority\":\"Ensayo\",\"course_type\":\"course\"}"
+    ],
+    "extractor": "77793e58d42b95b61377b9dba145be331732183690c38cdeda8a7f35de87c9ae"
+  },
+  {
+    "raw": "c6d8755f5f07fe342a2582050e8b48d61af8b52041e5edca41727a1fab226fa4",
+    "recipe": "[\"profile-v1\",{\"institution\":\"a4828bf7-a548-cae4-b351-2bbfdab2cf03\",\"url\":\"https://dmc.pe/producto/curso-mlops-llmops\",\"slug\":\"ensayo-2\",\"edition\":\"3\",\"course\":\"00000000-0000-4000-8000-000000000003\",\"category\":\"00000000-0000-4000-8000-000000000002\",\"category_name\":\"Ensayo\",\"topic\":\"MLOps y LLMOps\",\"zone\":\"America/Lima\",\"authority\":\"Ensayo\",\"reader\":{\"type\":\"ecommerce\",\"format\":\"product-v1\",\"config\":null}}]",
+    "outputs": [
+      "{\"name\":\"MLOps LLMOps\",\"start\":\"2099-01-07\",\"duration\":\"28 horas\",\"description_long\":null,\"mode\":null,\"offers\":null,\"dmc\":{\"version\":\"dmc-v1\",\"url\":\"https://dmc.pe/producto/curso-mlops-llmops\",\"name\":\"MLOps LLMOps\",\"start\":\"2099-01-07\",\"duration\":\"28 horas\",\"mode\":null,\"description_long\":null,\"course_type\":\"course\",\"price_pen\":null,\"price_status\":\"consultar\",\"product\":\"f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3\",\"offer\":\"6f3dcdafae15f9fffc659cda57c196fba36fc21f92e6836bdd92cfce715fd2c7\",\"content\":\"70ca861204466cee2c5f6cf14f5d5cf740f2a4aac5f62653a8a7a3abb5148461\"}}",
+      "{\"name\":\"MLOps LLMOps\",\"start\":\"2099-01-07\",\"duration\":\"28 horas\",\"description_long\":null,\"mode\":null,\"price_pen\":null,\"price_status\":\"consultar\"}",
+      "{\"name\":\"MLOps LLMOps\",\"start\":\"2099-01-07\",\"duration\":\"28 horas\",\"description_long\":null,\"mode\":null,\"price_pen\":null,\"price_status\":\"consultar\",\"course\":\"00000000-0000-4000-8000-000000000003\",\"category\":\"00000000-0000-4000-8000-000000000002\",\"category_name\":\"Ensayo\",\"edition\":\"3\",\"slug\":\"ensayo-2\",\"zone\":\"America/Lima\",\"authority\":\"Ensayo\",\"course_type\":\"course\"}"
+    ],
+    "extractor": "dfa325fb58e248d5538654a71e9fd0a1e994e429d35ea7fc8b1ae903d1d66734",
+    "dmc": {
+      "version": "dmc-v1",
+      "url": "https://dmc.pe/producto/curso-mlops-llmops",
+      "name": "MLOps LLMOps",
+      "start": "2099-01-07",
+      "duration": "28 horas",
+      "mode": null,
+      "description_long": null,
+      "course_type": "course",
+      "price_pen": null,
+      "price_status": "consultar",
+      "product": "f1bb39546c99a6927af52846a429bdfd2b28656915323b545bb6d703652235d3",
+      "offer": "6f3dcdafae15f9fffc659cda57c196fba36fc21f92e6836bdd92cfce715fd2c7",
+      "content": "70ca861204466cee2c5f6cf14f5d5cf740f2a4aac5f62653a8a7a3abb5148461"
+    }
+  }
+]

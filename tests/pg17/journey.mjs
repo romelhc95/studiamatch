@@ -5,7 +5,7 @@ import {providers} from '../../scripts/certificacion/providers.mjs';
 import {custody} from '../../scripts/certificacion/custody.mjs';
 import {invitations,reserveOwner} from '../../scripts/certificacion/invitations.mjs';
 import {randomUUID,randomBytes,createHmac} from 'node:crypto';
-import {once} from 'node:events';
+import {once as onClose} from 'node:events';
 import {createInterface} from 'node:readline';
 import {spawn,execFileSync} from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -45,7 +45,7 @@ async function race(first,second){
     const p=spawn('/usr/lib/postgresql/17/bin/psql',['-X','-w','-qAt','-d','replay_lab','-U','supabase_admin',
       '-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate'],{timeout:15000,stdio:['pipe','pipe','pipe']});
     const lines=createInterface({input:p.stdout})[Symbol.asyncIterator]();
-    const closed=once(p,'close');
+    const closed=onClose(p,'close');
     let stale=false;
     p.stderr.on('data',buf=>{if(buf.includes('P0002'))stale=true;});
     p.stdin.write('BEGIN;SET LOCAL ROLE sm_cert_panel;SELECT pg_backend_pid();\n');
@@ -70,15 +70,10 @@ async function race(first,second){
     assert(y.stale());
   }finally{for(const c of [x,y])if(c.p.exitCode===null)c.p.kill();}
 }
-export async function journey({id,secondPair,actor,digest,operator,approver,sql,sha,cuts}){
-  const flow=flowPort(as('flow')),auth=approvalPort(as('approve')),panel=panelPort(as('panel'));
-  const origin='https://ejemplo.invalid';
-  const context=await flow.context(id);
-  const job=station=>({job:randomUUID(),station,actor:operator,institution:id,pair:digest,url:context.seeds[0]});
+export function signedPanel(fixture,sha,session){
   fixture(`INSERT INTO admin_privado.signing_keys VALUES ('lab','${project}','${key}',now()-interval '1 minute',now()+interval '1 hour')`);
-  const original=actor;
-  let expected='admin', verified=now()-2;
   function authorize(aal='aal2'){
+    const {actor,expected,verified}=session();
     const issued=now(),nonce=randomUUID();
     const fields=[project,'POST','admin_signed_rpc'];
     const suffix=[actor,issued,nonce,'lab'];
@@ -95,56 +90,103 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
     return sha(message);
   }
   const signed=(operation,args,level)=>{
-    const body=JSON.stringify({project,actor,keyId:'lab',id:randomUUID(),roleProof:authorize(level),operation,args});
+    const body=JSON.stringify({project,actor:session().actor,keyId:'lab',id:randomUUID(),roleProof:authorize(level),operation,args});
     return [body,sign('studiamatch-panel-v1\n'+body)];
   };
+  return {authorize,signed};
+}
+export async function journey({id,secondPair,actor,digest,operator,approver,sql,sha,cuts}){
+  const flow=flowPort(as('flow')),auth=approvalPort(as('approve')),panel=panelPort(as('panel'));
+  const origin='https://ejemplo.invalid';
+  const context=await flow.context(id);
+  const job=station=>({job:randomUUID(),station,actor:operator,institution:id,pair:digest,url:context.seeds[0]});
+  const original=actor;
+  let expected='admin', verified=now()-2;
+  const {authorize,signed}=signedPanel(fixture,sha,()=>({actor,expected,verified}));
   const call=(...args)=>panel.command(...signed(...args));
   const schedule=(paused,minute=null,station='FG1')=>call('settings',{action:'schedule',station,paused,minute,reason:'Horario de ensayo'});
   const lima=()=>Number(sql("SELECT (extract(hour FROM t)*60+extract(minute FROM t))::int FROM (SELECT now() AT TIME ZONE 'America/Lima' t) x"));
-  const secret=randomBytes(32).toString('hex');
-  const mini='gpt-4.1-mini',nano='gpt-4.1-nano';
+  const secret='sk-'+randomBytes(32).toString('hex'),groqKey='gsk_'+randomBytes(32).toString('hex');
+  const mini='gpt-4.1-mini',nano='gpt-4.1-nano',oss='gpt-oss-20b';
   const large='llama-3.3-70b-instruct-fp8-fast',small='llama-3.1-8b-instruct';
-  const used=[], answer={duration:'4 horas',mode:null};
-  const engines=providers({CERT_OPENAI_ENABLED:'1',CERT_WORKERS_AI_ENABLED:'1',AI:{async run(model,input){
-    assert.equal(model,'@cf/meta/'+small);
-    assert(!JSON.stringify(input).includes(secret));used.push('cloudflare');
-    return {response:answer};
-  }}},async(url,{body,headers})=>{
-    assert(headers.Authorization==='Bearer '+secret && !JSON.stringify(body).includes(secret));
-    assert.equal(JSON.parse(body).model,nano);used.push('openai');
-    return Response.json({status:'completed',output:[{type:'message',role:'assistant',status:'completed',
+  const used=[],answer={duration:'4 horas',mode:null};
+  let rejectOpenAI=false,badMistral=false;
+  const ms='mistral-small-latest',gem='gemini-2.5-flash';
+  const mkey=randomBytes(16).toString('hex'),gkey='AIza'+randomBytes(16).toString('hex');
+  const engines=providers({CERT_GOOGLE_ENABLED:'1',CERT_MISTRAL_ENABLED:'1',CERT_OPENAI_ENABLED:'1',CERT_GROQ_ENABLED:'1',CERT_WORKERS_AI_ENABLED:'1',AI:{
+    async models(){return [large,small].map(name=>({name:'@cf/meta/'+name}));},
+    async run(model,input){
+      assert.equal(model,'@cf/meta/'+small);
+      assert(!JSON.stringify(input).includes(secret));used.push('cloudflare');
+      return {response:answer};
+    }}},async(url,{method,body,headers})=>{
+    for(const [name,base,model,token] of [['google','https://generativelanguage.googleapis.com/v1beta/openai',gem,gkey],
+        ['mistral','https://api.mistral.ai/v1',ms,mkey]]){
+      if(!url.startsWith(base+'/'))continue;
+      assert(headers.Authorization==='Bearer '+token);
+      if(method==='GET')return Response.json({data:[{id:model,capabilities:{completion_chat:true}}]});
+      assert(url===base+'/chat/completions' && JSON.parse(body).model===model && !body.includes(token));
+      used.push(name);
+      const content=JSON.stringify(badMistral && name==='mistral'?{duration:'3 días',mode:null}:answer);
+      return Response.json({model,choices:[{finish_reason:'stop',message:{role:'assistant',content}}]});
+    }
+    const groq=url.startsWith('https://api.groq.com/');
+    if(method==='GET')return Response.json({data:(groq?['openai/'+oss]:[mini,nano]).map(id=>({id}))});
+    assert(headers.Authorization==='Bearer '+(groq?groqKey:secret) && !body.includes(secret) && !body.includes(groqKey));
+    assert.equal(JSON.parse(body).model,groq?'openai/'+oss:nano);
+    used.push(groq?'groq':'openai');
+    if(groq || rejectOpenAI)return new Response(null,{status:429});
+    return Response.json({model:nano,status:'completed',output:[{type:'message',role:'assistant',status:'completed',
       content:[{type:'output_text',text:JSON.stringify(answer)}]}]});
   });
   const vault=custody(randomBytes(32),engines);
-  const settings=sealed=>({action:'engine',station:'FG2',sealed,reason:'Cambio acotado de prueba'});
-  const choose=async (name,model,key)=>{
-    const form=new URLSearchParams({move:'control:'+name,reason:'Selección en laboratorio'});
+  const overview=()=>call('manage',{action:'overview'});
+  const fg2=controls=>controls.flows.find(f=>f.station==='FG2');
+  let generation=fg2(await overview()).generation;
+  const settings=sealed=>({action:'engine',station:'FG2',generation,reason:'Cambio acotado de prueba',
+    ...sealed?{change:'put',slot:0,provider:sealed.provider,sealed}:{change:'rules'}});
+  const choose=async (name,model,key,index)=>{
+    let previous={controls:await overview()};
+    const op=name.includes(':')||name==='rules'?name:'put:'+name;
+    if(model){
+      const {chain}=fg2(previous.controls),pos=chain.findIndex(x=>x.provider===name);
+      const slot=index??(pos===-1?chain.length:pos);
+      const entries=['openai','groq','cloudflare-workers-ai','google','mistral'].map(id=>({id,name:id}));
+      const directory=async()=>({source:'index',enabled:['openai','groq','cloudflare','google','mistral'],entries});
+      const start=new URLSearchParams({move:'control:directory',slot});
+      previous=(await controlPage({form:start,previous},call,{directory})).state;
+      const search=new URLSearchParams({move:'control:search',query:name});
+      previous=(await controlPage({form:search,previous},call,{})).state;
+      const pick=new URLSearchParams({move:'control:select:'+slot,provider:name});
+      previous=(await controlPage({form:pick,previous},call,vault)).state;
+      const form=new URLSearchParams({move:'control:catalog:'+name,...key?{key}:{}});
+      previous=(await controlPage({form,previous},call,vault)).state;
+    }
+    const form=new URLSearchParams({move:'control:'+op,reason:'Selección en laboratorio'});
     if(model)form.set('model',model);
-    if(key)form.set('key',key);
-    const {view}=await controlPage({form,previous:{controls:{}}},(op,args)=>call(op,args),vault);
+    const {view}=await controlPage({form,previous},(op,args)=>call(op,args),vault);
     assert.equal(view.status,'ok');
-    assert(!JSON.stringify(view).includes(secret));
-    const item=view.controls.flows.find(f=>f.station==='FG2');
-    assert.equal(item.provider,name==='rules'?null:name);
-    assert.equal(item.model,model??null);
-    const setting='engine/'+(name==='rules'?name:name+'/'+item.model);
+    const item=fg2(view.controls);
+    generation=item.generation;
+    if(model)assert.equal(item.chain.find(p=>p.provider===name).model,model);
+    if(name==='rules')assert.deepEqual(item.chain,[]);
+    const setting='engine/'+op.replace(':','/')+' → '+(item.chain.map(p=>p.provider+'/'+p.model).join(' > ')||'rules');
     const event=JSON.parse(sql("SELECT detail::text FROM admin_privado.access_audit WHERE event='portal' AND detail->>'action'='setting' ORDER BY recorded_at DESC LIMIT 1"));
     assert(event.setting===setting && event.reason==='Selección en laboratorio' && event.station==='FG2');
-    assert(!JSON.stringify(event).includes(secret));
+    for(const marker of ['cipher',secret,gkey,mkey,groqKey])assert(!JSON.stringify({view,event}).includes(marker));
+    return item.chain.map(p=>p.provider);
   };
   await assert.rejects(call('settings',settings(null),'aal1'));
   await assert.rejects(call('settings',settings({provider:'otro',model:'otro'})));
   const envelope=vault.seal('openai',mini,secret);
   for(const invalid of [{provider:'cloudflare',model:large,cipher:'abcd'},
       {provider:'cloudflare',model:nano},{provider:'cloudflare',model:'@cf/meta/'+small},
-      {provider:'cloudflare'},{...envelope,model:small},{...envelope,model:undefined}]){
+      {provider:'cloudflare'},{...envelope,model:small},{...envelope,model:undefined},
+      {...envelope,provider:'groq'},{...envelope,key:'extra'}]){
     await assert.rejects(call('settings',settings(invalid)));
   }
-  await choose('openai',mini,randomBytes(32).toString('hex'));
-  await choose('rules');
-  await choose('cloudflare',large);
-  await choose('openai',mini,randomBytes(32).toString('hex'));
-  await choose('openai',nano,secret);
+  await assert.rejects(call('settings',{...settings(envelope),sealed:[envelope,envelope]}));
+  await assert.rejects(call('settings',{...settings(envelope),provider:'groq'}));
   // Evidencia del único banco aislado. Antes de informar, enlazar el recibo persistido
   // con la estación, lote, intento y resultado de esta ejecución.
   function receipt(order,status,join,where){
@@ -193,6 +235,68 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
   const capture={...job('FG2'),source:proposal,url:candidates[0]};
   const harvester=courseReader({course,category,category_name:'Ensayo',edition:'1',slug:'curso',institution:id,
     topic:page.about,url:capture.url,zone:'America/Lima',authority:'Ensayo'});
+  // Cada variante usa una transacción desechable independiente. Solo las opciones
+  // firmadas del Panel persisten entre variantes, no la admisión ni la captura.
+  async function exercise(order,expected,results){
+    const p=spawn('/usr/lib/postgresql/17/bin/psql',['-X','-w','-qAt','-d','replay_lab','-U','supabase_admin',
+      '-v','ON_ERROR_STOP=1','-v','VERBOSITY=sqlstate'],{timeout:15000,stdio:['pipe','pipe','pipe']});
+    const lines=createInterface({input:p.stdout})[Symbol.asyncIterator](),closed=onClose(p,'close');
+    const query=async statement=>{
+      p.stdin.write(statement+';\n');
+      const line=await lines.next();
+      assert.equal(line.done,false);
+      return line.value;
+    };
+    const connection=role=>({project,version,async query(statement,params){
+      const input=statement.replace(/\$(\d+)/g,(_,n)=>literal(params[Number(n)-1]));
+      const json=await query('SET LOCAL ROLE sm_cert_'+role+'; SELECT to_json(value) FROM ('+input+') q');
+      return {rows:[{value:JSON.parse(json)}]};
+    }});
+    try{
+      p.stdin.write('BEGIN;\n');
+      const response=await runStation(flowPort(connection('flow')),{...capture,job:randomUUID()},
+        {harvester,enrich:vault.enrich,approveRun:approvalPort(connection('approve')).admit,read:url=>{
+          const r=new Response(html(page));Object.defineProperty(r,'url',{value:url});return r;
+        }});
+      assert.equal(response.course,course);
+      assert.deepEqual(used.splice(0),order);
+      const trace=JSON.parse(await query("SET LOCAL ROLE NONE; SELECT field_sources->'inference' FROM catalogo_privado.stage_result WHERE stage='classified'"));
+      assert.equal(trace.provider,expected);
+      assert.equal(trace.duration,true);
+      if(results)assert.deepEqual(trace.attempts.map(x=>x.result),results);
+    }finally{p.stdin.end('ROLLBACK;\n');assert.equal((await closed)[0],0);}
+    assert.equal(fixture('SELECT count(*) FROM catalogo_privado.stage_result'),'0');
+  }
+  await schedule(false,null,'FG2');
+  assert.deepEqual(await choose('mistral',ms,mkey),['mistral']);
+  await exercise(['mistral'],'mistral',['confirmed']);
+  await choose('groq',oss,groqKey);
+  await choose('up:groq');
+  await exercise(['groq','mistral'],'mistral',['rejected','confirmed']);
+  assert.deepEqual(await choose('google',gem,gkey),['groq','mistral','google']);
+  const current=fg2(await overview());
+  assert.deepEqual(current.chain.map(x=>x.provider),['groq','mistral','google']);
+  await assert.rejects(call('settings',{...settings(envelope),slot:3}));
+  await assert.rejects(call('settings',{...settings(vault.seal('groq',oss,groqKey)),slot:1}));
+  badMistral=true;
+  await exercise(['groq','mistral','google'],'google',['rejected','unusable','confirmed']);
+  assert.deepEqual(await choose('remove:mistral'),['groq','google']);
+  assert.deepEqual(await choose('mistral',ms,mkey,0),['mistral','google']);
+  await choose('rules');
+  console.log('011 prioridad libre, uno, dos y tres sin OpenAI ni Workers AI, ROLLBACK de cada admisión');
+  generation=fg2(await overview()).generation;
+  const stale=settings(null);
+  await choose('openai',mini,'sk-'+randomBytes(32).toString('hex'));
+  await assert.rejects(call('settings',stale));
+  await choose('rules');
+  await choose('cloudflare',large);
+  await choose('openai',mini,'sk-'+randomBytes(32).toString('hex'));
+  assert.deepEqual(await choose('openai',nano,secret),['cloudflare','openai']);
+  assert.deepEqual(await choose('remove:cloudflare'),['openai']);
+  await choose('groq',oss,groqKey);
+  assert.deepEqual(await choose('up:groq'),['groq','openai']);
+  assert.deepEqual(await choose('down:groq'),['openai','groq']);
+  assert.deepEqual(await choose('up:groq'),['groq','openai']);
   async function openSlot(order,handlers){
     const {station}=order, before=reads;
     await schedule(true,null,station);
@@ -212,13 +316,23 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
     console.log('007',order.station,'pausa, fuera de horario y ventana única tras reanudar');
   }
   const scheduledCapture=await openSlot(capture,{...tx(),harvester});
-  const stored=await runStation(flow,scheduledCapture,{...tx(),harvester,async enrich(config,request){
+  const checkedFlow={...flow,async record(payload){
+    const [first,last]=payload.inference.attempts;
+    for(const attempts of [undefined,[],[last],[first,first],[last,first],
+      [{...first,result:'uncertain'},last],[first,{...last,model:mini}],[first,{...last,result:'rejected'}]]){
+      await assert.rejects(flow.record({...payload,inference:{...payload.inference,attempts}}));
+    }
+    assert.equal(sql('SELECT count(*) FROM catalogo_privado.stage_result'),'0');
+    return flow.record(payload);
+  }};
+  const stored=await runStation(checkedFlow,scheduledCapture,{...tx(),harvester,async enrich(config,request){
+    generation=fg2(await overview()).generation;
     await assert.rejects(call('settings',settings(null)));
     return vault.enrich(config,request);
   }});
   await checkSlot(scheduledCapture,{...tx(),harvester});
   assert.equal(stored.course,course);
-  assert.deepEqual(used,['openai']);
+  assert.deepEqual(used,['groq','openai']);
   assert.equal(sql("SELECT field_sources->'inference'->>'provider' FROM catalogo_privado.stage_result WHERE stage='classified'"),'openai');
   assert.equal(sql("SELECT duration FROM catalogo_privado.courses"),'4 horas');
   console.log('007 HTML JSON-LD, proveedor elegido, clave sustituida en custodia aislada, extracto acreditado');
@@ -330,6 +444,7 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
     verified=now();
   };
   await fresh();
+  generation=fg2(await overview()).generation;
   actor=second;expected='user';
   await assert.rejects(call('contacts',{}));
   await assert.rejects(manage('overview'));
@@ -583,10 +698,13 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
   const reader=courseReader({course:sibling,category,category_name:'Ensayo',edition:'2',slug:'otra',institution,
     topic:page.about,url:otherPage.url,zone:'America/Lima',authority:'Ensayo'});
   await choose('cloudflare',large);
-  await choose('cloudflare',small);
+  assert.deepEqual(await choose('cloudflare',small),['groq','openai','cloudflare']);
+  rejectOpenAI=true;
   await runStation(flow,{...capture,job:randomUUID(),institution,pair,source:proposal2.proposal,url:otherPage.url},
     {...tx(),harvester:reader,read:fetchOther});
-  assert.deepEqual(used,['openai','cloudflare']);
+  assert.deepEqual(used,['groq','openai','groq','openai','cloudflare']);
+  assert.equal(sql("SELECT string_agg(jsonb_array_length(field_sources#>'{inference,attempts}')::text,',' ORDER BY 1+jsonb_array_length(field_sources#>'{inference,attempts}')) FROM catalogo_privado.stage_result WHERE stage='classified'"),'2,3');
+  console.log('011 cadena privada FG2, orden y reemplazo auditados, segundo y tercero efectivos, lote congelado');
   const models=sql("SELECT field_sources->'inference'->>'model' FROM catalogo_privado.stage_result WHERE stage='classified' ORDER BY 1");
   assert.equal(models,nano+'\n'+small);
   console.log('010 dos modelos por proveedor, rechazo de cruces y omisiones, elección auditada y efectiva en ambas capturas sintéticas');

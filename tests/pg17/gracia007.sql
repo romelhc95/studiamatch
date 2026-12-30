@@ -40,8 +40,8 @@ BEGIN
     INSERT INTO stage_result VALUES(cap,step,1,1,true,gen_random_uuid(),actor_id,NULL,t-interval '43 minutes',
       CASE WHEN step='classified' THEN cat END,step='classified',CASE WHEN step='classified' THEN '{"name":"source"}'::jsonb ELSE '{}' END);
   END LOOP;
-  INSERT INTO courses(id,institution_id,category_id,name,slug,url,created_at,updated_at)
-    VALUES(cid,inst,cat,'Prueba','gracia',address,t-interval '42 minutes',t-interval '42 minutes');
+  INSERT INTO courses(id,institution_id,category_id,name,slug,url,mode,duration,created_at,updated_at)
+    VALUES(cid,inst,cat,'Prueba','gracia',address,'Virtual','6 horas',t-interval '42 minutes',t-interval '42 minutes');
   INSERT INTO course_state VALUES(cid,inst,address,cap,1,1,true,'complete','{}','{}',actor_id,gen_random_uuid(),'clasificado');
   INSERT INTO edition VALUES(1,cid,current_date+45,'America/Lima','Calendario de ensayo');
   INSERT INTO revision(course_id,edition_id,revision_no,actor,request_id,reason,recorded_at)
@@ -92,6 +92,15 @@ BEGIN
     OR NOT EXISTS(SELECT FROM editorial_log WHERE request_id=(result->>'round')::uuid AND action='source_down')
     OR NOT EXISTS(SELECT FROM flow_receipt WHERE round_id=(result->>'round')::uuid)
     OR live_edition(approved) IS NOT NULL THEN RAISE EXCEPTION 'Falta baja'; END IF;
+  -- Tras la baja ni una nueva ronda ni una recaptura pueden resucitar la fuente.
+  FOR i IN 1..2 LOOP
+    BEGIN
+      PERFORM admit_station(task||jsonb_build_object('station',CASE WHEN i=1 THEN 'FG3' ELSE 'FG2' END,'job',gen_random_uuid()));
+      RAISE EXCEPTION 'Admisión tras baja';
+    EXCEPTION WHEN raise_exception THEN
+      IF SQLERRM<>'Sin permiso para la ficha' THEN RAISE; END IF;
+    END;
+  END LOOP;
 END $$;
 SELECT current_setting('sm.test_both') UNION ALL SELECT current_setting('sm.test_one');
 ROLLBACK;

@@ -1,5 +1,7 @@
 # Harvester de certificación · 010
 
+Para el esquema actual consultar [perfiles, autorización y lectura de 011](calidad-011.md). El transporte sigue en 008.
+
 [Operación y doble aprobación](operacion-007.md) · [Servicios privados](servicios-007.md) · [Prueba de DMC](piloto-dmc.md)
 
 ## Antes de autorizar una lectura

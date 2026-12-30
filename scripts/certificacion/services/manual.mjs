@@ -49,6 +49,8 @@ export class Manual extends WorkflowEntrypoint {
           || (direct.has(env.CERT_ORIGIN) && stops.has(r.blocked))))
           return {state:'BLOCKED',job:order.job,reason:r.blocked};
         requireValid(Number.isInteger(r.status) && r.status>=100 && r.status<=599);
+        if(order.extractor && r.status===200 && ['date','identity','classification','evidence','schedule'].includes(r.blocked))
+          return {state:'BLOCKED',job:r.job,reason:r.blocked};
         const base={job:r.job,status:r.status};
         if(order.station==='FG3'){
           requireValid(uuid(r.round) && typeof r.down==='boolean');

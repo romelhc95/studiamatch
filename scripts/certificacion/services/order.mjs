@@ -1,3 +1,4 @@
+import {extractorPin} from '../course.mjs';
 import {direct} from '../direct.mjs';
 // Una autorización externa fija todos los bytes, incluyendo clasificación o evidencia.
 // La admisión PG de un job es de uso único, incluso si falla el GET posterior.
@@ -22,6 +23,11 @@ export function instruction(env,raw,kind){
     if(direct.has(host.origin)){
       check(order.url===direct.get(host.origin));
       if(order.station==='FG2')check(item.rule?.url===order.url && item.rule.institution===order.institution);
+    }
+    if(item.rule?.reader || order.extractor!==undefined){
+      check(['FG1','FG2'].includes(order.station) && item.rule?.reader &&
+        item.rule.institution===order.institution && new URL(item.rule.url).origin===host.origin &&
+        (order.station==='FG1'||item.rule.url===order.url) && order.extractor===extractorPin(item.rule));
     }
     const u=new URL(order.url);
     check(u.href===order.url && u.origin===host.origin && !u.username && !u.password && !u.hash && !u.search

@@ -13,40 +13,58 @@ export function editions(connection,limit,raw,pin){
   const site=sitePort(connection,limit);
   check(typeof raw==='string' && hash(raw)===pin);
   const policy=JSON.parse(raw);
-  const {institution,pair,origin,since,until}=policy;
-  check(JSON.stringify(policy)===raw && Object.keys(policy).sort().join(',')==='institution,mode,origin,pair,project,since,until'
-    && policy.project===connection.project && policy.mode==='approved-editions-v1'
-    && typeof institution==='string' && /^[0-9a-f-]{36}$/.test(institution) && /^[a-f0-9]{64}$/.test(pair)
-    && new URL(origin).origin===origin && origin.startsWith('https://') && Number.isSafeInteger(since) && Number.isSafeInteger(until));
+  check(JSON.stringify(policy)===raw && policy.project===connection.project);
+  const multi=policy.mode==='approved-editions-v2';
+  const origins=multi?policy.origins:[policy];
+  check(multi ? Object.keys(policy).sort().join(',')==='mode,origins,project' : policy.mode==='approved-editions-v1');
+  check(Array.isArray(origins) && origins.length>=1 && origins.length<=3);
+  for(const grant of origins){
+    const {institution,pair,origin,since,until}=grant;
+    check(Object.keys(grant).sort().join(',')===(multi?'institution,origin,pair,since,type,until':'institution,mode,origin,pair,project,since,until')
+      && (!multi || ['traditional_ssr','spa_js_heavy','ecommerce'].includes(grant.type))
+      && typeof institution==='string' && /^[0-9a-f-]{36}$/.test(institution) && /^[a-f0-9]{64}$/.test(pair)
+      && new URL(origin).origin===origin && origin.startsWith('https://')
+      && Number.isSafeInteger(since) && Number.isSafeInteger(until) && since<until);
+  }
+  for(const k of ['institution','origin','type','pair'])check(new Set(origins.map(g=>g[k])).size===origins.length);
   async function current(expected){
-    check(expected===pin && since<=Date.now() && Date.now()<until);
-    const cut=await site.cut(institution,pair);
-    const time=Date.now();
-    check(cut.origin===origin && /^[1-9]\d*$/.test(cut.generation) && Array.isArray(cut.rows) && cut.rows.length<=1000);
+    check(expected===pin);
+    const now=Date.now();
+    const valid=origins.filter(g=>g.since<=now && now<g.until);
+    check(valid.length);
     const offers=new Map(),rows=[];
-    let deadline=until;
-    for(const row of cut.rows){
-      const {binding:b,projection}=row;
-      const [c,i,k]=projection;
-      check(Object.keys(c).length===keys.length && keys.every(key=>Object.hasOwn(c,key)) && c.id===b.id &&
-        c.institution_id===institution && i.id===institution && c.category_id===k.id && c.url===b.url &&
-        new URL(c.url).origin===origin && c.start_date===b.start && validStart(b.start,b.zone,time) &&
-        Number.isSafeInteger(b.revision) && b.revision>0 && validApproval(b,time));
-      const g={...b,sha256:fingerprint(projection)};
-      const checked=await readApprovals([g],async()=>[row],fingerprint,time);
-      const end=Math.min(until,checked.get(c.id).until);
-      const proof=fingerprint(g);
-      const day=new Intl.DateTimeFormat('sv-SE',{timeZone:b.zone}).format(time);
-      check(!offers.has(proof) && time<end);
-      offers.set(proof,{binding:{approval:b.decision.approval,round:b.initial.round,course:b.id,
-        edition:b.edition,revision:b.revision,digest:b.decision.digest},deadline:end});
-      deadline=Math.min(deadline,end);
-      rows.push(JSON.stringify({course:displayCourse(c),edition:b.edition,revision:String(b.revision),proof,
-        institution:[i.id,i.name,i.slug,null,null,null],category:[k.id,k.name],open:null,openUntil:null,
-        sponsor:null,sponsorUntil:null,priority:0,today:day,until:end}));
+    let generation;
+    let deadline=Math.min(...origins.filter(g=>g.since>now).map(g=>g.since),...valid.map(g=>g.until));
+    for(const {institution,pair,origin,type,until} of valid){
+      const cut=await site.cut(institution,pair);
+      const time=Date.now();
+      generation??=cut.generation;
+      check(cut.origin===origin && (!multi || cut.type===type) && /^[1-9]\d*$/.test(cut.generation) &&
+        cut.generation===generation && Array.isArray(cut.rows) && cut.rows.length<=1000);
+      for(const row of cut.rows){
+        const {binding:b,projection}=row;
+        const [c,i,k]=projection;
+        check(Object.keys(c).length===keys.length && keys.every(key=>Object.hasOwn(c,key)) && c.id===b.id &&
+          c.institution_id===institution && i.id===institution && c.category_id===k.id && c.url===b.url &&
+          new URL(c.url).origin===origin && c.start_date===b.start && validStart(b.start,b.zone,time) &&
+          Number.isSafeInteger(b.revision) && b.revision>0 && validApproval(b,time));
+        const g={...b,sha256:fingerprint(projection)};
+        const checked=await readApprovals([g],async()=>[row],fingerprint,time);
+        const end=Math.min(until,checked.get(c.id).until);
+        const proof=fingerprint(g);
+        const day=new Intl.DateTimeFormat('sv-SE',{timeZone:b.zone}).format(time);
+        check(!offers.has(proof) && time<end);
+        offers.set(proof,{binding:{approval:b.decision.approval,round:b.initial.round,course:b.id,
+          edition:b.edition,revision:b.revision,digest:b.decision.digest},deadline:end});
+        deadline=Math.min(deadline,end);
+        rows.push(JSON.stringify({course:displayCourse(c),edition:b.edition,revision:String(b.revision),proof,
+          institution:[i.id,i.name,i.slug,null,null,null],category:[k.id,k.name],open:null,openUntil:null,
+          sponsor:null,sponsorUntil:null,priority:0,today:day,until:end}));
+      }
     }
-    check(since<=time && Date.now()<deadline);
-    return {generation:cut.generation,time,until:deadline,rows,offers};
+    const time=Date.now();
+    check(time<deadline);
+    return {generation,time,until:deadline,rows,offers};
   }
   return {
     async page(offset,expected){

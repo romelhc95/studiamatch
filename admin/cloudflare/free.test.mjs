@@ -2489,6 +2489,9 @@ test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async
     async command(body){
       const q=JSON.parse(body);ops.push(q.operation);
       if(q.operation==='identity')return {alias:'Alba Norte · SM-1234567890'};
+      if(q.operation===facets)return {...answer(db,facets,{})[0],issues:[
+        {institution:'Norte',reason:'date',source:'https://ensayo.invalid/inicio'},
+        {institution:'Sur',reason:'identity',source:'https://ensayo.invalid/?privado=omitido'}]};
       if(q.operation===pendingRpc)return db.courses.slice(0,21);
       return answer(db,q.operation,q.args)[0];
     }
@@ -2498,16 +2501,19 @@ test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async
   const {cookie}=await enter(f.send);
   const view=await page(await get(f.send,cookie),cookie);
   assert.deepEqual(ops,['identity',facets,pendingRpc,count]);
+  assert.match(view.html,/Norte · Revisa fecha de inicio.*href="https:\/\/ensayo.invalid\/inicio"/);
+  assert.match(view.html,/Sur · Revisa identidad de la ficha.*Fuente original sin verificar/);
+  assert(!view.html.includes('privado=omitido'));
   assert.match(view.html,/Curso de ensayo 1/);
   assert.match(view.html,/Rol activo · Usuario/);
   assert.match(view.html,/Alba Norte · SM-1234567890.*a@example.invalid/s);
-  assert.doesNotMatch(view.html,/Administrar portal|control:open|Solicitudes de información|Revisar retiro/);
+  assert.doesNotMatch(view.html,/Administrar portal|control:open|Solicitudes de información|Revisar retiro|Harvester|control:directory/);
 });
 
 import {formPage} from './access-forms.mjs';
 test('007 enlace de ficha al inicio, cambios y decisión separados, sin enlaces no verificados',async()=>{
   const source='https://ensayo.invalid/ficha/';
-  const draft={mode:'edit',institution:'Ensayo',values:{name:'Título'},version:4,revision:3,
+  const draft={mode:'edit',institution:'Ensayo',missing:['mode','duration'],values:{name:'Título'},version:4,revision:3,
     changes:[{field:'name',before:'Texto previo',after:'Texto nuevo',author:'SM-123',role:'user',revision:3,at:'fecha',recent:true}],
     lastDecision:{author:'SM-321',action:'approve',revision:2,role:'admin',reason:'Razón diferente',at:'anterior'}};
   const view=source=>formPage('logout','a'.repeat(64),'user','Certificación',null,false,
@@ -2516,6 +2522,7 @@ test('007 enlace de ficha al inicio, cambios y decisión separados, sin enlaces 
   assert.match(html,/target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https:\/\/ensayo.invalid\/ficha\/"/);
   assert.ok(html.includes('Fuente original · '+source+'</a>'));
   assert(html.indexOf('Fuente original')<html.indexOf('name="name"'));
+  assert.match(html,/Revisión necesaria · Modalidad, Duración/);
   assert.match(html,/Revisión 3/);
   assert.match(html,/Texto previo → Texto nuevo.*SM-123 · user/s);
   assert.match(html,/SM-321 · admin.*Razón diferente/s);
@@ -2567,4 +2574,69 @@ test('007 administración con CSRF rota la vista, reserva antes de enviar y no r
   assert.doesNotMatch(after.html,/alta@example.invalid|Operación confirmada/);
   assert.equal((await send()).status,409);
   assert.deepEqual(log,['reserva','envío']);
+});
+
+test('011 catálogo privado de un uso en el panel MFA. Elegir, guardar sin clave y rechazar formulario repetido',async t=>{
+  const db=dataset(),calls=[];
+  const provider='groq',model='gpt-oss-20b',key='gsk_'+crypto.randomUUID();
+  const envelope={provider,model,cipher:'a'.repeat(64),tag:'b'.repeat(32),iv:'c'.repeat(24)};
+  const flow={station:'FG2',configured:false,generation:'0',chain:[]};
+  const service=boundPanel({CERT_PANEL_VERSION:'20261229032727',CERT_CUSTODY:{async directory(refresh){
+    return refresh?{source:'index',entries:[{name:'Groq',id:'groq'},{name:'Otra',id:'otra'}],enabled:['groq']}:
+      {source:'local',enabled:['groq']};
+  },async catalog(name,supplied){
+    assert(name===provider && supplied===key);calls.push('consulta');return [envelope];
+  }},CERT_PANEL:{
+    render:async()=>assert.fail(),
+    async command(body){
+      assert(!body.includes(key));
+      const q=JSON.parse(body);
+      if(q.operation==='identity')return {alias:'Admin · SM-1234567890'};
+      if(q.operation===pendingRpc)return db.courses.slice(0,21);
+      if(q.operation==='contacts')return [];
+      if(q.operation==='manage')return {members:[],audit:[],pending:[],flows:[{...flow}]};
+      if(q.operation==='settings'){
+        assert.equal(q.args.change,'put');assert.deepEqual(q.args.sealed,envelope);
+        assert.equal(q.args.generation,'0');
+        calls.push('cambio');Object.assign(flow,{generation:'1',configured:true,chain:[{provider,model}]});
+        return {committed:true,event:crypto.randomUUID()};
+      }
+      return answer(db,q.operation,q.args)[0];
+    }
+  }});
+  const f=direct(t,certificationTarget,{...service,decisions:async()=>assert.fail()});
+  const {cookie}=await enter(f.send);
+  const post=(page,action,fields={})=>{
+    const view=page.html.match(/name="view" value="([a-f0-9]{64})"/)[1];
+    const request=new Request(origin+'/admin/',{method:'POST',headers:{origin,cookie,'CF-Connecting-IP':ip},
+      body:new URLSearchParams({view,move:'control:'+action,...fields})});
+    Object.defineProperty(request,'cf',{value:{colo:'LAB'}});
+    return f.send(request);
+  };
+  const first=await page(await get(f.send,cookie),cookie);
+  const controls=await page(await post(first,'open'),cookie);
+  assert.doesNotMatch(controls.html,/name="key"/);
+  const directory=await page(await post(controls,'directory',{slot:'0'}),cookie);
+  assert.match(directory.html,/Sin integración revisada/);
+  const results=await page(await post(directory,'search',{query:'GrOq'}),cookie);
+  assert.match(results.html,/1 de 2 en el directorio/);
+  assert.doesNotMatch(results.html,/name="key"|name="model"/);
+  const selected=await page(await post(results,'select:0',{provider}),cookie);
+  assert.match(selected.html,/Clave API de Groq/);
+  assert.match(selected.html,/Validar clave y consultar modelos/);
+  const lookup=()=>post(selected,'catalog:groq',{key});
+  const offer=await page(await lookup(),cookie);
+  assert.match(offer.html,/openai\/gpt-oss-20b/);
+  assert.doesNotMatch(offer.html,/gpt-oss-120b/);
+  assert.equal((await lookup()).status,409);
+  const save=()=>post(offer,'put:groq',{model,reason:'Selección de prueba'});
+  const saved=await page(await save(),cookie);
+  assert.match(saved.html,/Operación confirmada/);
+  assert.match(saved.html,/Guardado para FG2 · Groq · openai\/gpt-oss-20b/);
+  assert.match(saved.html,/Desactivar Groq/);
+  assert.equal((await save()).status,409);
+  const reloaded=await page(await post(saved,'open'),cookie);
+  assert.match(reloaded.html,/Principal · Groq/);
+  for(const item of [controls,directory,selected,offer,saved,reloaded])assert(!item.html.includes(key)&&!item.html.includes(envelope.cipher));
+  assert.deepEqual(calls,['consulta','cambio']);
 });

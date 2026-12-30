@@ -44,7 +44,8 @@ export function boundPanel(env) {
     ttl:Number(env.CERT_INVITE_TTL),
     deadline:env.CERT_ENROL?.deadline ? ttl=>env.CERT_ENROL.deadline(ttl) : undefined,
     send:env.CERT_ENROL?.send ? (ticket,address)=>env.CERT_ENROL.send(ticket,address) : undefined,
-    seal:env.CERT_CUSTODY?.seal ? (provider,model,key)=>env.CERT_CUSTODY.seal(provider,model,key) : undefined,
+    directory:env.CERT_CUSTODY?.directory ? refresh=>env.CERT_CUSTODY.directory(refresh) : undefined,
+    catalog:env.CERT_CUSTODY?.catalog ? (provider,key)=>env.CERT_CUSTODY.catalog(provider,key) : undefined,
     command:(body,signature,context)=>service.command(body,signature,context),
     async privateDetail(display,controls){
       const marker=crypto.randomUUID();

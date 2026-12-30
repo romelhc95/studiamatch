@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "root": "main.curso",
+  "title": "header > h1",
+  "description": "section.resumen",
+  "facts": {
+    "start":{"path":"dl > dd.fecha","label":""},
+    "duration":{"path":"dl > dd.carga","label":""},
+    "mode":{"path":"dl > dd.formato","label":""}
+  },
+  "date":"dmy",
+  "schedule": {
+    "block":"aside.agenda",
+    "heading":"h2",
+    "label":"Encuentros",
+    "line":"ul > li",
+    "exception":null
+  }
+}

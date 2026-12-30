@@ -82,6 +82,20 @@ export const style = `
     .filters { grid-template-columns: 1.4fr 1fr 1.2fr 1fr; }
   }
   .filters label { min-width: 0; margin: 0; }
+  fieldset { min-width: 0; }
+  main:has(.harvester) { width: min(100%, 48rem); }
+  .harvester { margin: 1rem 0 2rem; }
+  .harvester fieldset { margin: 0; border: 1px solid #dbe2f0; border-radius: .8rem; padding: .75rem; }
+  .harvester legend { padding: 0 .3rem; color: #353ba0; font-weight: 650; }
+  .harvester .positions { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: .65rem; }
+  .harvester .find { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .5rem; align-items: end; }
+  .harvester .find > * { margin: 0; }
+  .harvester .secondary button { background: #eef0ff; color: #31379b; margin-bottom: 0; }
+  .harvester .secondary button:hover { background: #e0e4ff; }
+  .harvester .actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+  .harvester .actions button { flex: 1 1 10rem; }
+  .harvester summary { color: #333aa2; font-weight: 600; cursor: pointer; padding: .75rem 0; }
+  .harvester [hidden] { display: none; }
   select { width: 100%; margin-top: .35rem; border: 1px solid #8793ac; padding: .5rem; border-radius: .5rem;
     min-height: 3rem; color: inherit; background: white; font: inherit; }
   nav { display: flex; gap: .5rem; }
@@ -233,7 +247,7 @@ function render(title, label, content, status = 200, script = '') {
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
-    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-5BryNOk5iDia/LpHgb7osjhPqkAEOIDKb194dZ/X6wI='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-ty4Z1c3Rr7budzJxKJkU5G3fGa+gIw1BJEAOuJbxPD0='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
       + (script === checkLogin ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'"
         : script === checkTotp ? "; script-src 'sha256-n4FZkqq2KH2W3Lspgn5hODrse1BnKpoerxC/15hAKMQ='" : ""),
     'X-Robots-Tag': 'noindex, nofollow',
@@ -248,6 +262,14 @@ export function stalePage(label) {
 
 const states = { pending_review: 'Pendiente de revisión', draft: 'Borrador', published: 'Publicado' };
 const grades = { pending: 'Pendiente', complete: 'Completa', blocked: 'Bloqueada' };
+
+function reviewFields(missing) {
+  const names={name:'Nombre',institution_name:'Institución',url:'Fuente',slug:'Identificador',
+    category_name:'Categoría',mode:'Modalidad',duration:'Duración'};
+  if(!Array.isArray(missing) || !missing.length)return '';
+  const list=Object.keys(names).filter(k=>missing.includes(k)).map(k=>names[k]).join(', ');
+  return list ? '<p role="status"><strong>Revisión necesaria · '+list+'</strong><br>Falta un valor único y válido. Contrasta la fuente y justifica la corrección antes de publicar.</p>' : '';
+}
 
 function original(source) {
   try {
@@ -290,7 +312,7 @@ function draftPanel(queue, escape, button) {
   }).join('');
   const title = mode === 'preview' ? 'Vista previa del borrador' : 'Editar borrador';
   return `<section class="draft" aria-label="Borrador editorial">
-    ${mode==='edit'?original(queue.draft.source):''}
+    ${mode==='edit'?original(queue.draft.source)+reviewFields(queue.draft.missing):''}
     <h2>${title}</h2>
     <p>${escape(institution)} · Revisión ${escape(String(queue.draft.revision??version))}</p>
     ${saved && mode === 'saved' ? `<p role="status" tabindex="-1" autofocus><strong>Borrador guardado</strong> · Guardado por ti · ${escape(saved.replace('T',' ').replace('Z',' UTC'))}</p>` : ''}
@@ -385,6 +407,7 @@ function pendingReview(queue) {
       ${button('filter', 'Aplicar filtros')}
     </div>
     ${queue.restarted ? '<p role="status">La cola cambió. Volvimos a la primera página.</p>' : ''}
+    ${queue.issues?.length?'<h3>Sin edición acreditada</h3><ul>'+queue.issues.map(item=>'<li>'+escape(item.label)+' · '+original(item.source)+'</li>').join('')+'</ul>':''}
     <p><strong>Total · ${queue.total}</strong>${queue.total ? ` · Página ${queue.number} de ${Math.ceil(queue.total / 20)}` : ''}</p>
     ${queue.items.length ? `<ol start="${start}">${queue.items.map((item,i) =>
       `<li><strong>${escape(item.name)}</strong><br>${escape(item.institution)}<br>

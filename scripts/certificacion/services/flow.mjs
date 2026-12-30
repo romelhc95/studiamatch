@@ -13,7 +13,7 @@ export default class Flow extends WorkerEntrypoint {
     const {order,rule,grant}=instruction(env,raw,'run');
     const port=flowPort(database(env,'flow'));
     return runStation(port,order,{
-      discover,
+      discover:(body,ctx,url)=>discover(body,ctx,url,rule),
       harvester:order.station==='FG2'?courseReader(rule):undefined,
       verify:order.station==='FG3'?monitorFor(grant):undefined,
       approveRun:()=>env.CERT_APPROVER.admit(raw),

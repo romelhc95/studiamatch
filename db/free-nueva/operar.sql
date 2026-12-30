@@ -11,9 +11,12 @@ DECLARE
     current_database(),'catalogo_privado.institution_profiles'::regclass::oid::text),'UTF8')),'hex');
 BEGIN
   IF (raw IS JSON OBJECT WITH UNIQUE KEYS AND jsonb_typeof(q)='object'
-      AND q-ARRAY['id','action','target','operator','approver','institution','pair','origin','since','until','previous','site_type','extra_seed']='{}'::jsonb
+      AND q-ARRAY['id','action','target','operator','approver','institution','pair','origin','since','until','previous','site_type','extra_seed','extractor','auto_until']='{}'::jsonb
       AND NOT EXISTS(SELECT FROM jsonb_each(q) e WHERE jsonb_typeof(e.value)<>'string')
       AND q->>'site_type' IN ('ecommerce','spa_js_heavy','traditional_ssr')
+      AND (NOT q?'extractor' OR (turn_on AND q->>'extractor' ~ '^[0-9a-f]{64}$'))
+      AND (NOT q?'auto_until' OR (q?'extractor' AND q->>'auto_until' ~ '^[0-9]{10}$'
+        AND to_timestamp((q->>'auto_until')::bigint) BETWEEN until_at AND stamp+interval '7 days'))
       AND q->>'action' IN ('enable','disable') AND turn_on=NOT (q ? 'previous')
       AND q->>'id'=((q->>'id')::uuid)::text AND q->>'institution'=who::text
       AND q->>'target'=target AND target=current_setting('sm.expected_target',true)
@@ -61,9 +64,10 @@ BEGIN
   CREATE POLICY own_read ON institution_profiles FOR SELECT TO sm_catalog_owner USING(institution_id=current_setting('sm.pair_id')::uuid);
   CREATE POLICY own_change ON institutions FOR UPDATE TO sm_catalog_owner USING(id=current_setting('sm.pair_id')::uuid);
   CREATE POLICY own_change ON institution_profiles FOR UPDATE TO sm_catalog_owner USING(institution_id=current_setting('sm.pair_id')::uuid);
-  INSERT INTO pair_event(order_id,institution_id,active,origin,pair_hash,operator_hash,approver_hash,approval_hash,previous_id,site_type,extra_seed)
+  INSERT INTO pair_event(order_id,institution_id,active,origin,pair_hash,operator_hash,approver_hash,approval_hash,previous_id,site_type,extra_seed,extractor,auto_until)
     VALUES ((q->>'id')::uuid,who,turn_on,q->>'origin',decode(q->>'pair','hex'),decode(q->>'operator','hex'),
-      decode(q->>'approver','hex'),sha256(convert_to(raw,'UTF8')),prev,q->>'site_type',q->>'extra_seed');
+      decode(q->>'approver','hex'),sha256(convert_to(raw,'UTF8')),prev,q->>'site_type',q->>'extra_seed',
+      decode(q->>'extractor','hex'),to_timestamp((q->>'auto_until')::bigint));
   UPDATE institutions SET is_active=turn_on WHERE id=who AND is_active<>turn_on;
   IF NOT FOUND THEN RAISE EXCEPTION 'Institución ausente'; END IF;
   UPDATE institution_profiles SET is_active=turn_on WHERE institution_id=who AND is_active<>turn_on;

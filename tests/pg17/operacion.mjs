@@ -6,7 +6,7 @@ import {adminBank} from './pilot-admin.mjs';
 import {pilotSQL} from '../../db/free-nueva/conciliar.mjs';
 import {pairSQL as act,firstReservationSQL,identifyOwnerSQL} from '../../db/free-nueva/contrato.mjs';
 import {inventorySQL} from '../../db/free-nueva/perfiles.mjs';
-export async function testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,receiptSQL}) {
+export async function testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,quality,receiptSQL}) {
 const bench=(body,ts=['institutions','institution_profiles','flow_control','flow_batch'])=>`BEGIN;
  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
  SET LOCAL ROLE sm_catalog_owner;
@@ -91,7 +91,7 @@ assert.equal(stable(),old);
 assert.equal(sql(receiptSQL(pin)),receipt006);
 applyNext(pilot,false,true);
 await (await import('./clientes.mjs')).clients(sql,inspect,sql(witness));
-await (await import('./https.mjs')).transition({sql,inspect,snapshot,stable,applyNext,https,canonical,types,denied,read});
+await (await import('./https.mjs')).transition({sql,inspect,snapshot,stable,applyNext,https,canonical,types,quality,denied,read});
 await (await import('./first-race.mjs')).firstRace('replay_lab',witness,first);
 const identify=subject=>`BEGIN; SET LOCAL sm.expected_target='${sql(witness)}';
  SET LOCAL sm.owner_request='${JSON.stringify({subject,workName:first.workName})}';
@@ -149,7 +149,7 @@ const command=(o,approval=sha(JSON.stringify(o)),statement=act,destination=targe
  SET LOCAL sm.operator='${operator}';
  SET LOCAL sm.approver='${approver}';
  ${statement} COMMIT;`;
-await (await import('./tipos.mjs')).testTypes({sql,pair,order,command,sha,pin});
+await (await import('./tipos.mjs')).testTypes({sql,pair,order,command,sha,pin,member:actor});
 await (await import('./semilla.mjs')).seedTrial({sql,sha,denied,pair,order,command,stable});
 for(const patch of [{operator:approver},{target:sha('otro')},{until:String(start)},{extra:'campo'}]){
   denied(command({...order,...patch}),'Orden no acreditada');

@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {dmc,editionFacts} from '../../scripts/certificacion/dmc.mjs';
-import {monitorFor} from '../../scripts/certificacion/course.mjs';
+import {readFileSync} from 'node:fs';
+import {monitorFor,extractorPin,courseReader} from '../../scripts/certificacion/course.mjs';
 import {createHash} from 'node:crypto';
 
 const date=['Inicio del programa','7 de enero, 2027'], hours=['Duración','28 horas'];
@@ -33,4 +34,25 @@ test('FG3 fuera de DMC mantiene la comprobación de bytes aunque la fecha sea id
     initial:{round:1,rawHash:createHash('sha256').update(body).digest('hex')}});
   assert.equal(check(body,task).matched,true);
   assert.equal(check(Buffer.concat([body,Buffer.from(' ')]),task).matched,false);
+});
+
+test('011 las reglas y etapas de FG2 coinciden con las tres entradas de PG17',()=>{
+  const samples=JSON.parse(readFileSync(new URL('../pg17/profiles011.json',import.meta.url)));
+  assert.equal(samples.length,3);
+  const configs=['facts-es.json','course-faq.json',null];
+  for(const [i,{recipe,outputs,extractor}] of samples.entries()){
+    const [version,rule]=JSON.parse(recipe);
+    const reader=courseReader(rule);
+    assert.equal(version,'profile-v1');
+    assert.equal(reader.recipe,recipe);
+    assert.equal(extractorPin(rule),extractor);
+    const config=configs[i];
+    const ref=config && new URL('../../scripts/certificacion/profiles/'+config,import.meta.url);
+    assert.deepEqual(rule.reader.config,ref?JSON.parse(readFileSync(ref)):null);
+    const value=reader.enriched(JSON.parse(outputs[0]));
+    assert.equal(JSON.stringify(value),outputs[1]);
+    assert.equal(JSON.stringify(reader.classified(value)),outputs[2]);
+    assert.equal(value.price_status,'consultar');
+    assert.equal(value.mode===null,i===2);
+  }
 });
