@@ -14,9 +14,11 @@ export function editions(connection,limit,raw,pin){
   check(typeof raw==='string' && hash(raw)===pin);
   const policy=JSON.parse(raw);
   check(JSON.stringify(policy)===raw && policy.project===connection.project);
-  const multi=policy.mode==='approved-editions-v2';
+  const pilot=policy.mode==='closed-015';
+  const multi=pilot || policy.mode==='approved-editions-v2';
   const origins=multi?policy.origins:[policy];
-  check(multi ? Object.keys(policy).sort().join(',')==='mode,origins,project' : policy.mode==='approved-editions-v1');
+  check(pilot ? Object.keys(policy).sort().join(',')==='mode,origins,plan,project'
+    && typeof policy.plan==='string' && /^[0-9a-f]{64}$/.test(policy.plan) : multi ? Object.keys(policy).sort().join(',')==='mode,origins,project' : policy.mode==='approved-editions-v1');
   check(Array.isArray(origins) && origins.length>=1 && origins.length<=3);
   for(const grant of origins){
     const {institution,pair,origin,since,until}=grant;
@@ -26,6 +28,7 @@ export function editions(connection,limit,raw,pin){
       && new URL(origin).origin===origin && origin.startsWith('https://')
       && Number.isSafeInteger(since) && Number.isSafeInteger(until) && since<until);
   }
+  if(pilot)check(origins.length===3 && origins.every(g=>g.since===origins[0].since && g.until===origins[0].until));
   for(const k of ['institution','origin','type','pair'])check(new Set(origins.map(g=>g[k])).size===origins.length);
   async function current(expected){
     check(expected===pin);
@@ -36,7 +39,8 @@ export function editions(connection,limit,raw,pin){
     let generation;
     let deadline=Math.min(...origins.filter(g=>g.since>now).map(g=>g.since),...valid.map(g=>g.until));
     for(const {institution,pair,origin,type,until} of valid){
-      const cut=await site.cut(institution,pair);
+      const cut=await site.cut(institution,pilot?hash('closed-015/'+policy.plan+'/'+pair):pair);
+      check(pilot ? cut.pilot==='015' && cut.rows?.length<=1 : !Object.hasOwn(cut,'pilot'));
       const time=Date.now();
       generation??=cut.generation;
       check(cut.origin===origin && (!multi || cut.type===type) && /^[1-9]\d*$/.test(cut.generation) &&
@@ -50,11 +54,16 @@ export function editions(connection,limit,raw,pin){
           Number.isSafeInteger(b.revision) && b.revision>0 && validApproval(b,time));
         const g={...b,sha256:fingerprint(projection)};
         const checked=await readApprovals([g],async()=>[row],fingerprint,time);
-        const end=Math.min(until,checked.get(c.id).until);
-        const proof=fingerprint(g);
+        // Misma modalidad y duración que quality_gaps de 011, incluso ante un
+        // corte defectuoso. Los lectores previos conservan su contrato.
+        if(pilot)check(row.monitor && Number.isSafeInteger(row.releaseUntil) && b.zone==='America/Lima'
+          && typeof c.mode==='string' && /^(en línea|online|virtual|presencial|híbrid[ao]|semipresencial|a distancia)( en vivo)?$/i.test(c.mode)
+          && typeof c.duration==='string' && /^[1-9][0-9]{0,2} (horas?( (lectivas|académicas))?|semanas?|mes(es)?|días?)$/i.test(c.duration));
+        const end=Math.min(until,checked.get(c.id).until,pilot?row.releaseUntil:Infinity);
+        const proof=pilot?null:fingerprint(g);
         const day=new Intl.DateTimeFormat('sv-SE',{timeZone:b.zone}).format(time);
-        check(!offers.has(proof) && time<end);
-        offers.set(proof,{binding:{approval:b.decision.approval,round:b.initial.round,course:b.id,
+        check((pilot || !offers.has(proof)) && time<end);
+        if(!pilot)offers.set(proof,{binding:{approval:b.decision.approval,round:b.initial.round,course:b.id,
           edition:b.edition,revision:b.revision,digest:b.decision.digest},deadline:end});
         deadline=Math.min(deadline,end);
         rows.push(JSON.stringify({course:displayCourse(c),edition:b.edition,revision:String(b.revision),proof,

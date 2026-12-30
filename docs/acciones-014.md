@@ -40,3 +40,5 @@ node scripts/certificacion/acciones/build.mjs "$(mktemp -d)/paquete"
 ```
 
 CI de develop realiza la instalación fijada, las pruebas con identidad efímera local y el empaquetado sin pedir tokens de identidad. Estos ensayos no acreditan la entrega del evento en GitHub, los límites o la configuración de los servicios alojados.
+
+La [lectura posterior de certificación](visibilidad-015.md) requiere el esquema 015 y autorización editorial separada tras los tres cierres. El piloto conserva Site cerrado durante la ejecución.

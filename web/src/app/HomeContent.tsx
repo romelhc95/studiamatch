@@ -119,6 +119,7 @@ export default function HomeContent({ initialCourses, offline = false, selection
   const institutions = Array.from(institutionNames.keys()).sort();
   const countries = values(allCourses, 'country');
   const legacy = !selection && !home.featured.length && !allCourses.some(c => typeof c.sponsored === 'boolean');
+  const pilot = process.env.SM_CERT_LIVE === '1' && selection && allCourses.every(c => !c.informationReference);
   const countryLinks = showCountries ? home.countries : home.countries.slice(0,3);
 
   function commit(next: URLSearchParams, scroll = false) {
@@ -282,7 +283,7 @@ export default function HomeContent({ initialCourses, offline = false, selection
   function section(title: string, items: Program[], filter: string) {
     return <section className="section" aria-label={title}>
       <div className="section-head">
-        <h2>{filter ? <span className="open-dot" aria-hidden/> : <Star size={22} aria-hidden/>}{title}</h2>
+        <h2>{filter ? <span className="open-dot" aria-hidden/> : title === 'Programas del catálogo' && pilot ? null : <Star size={22} aria-hidden/>}{title}</h2>
         {!!items.length && <button onClick={() => searchAll('disponibilidad', filter)}>
           {filter ? 'Ver todas las abiertas' : 'Ver catálogo'} <ArrowRight size={16}/></button>}
       </div>
@@ -395,9 +396,9 @@ export default function HomeContent({ initialCourses, offline = false, selection
               <Initials name={name}/><span><span>{label}</span><small>{countLabel(count)}</small></span>
             </button>)}</div>
           </section>
-          {legacy ? section('Programas del catálogo', programs(allCourses).slice(0,6), '') :
+          {legacy || pilot ? section('Programas del catálogo', programs(allCourses).slice(0,6), '') :
             section('Programas destacados',home.featured,'')}
-          {section('Inscripciones abiertas ahora', home.organic, 'open')}
+          {!pilot && section('Inscripciones abiertas ahora', home.organic, 'open')}
           <section className="section" aria-label="Explorar por país">
             <div className="section-head"><h2><Globe size={22} aria-hidden/>Explorar por país</h2>
               {home.countries.length > 3 && <button aria-expanded={showCountries} aria-controls="home-countries"

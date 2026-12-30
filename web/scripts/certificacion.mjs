@@ -439,7 +439,9 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
   const scope=env.CERT_NUEVA_EDICIONES_SHA256;
   if(scope!==undefined)requireValid(/^[0-9a-f]{64}$/.test(scope) && !catalog.routes.size &&
     !permit.approved.length && !env.CERT_NUEVA_CORTE,'No mezclar el permiso por institución con cortes estáticos');
-  const manifest = JSON.stringify({ id, mode, host, scope, lease, assets, offers, live:evidence.get(catalog)?.live, empty:!catalog.routes.size });
+  const pilot=env.CERT_NUEVA_PILOTO;
+  if(pilot!==undefined)requireValid(pilot==='015' && !!scope && mode==='free','Permiso de lectura incompatible');
+  const manifest = JSON.stringify({ id, mode, host, scope, pilot, lease, assets, offers, live:evidence.get(catalog)?.live, empty:!catalog.routes.size });
   const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
   const service = readFileSync(new URL('./informacion.mjs', import.meta.url), 'utf8');
   const header = /^import \{ requestInformation \} from '\.\/informacion\.mjs';/;

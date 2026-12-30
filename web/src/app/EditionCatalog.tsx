@@ -104,6 +104,6 @@ function Confirmed({ snapshot }: { snapshot: Snapshot }) {
   if (!selected || params.getAll('edition').length > 1) return unavailable;
   return <>
     <EditionBar selected={selected} navigation={{ selected, siblings, chosen, back, setChosen }}/>
-    <CoursePublicRenderer course={selected} informationReference={selected.informationReference} activeTab={tab} onActiveTabChange={setTab}/>
+    <CoursePublicRenderer course={selected} hideContact={!selected.informationReference} informationReference={selected.informationReference} activeTab={tab} onActiveTabChange={setTab}/>
   </>;
 }

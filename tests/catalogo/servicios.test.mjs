@@ -163,3 +163,23 @@ test('014 solo custodia lee y propone por HTTPS, sin SQL o reenvío ante pérdid
   await assert.rejects(night.query('SELECT 1',[]));
   assert.deepEqual(seen,['read','propose']);
 });
+
+test('015 Pages exige enlace exclusivo, permiso coincidente y solo lectura',async()=>{
+  const {createDetailWorker}=await import('../../web/scripts/pages-detalle.mjs');
+  const scope=hash('permiso'),lease={pin:hash('base'),version:'2',from:1,until:9000,deadline:8000};
+  const manifest={mode:'free',pilot:'015',assets:{},scope,lease};
+  const worker=createDetailWorker(manifest,hash(JSON.stringify(manifest)),()=>5000);
+  const empty={total:0,rows:[],until:7500};
+  let calls=0;
+  const service={async page(offset,pin){assert.equal(offset,0);assert.equal(pin,scope);calls++;return empty;}};
+  const env={CERT_PERIMETRO:'verificado',CERTIFICACION_MODO:'free',CERT_NUEVA_VERSION:'2',
+    CERT_NUEVA_PERMISO_SHA256:lease.pin,CERT_NUEVA_EDICIONES_SHA256:scope,CERT_NUEVA_PILOTO:'015',PILOT_SITE:service};
+  const origin='https://certificacion.studiamatch.com';
+  const read=delta=>worker.fetch(new Request(origin+'/catalog/editions?offset=0'),{...env,...delta});
+  assert.deepEqual(await (await read()).json(),empty);
+  for(const delta of [{PILOT_SITE:undefined},{INFORMATION:service},{CERT_NUEVA_PILOTO:undefined},
+    {CERT_NUEVA_EDICIONES_SHA256:hash('distinto')},{PILOT_SITE:{page:()=>({...empty,rows:['{}']})}}])
+    assert.equal((await read(delta)).status,503);
+  assert.equal((await worker.fetch(new Request(origin+'/api/informacion',{method:'POST'}),env)).status,403);
+  assert.equal(calls,1);
+});

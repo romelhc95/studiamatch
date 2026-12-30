@@ -128,7 +128,7 @@ export async function readEditions(read: (offset: number) => Promise<EditionPage
     const c = row.course;
     exact(c, columns);
     check(identifier(row.edition) && !editions.has(row.edition) && identifier(row.revision)
-      && typeof row.proof === 'string' && hex.test(row.proof));
+      && ((process.env.SM_CERT_LIVE === '1' && row.proof === null) || (typeof row.proof === 'string' && hex.test(row.proof))));
     editions.add(row.edition);
     check(Array.isArray(row.institution) && row.institution.length === 6 &&
       Array.isArray(row.category) && row.category.length === 2);
@@ -159,7 +159,7 @@ export async function readEditions(read: (offset: number) => Promise<EditionPage
     bind('d:'+c.id+'/'+c.start_date,row.edition);
     return {
       ...normalizeCourseNumbers(c), institution_name:name, institution_slug:slug, category:area,
-      informationReference:row.proof, edition_id:row.edition, editionRevision:row.revision, localDay:row.today, country:country ?? undefined,
+      informationReference:row.proof ?? undefined, edition_id:row.edition, editionRevision:row.revision, localDay:row.today, country:country ?? undefined,
       enrollmentOpen:row.open ?? undefined, sponsored:row.sponsor ?? undefined, priority:row.priority,
     };
   });

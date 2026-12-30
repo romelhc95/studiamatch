@@ -1,4 +1,4 @@
-import { bundlePath, profileVersion, flowVersion, pilotVersion, transportVersion, seedVersion, typesVersion, qualityVersion, weeklyVersion,ordersVersion, certificationVersion, inspectBundle, nativeRoot } from '../../db/free-nueva.mjs';
+import { bundlePath, profileVersion, flowVersion, pilotVersion, transportVersion, seedVersion, typesVersion, qualityVersion, weeklyVersion,ordersVersion, nightVersion, certificationVersion, inspectBundle, nativeRoot } from '../../db/free-nueva.mjs';
 import { change, targetPlan, deltaFor } from '../../db/ejecutor.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -138,7 +138,7 @@ export function classifyChanges(paths, old, entries) {
   const archived = new Set();
   for (const path of paths) {
     if (path.startsWith('db/free-nueva/propuesta/')) files.propuesta++;
-    else if ([profileVersion,flowVersion,pilotVersion,transportVersion,seedVersion,typesVersion,qualityVersion,weeklyVersion,ordersVersion,certificationVersion].some(v=>path.startsWith(nativeRoot+'migrations/'+v+'_'))) files.certificacion++;
+    else if ([profileVersion,flowVersion,pilotVersion,transportVersion,seedVersion,typesVersion,qualityVersion,weeklyVersion,ordersVersion,nightVersion,certificationVersion].some(v=>path.startsWith(nativeRoot+'migrations/'+v+'_'))) files.certificacion++;
     else if (path.startsWith(nativeRoot+'migrations/') && bundlePath(path) && path.endsWith('.sql')) archived.add(path.split('/').at(-1));
     else if (path===manifest || path.startsWith('db/migrations/')) files.comun++;
     else if (path.startsWith('tests/') || path.startsWith('db/') ||

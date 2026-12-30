@@ -30,7 +30,10 @@ function service(env,mode){
     return ns.get(ns.idFromName('cert-007')).admit(ip,email);
   };
   const {CERT_PERMIT:raw,CERT_PERMIT_SHA256:pin}=env;
-  if(env.CERT_MODE==='editions')return editions(db,limit,raw,pin);
+  if(mode==='editions' || mode==='closed-015'){
+    if((JSON.parse(raw).mode==='closed-015')!==(mode==='closed-015'))throw Error('Permiso ajeno');
+    return editions(db,limit,raw,pin);
+  }
   if(env.CERT_MODE==='static')return publication(db,limit,raw,pin).service;
   throw Error('Sin permiso de catálogo');
 }
@@ -41,6 +44,11 @@ export default class Site extends WorkerEntrypoint {
   record(data){return service(this.env,'editions').record(data);}
   claim(data){return service(this.env,'editions').claim(data);}
   finish(data){return service(this.env,'editions').finish(data);}
+}
+
+// Enlace exclusivo de Pages tras el cierre. Sin métodos de contacto ni cuota.
+export class PilotSite extends WorkerEntrypoint {
+  page(offset,pin){return service(this.env,'closed-015').page(offset,pin);}
 }
 
 export class StaticSite extends WorkerEntrypoint {
