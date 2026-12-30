@@ -2,7 +2,7 @@
 import {readFileSync,mkdirSync,writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {groups} from './delivery.mjs';
+import {groups,workerId} from './delivery.mjs';
 import {check,exact} from './contrato.mjs';
 
 // Montaje único. Políticas verificadas de forma independiente.
@@ -11,8 +11,7 @@ export function installation({account,workers,policies}){
   exact(policies,Object.keys(workers));
   check(Object.values(policies).every(p=>/^[a-f0-9]{64}$/.test(p)));
   const ids=Object.values(workers);
-  check(/^[a-f0-9]{32}$/.test(account)&&new Set(ids).size===ids.length&&ids.every(x=>typeof x==='string'&&
-    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(x)));
+  check(/^[a-f0-9]{32}$/.test(account)&&new Set(ids).size===ids.length&&ids.every(workerId));
   return Object.keys(groups).map(component=>({
     name:'sm-cert-delivery-'+component,main:'delivery-'+component+'.mjs',compatibility_date:'2026-10-19',
     compatibility_flags:['nodejs_compat','fetch_redirect_error'],workers_dev:false,preview_urls:false,routes:[],triggers:{crons:[]},

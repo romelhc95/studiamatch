@@ -8,6 +8,7 @@ import {check,exact,json,revision} from './contrato.mjs';
 export const groups={database:[],services:['panel','site'],flows:['public-source','routine-gateway','dispatch'],admin:['admin']};
 export const script=name=>name==='admin'?'studiamatch-admin-certificacion':'studiamatch-cert-'+name;
 const hex=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+export const workerId=x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x);
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(x);
 export const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   typeof data==='string'?new TextEncoder().encode(data):data)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -34,7 +35,7 @@ function contract(component,env){
     exact(p.modules,all);
     for(const field of ['worker','version','previous']){
       const ids=all.map(k=>p.modules[k][field]);
-      check(ids.every(uuid)&&new Set(ids).size===ids.length);
+      check(ids.every(field==='worker'?workerId:uuid)&&new Set(ids).size===ids.length);
     }
     if(request!==undefined){
       exact(request,['component','target','before','sha','tree']);

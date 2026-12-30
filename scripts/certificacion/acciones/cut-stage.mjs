@@ -1,5 +1,5 @@
 import {Buffer} from 'node:buffer';
-import {groups,digest,settings,script} from './delivery.mjs';
+import {workerId,groups,digest,settings,script} from './delivery.mjs';
 import {check,exact,json,revision} from './contrato.mjs';
 
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(x);
@@ -31,7 +31,7 @@ export async function inventory(env,order,artifacts,upload=false,read=fetch){
   const {sha,before}=order,records={},modules={};
   for(const name of names){
     const worker=workers[name],root='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
-    check(uuid(worker));
+    check(workerId(worker));
     const credential=env.CF_STAGE_TOKEN;
     check(typeof credential==='string'&&credential.length>0);
     async function api(path,body){

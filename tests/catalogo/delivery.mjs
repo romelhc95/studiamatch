@@ -44,7 +44,7 @@ for(const name of names){
     txt('CERT_DB_WITNESS','f'.repeat(64)),txt('CERT_AUTH_PUBLICABLE',key)];
   if(flow&&name!=='public-source')bindings.push(txt('BRANCH','develop'),txt('PUBLIC_ORIGINS','[]'),service('PUBLIC_SOURCE',script('public-source')));
   if(name==='routine-gateway')bindings.push(txt('COMMIT',sha));
-  const v=versions[name]={id:id(),worker_id:id(),main_module:module,compatibility_date:'2026-10-19',compatibility_flags:['nodejs_compat','fetch_redirect_error'],
+  const v=versions[name]={id:id(),worker_id:id().replaceAll('-',''),main_module:module,compatibility_date:'2026-10-19',compatibility_flags:['nodejs_compat','fetch_redirect_error'],
     bindings,modules:[{name:module,content_type:'application/javascript+module',content_base64:bytes.toString('base64')}]};
   plan.modules[name]={worker:v.worker_id,version:v.id,previous:id(),settings:await digest(settings(v)),sha256:await digest(bytes)};
 }
@@ -73,7 +73,7 @@ const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
 const artifacts={};
 for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
-for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','binding','cross','lost','upload','ci','provenance','flags','panelLate','dbLate','docsLate','readLate','ok']){
+for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','panelLate','dbLate','docsLate','readLate','ok']){
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
     const v=structuredClone(versions[name]);
@@ -83,6 +83,10 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
     if(fault==='flags'&&name==='public-source')v.compatibility_flags.pop();
     workers[name]=v.worker_id;policies[name]=await policyPin(name,v);
     active[name]=v.id;known[v.id]=v;
+  }
+  if(fault==='ok'){
+    for(const panel of [id(),workers.site,'1'.repeat(31),'A'.repeat(32),'1'.repeat(33),[workers.panel]])
+      assert.throws(()=>installation({account,workers:{...workers,panel},policies}));
   }
   const storage=new Map(),writes=[],loads=[],env=descriptor('develop',before,pipelinePin).vars;
   storage.put=storage.set;storage.transaction=fn=>fn(storage);
@@ -139,7 +143,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
         const v=known[path.split('/')[3].split('?')[0]];
         if(fault==='artifact'&&name==='dispatch'&&v.id!==active[name])return ok({...v,modules:[{...v.modules[0],content_base64:'YQ=='}]});
         if(fault==='binding'&&name==='admin')return ok({...v,bindings:v.bindings.slice(1)});
-        return ok(v);
+        return ok(fault==='wrongWorker'?{...v,worker_id:workers.admin}:v);
       }
       if(path===detail+'/versions?deploy=false'){
         assert.equal(o.headers.Authorization,'Bearer stage-'+k);
@@ -154,7 +158,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
         return ok({id:version});
       }
       if(path==='scripts/'+script(name)+'/deployments'){
-        if(o.method==='GET')return ok({deployments:[{id:id(),versions:[{version_id:active[name],percentage:100}]}]});
+        if(o.method==='GET')return ok({deployments:[{id:fault==='deploymentId'?worker:id(),versions:[{version_id:fault==='versionId'?worker:active[name],percentage:100}]}]});
         assert.equal(o.headers.Authorization,'Bearer publish-'+k);
         const {versions:[{version_id,percentage}]}=JSON.parse(o.body);
         assert.equal(percentage,100);assert.equal(known[version_id].worker_id,worker);
