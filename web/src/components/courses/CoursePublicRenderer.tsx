@@ -59,6 +59,7 @@ interface CoursePublicRendererProps {
   activeTab: CoursePublicTab;
   onActiveTabChange?: (tab: CoursePublicTab) => void;
   activeField?: string | null;
+  hideContact?: boolean;
   informationReference?: string;
   nativeTabs?: boolean;
   previewCompare?: boolean;
@@ -261,6 +262,7 @@ export default function CoursePublicRenderer({
   activeTab,
   onActiveTabChange,
   activeField,
+  hideContact = false,
   informationReference,
   nativeTabs = false,
   previewCompare = false,
@@ -290,7 +292,7 @@ export default function CoursePublicRenderer({
           <span className="min-w-0 font-semibold text-brand-slate dark:text-white">{course.name}</span>
         </nav>
 
-        <div className="grid grid-cols-1 gap-16 lg:grid-cols-3">
+        <div className={hideContact ? "" : "grid grid-cols-1 gap-16 lg:grid-cols-3"}>
           <div className="space-y-10 lg:col-span-2">
             {!isPreview && course.is_active === false && (
               <div className="flex items-center gap-3 rounded-xl border border-red-100 bg-red-50 p-4 text-[11px] font-black uppercase tracking-wider text-red-600">
@@ -380,13 +382,13 @@ export default function CoursePublicRenderer({
             </section>
           </div>
 
-          <div className="lg:col-span-1">
+          {!hideContact && <div className="lg:col-span-1">
             <Card className="lg:sticky lg:top-24 rounded-[2rem] border-0 border-brand-gray/50 bg-white p-6 shadow-2xl xl:p-9">
               <InformationRequest key={informationReference ?? course.id} course={course.id}
                 reference={informationReference} preview={nativeTabs || isPreview} />
               <ComparePanel inert={nativeTabs && previewCompare} course={course} compareList={compareList} onToggleCompare={onToggleCompare} isPreview={isPreview} />
             </Card>
-          </div>
+          </div>}
         </div>
 
         {relatedCourses.length > 0 && (

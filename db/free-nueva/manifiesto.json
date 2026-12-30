@@ -133,13 +133,22 @@
           "bytes": 48955,
           "sha256": "bce533d1a0709aa19b09b6043c418eb70387694b91cd6728f6faa02428a2edce"
         }
+      },
+      {
+        "version": "20261230093015",
+        "name": "studiamatch_visibilidad",
+        "sha256": "a22d96e9915654e7f065e687f083e42fca4f1b5d835ee0bf8feffac38abb9b51",
+        "statement": {
+          "bytes": 29918,
+          "sha256": "f1ae33e0db6c309461b9b6d14c2aace642b3aea31fb13f6536975ec49df53912"
+        }
       }
     ]
   },
   "privateSha256": "6b3f69a0e4574b6952c7edd088d324107ce3ae0bac9bd8b103bb6e06596e93e9",
   "operatorSha256": "e3e16aab928056b05e7e3a869eb37b5730e59f0306fff25e9704f3dc0c22e039",
   "operations": {
-    "contrato.mjs": "1f83b9e6aa8ec10ef86831f218c0babfb8f67370c39146aed28d1bfd44a55e55",
+    "contrato.mjs": "e3b5d621dfa6826da518264d8f951e59710c3bc25fea777991426f9b8f492777",
     "conciliar.mjs": "546effc86fbfba5fed9016aa70a25c83a6844cbfe6357cb2bb55b33b813fc6a0",
     "operar.sql": "454f1f6b80a262bb8555f3f4007e2ccab602bbeaad7ac13fb7259d19fadf54d7"
   }

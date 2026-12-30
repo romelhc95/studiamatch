@@ -56,6 +56,7 @@ jobs:
             --mount "type=bind,src=$GITHUB_WORKSPACE/tests/pg17,dst=/lab/tests/pg17,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/scripts/certificacion,dst=/lab/scripts/certificacion,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/panel.mjs,dst=/lab/admin/cloudflare/panel.mjs,readonly" \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/targets.mjs,dst=/lab/admin/cloudflare/targets.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/management.mjs,dst=/lab/admin/cloudflare/management.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/harvester-models.mjs,dst=/lab/admin/cloudflare/harvester-models.mjs,readonly" \
             --mount "type=bind,src=$GITHUB_WORKSPACE/admin/cloudflare/draft-fields.mjs,dst=/lab/admin/cloudflare/draft-fields.mjs,readonly" \
@@ -79,6 +80,9 @@ jobs:
           test "$(grep -Fxc '013 Admin AAL2, dos firmas separadas, 17 autorizaciones y consumos únicos, 8 recibos, Site cerrado y sin IA' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '014 PG17 inventario, historial y retorno desde 013' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '014 Admin ahora y noche, 17 consumos, 8 recibos, 2 decisiones internas, 1 pendiente y cierre' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '015 PG17 transición exacta desde 014, transporte 008, reversión y permisos' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '015 Admin AAL2, incidencia de modalidad con fuente exacta, cero fichas editables' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '015 piloto cerrado, permiso independiente, dos ediciones, una pendiente y retiro terminal' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
 
       - name: Horarios de certificación · laboratorio PG17
         if: (github.base_ref || github.ref_name) == 'develop'
@@ -148,6 +152,12 @@ jobs:
         with:
           node-version: '20.20.2'
 
+      - name: Probar pasarela 014 sin credenciales ni conexión de ejecución
+        if: (github.base_ref || github.ref_name) == 'develop'
+        run: |
+          npm ci --prefix scripts/certificacion/acciones --ignore-scripts --no-audit --no-fund
+          node --test tests/catalogo/acciones-014.test.mjs
+
       - name: Instalar dependencias web
         working-directory: web
         run: npm ci --ignore-scripts --no-audit --no-fund
@@ -155,6 +165,10 @@ jobs:
       - name: Instalar dependencias fijadas de servicios
         working-directory: scripts/certificacion/services
         run: npm ci --ignore-scripts --include=dev --include=optional --no-audit --no-fund
+
+      - name: Empaquetar señal y pasarela de certificación
+        if: (github.base_ref || github.ref_name) == 'develop'
+        run: node scripts/certificacion/acciones/build.mjs "$RUNNER_TEMP/acciones-014"
 
       - name: Comprobar tipos
         working-directory: web

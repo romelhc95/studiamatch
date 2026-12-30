@@ -153,16 +153,22 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
         if (manifest.mode !== 'free' || !lease || env.CERT_NUEVA_PERMISO_SHA256 !== lease.pin ||
             env.CERT_NUEVA_VERSION !== lease.version) return unavailable();
         const scope=manifest.scope;
+        if(manifest.pilot!==env.CERT_NUEVA_PILOTO)return unavailable();
         if(scope){
           if(url.host!=='certificacion.studiamatch.com' || scope!==env.CERT_NUEVA_EDICIONES_SHA256 ||
             !(lease.from<=clock() && clock()<Math.min(lease.until,lease.deadline)))return unavailable();
           if(url.pathname==='/catalog/editions'){
             if(request.method!=='GET' || request.headers.has('authorization') || request.headers.has('cookie') ||
                !/^\?offset=(0|[1-9]\d{0,3})$/.test(url.search))return reply(403,null,'text/plain');
-            const data=await env.INFORMATION.page(Number(url.search.slice(8)),scope);
+            const reading=manifest.pilot==='015';
+            const service=reading?env.PILOT_SITE:env.INFORMATION;
+            if(reading && env.INFORMATION)return unavailable();
+            const data=await service.page(Number(url.search.slice(8)),scope);
+            if(!data.rows.every(line=>(JSON.parse(line).proof===null)===reading))return unavailable();
             if(data.until>lease.deadline || clock()>=data.until || clock()>=lease.until)return unavailable();
             return reply(200,JSON.stringify(data),'application/json');
           }
+          if(contact && manifest.pilot)return reply(403,null,'text/plain');
           if(contact)return requestInformation(request,env,reference=>clock()<lease.deadline?
             {scope,reference,deadline:lease.deadline}:null,fetch,clock,ctx);
         }

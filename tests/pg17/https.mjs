@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import {httpsGuard} from '../../db/free-nueva/contrato.mjs';
 
 // Solo en el clúster sin escucha del banco PG17. Nunca suministra claves.
-export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,orders,night,denied,read}) {
+export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,orders,night,visibility,denied,read}) {
   assert.equal(sql("SELECT current_database()='replay_lab' AND current_setting('listen_addresses')='' AND session_user='postgres'"),'t');
   const prior=snapshot(), pairs=stable();
-  assert.deepEqual(inspect().pending,[https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version]);
+  assert.deepEqual(inspect().pending,[https.version,canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]);
   const text=read('db/certificacion/supabase/migrations/'+https.version+'_'+https.name+'.sql');
   const names=['panel','site','flow','approve','enrol'];
   const members=()=>sql("SELECT md5(string_agg(m::text,'|' ORDER BY oid)) FROM pg_auth_members m");
@@ -24,7 +24,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
   const state=snapshot();
-  assert.deepEqual(inspect(state),{state:'partial',count:8,pending:[canonical.version,types.version,quality.version,weekly.version,orders.version,night.version]});
+  assert.deepEqual(inspect(state),{state:'partial',count:8,pending:[canonical.version,types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]});
   const verify=changes=>sql('BEGIN; SET LOCAL search_path=pg_catalog; '+changes+' SELECT '+httpsGuard+'; ROLLBACK;');
   assert.equal(verify(''),'t');
   assert.equal(verify('ALTER ROLE sm_cert_flow_client LOGIN;'),'f');
@@ -60,7 +60,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   applyNext(canonical,false,true);
-  assert.deepEqual(inspect(),{state:'partial',count:9,pending:[types.version,quality.version,weekly.version,orders.version,night.version]});
+  assert.deepEqual(inspect(),{state:'partial',count:9,pending:[types.version,quality.version,weekly.version,orders.version,night.version,visibility.version]});
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
@@ -79,7 +79,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
   assert.equal(slots(),original);
   assert.equal(stable(),pairs);
   applyNext(types,false,true);
-  assert.deepEqual(inspect(),{state:'partial',count:10,pending:[quality.version,weekly.version,orders.version,night.version]});
+  assert.deepEqual(inspect(),{state:'partial',count:10,pending:[quality.version,weekly.version,orders.version,night.version,visibility.version]});
   const q=read('db/certificacion/supabase/migrations/'+quality.version+'_'+quality.name+'.sql');
   denied("BEGIN; ALTER ROLE sm_cert_panel_client LOGIN;"+q,'Se exige 010');
   const original010=snapshot();
@@ -88,7 +88,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
   applyNext(quality,false,true);
   assert.throws(()=>applyNext(quality));
   console.log('011 PG17 deriva, reversión y aplicación sobre 010');
-  assert.deepEqual(inspect(),{state:'partial',count:11,pending:[weekly.version,orders.version,night.version]});
+  assert.deepEqual(inspect(),{state:'partial',count:11,pending:[weekly.version,orders.version,night.version,visibility.version]});
   assert.equal(slots(),original);
   assert.equal(members(),closed);
   assert.equal(stable(),pairs);
@@ -116,7 +116,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
     sql(existing+'COMMIT;');
     const original=sql(stamp);
     applyNext(weekly,false,true);
-    assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version]});
+    assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version,visibility.version]});
     assert.equal(sql(stamp),original);
     assert.equal(stable(),pairs);
     const converted=sql(`BEGIN;
@@ -132,7 +132,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
     applyNext(orders,true,true);
     assert.deepEqual(snapshot(),before013);
     applyNext(orders,false,true);
-    assert.deepEqual(inspect(),{state:'partial',count:13,pending:[night.version]});
+    assert.deepEqual(inspect(),{state:'partial',count:13,pending:[night.version,visibility.version]});
     assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),orders.version);
     assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
     assert.throws(()=>applyNext(orders));
@@ -144,7 +144,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
     applyNext(night,true,true);
     assert.deepEqual(snapshot(),before014);
     applyNext(night,false,true);
-    assert.equal(inspect().state,'exact');
+    assert.deepEqual(inspect(),{state:'partial',count:14,pending:[visibility.version]});
     assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),night.version);
     assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
     assert.throws(()=>applyNext(night));
@@ -157,6 +157,22 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
       denied("SET ROLE "+role+"; SELECT * FROM catalogo_privado.pilot_night;",'42501');
       denied("SET ROLE "+role+"; SELECT public.sm_night('{}','');",'42501');
     }
+    const before015=snapshot();
+    const release=read('db/certificacion/supabase/migrations/'+visibility.version+'_'+visibility.name+'.sql');
+    denied("BEGIN; UPDATE supabase_migrations.schema_migrations SET name='otro';"+release,'Se exige 014');
+    applyNext(visibility,true,true);
+    assert.deepEqual(snapshot(),before015);
+    applyNext(visibility,false,true);
+    assert.equal(inspect().state,'exact');
+    assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_esquema_certificacion'),visibility.version);
+    assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
+    assert.throws(()=>applyNext(visibility));
+    assert.equal(verify(''),'t');
+    assert.equal(members(),closed);
+    assert.equal(sql('SELECT count(*) FROM catalogo_privado.pilot_release'),'0');
+    for(const role of ['anon','authenticated','service_role','sm_cert_site','sm_cert_panel'])
+      denied("SET ROLE "+role+"; SELECT * FROM catalogo_privado.pilot_release;",'42501');
+    console.log('015 PG17 transición exacta desde 014, transporte 008, reversión y permisos');
     console.log('014 PG17 inventario, historial y retorno desde 013');
     console.log('013 PG17 desde 012, inventario, deriva, reversión, permisos y motores intactos');
     assert.equal(sql(stamp),original);
@@ -165,7 +181,7 @@ export function transition({sql,copy011,inspect,snapshot,stable,applyNext,https,
   applyNext(weekly,true,true);
   assert.deepEqual(snapshot(),cut);
   applyNext(weekly,false,true);
-  assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version]});
+  assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version,visibility.version]});
   assert.throws(()=>applyNext(weekly));
   assert.equal(verify(''),'t');
   assert.equal(verify('GRANT SELECT ON public.studiamatch_esquema_certificacion TO authenticated;'),'f');

@@ -36,10 +36,10 @@ export function issuer(policy,key,inspect){
     const observed=await inspect();
     const suffix=[];
     if(policy.night!==undefined){
-      check(hex(policy.night) && observed.night===policy.night && observed.schema==='20261230053014');
+      check(hex(policy.night) && observed.night===policy.night && ['20261230053014','20261230093015'].includes(observed.schema));
       suffix.push('night-014/'+policy.night);
     }
-    check(['20261230033611','20261230053014'].includes(observed.schema) && observed.target===target && observed.pair===pair &&
+    check(['20261230033611','20261230053014','20261230093015'].includes(observed.schema) && observed.target===target && observed.pair===pair &&
       observed.siteClosed===true && observed.manualOnly===true && observed.engineAbsent===true &&
       observed.tlsVerified===true && observed.separated===true && observed.priorReconciled===true &&
       begin<=Date.now() && Date.now()<end);

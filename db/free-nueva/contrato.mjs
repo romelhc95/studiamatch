@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { guard,inventorySQL } from './perfiles.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const [,,pilot,https,canonical,types,quality,weekly,orders,night]=JSON.parse(read('manifiesto.json')).native.migrations;
+const [,,pilot,https,canonical,types,quality,weekly,orders,night,visibility]=JSON.parse(read('manifiesto.json')).native.migrations;
 const {version,name,sha256}=pilot;
 const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
 const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
@@ -39,6 +39,8 @@ const history013=history012.replace("'"+weekly.version+"')","'"+weekly.version+"
   .replace(/'\]\s*$/, "', '"+orders.version+':'+orders.name+':1:'+orders.sha256+"']");
 const history014=history013.replace("'"+orders.version+"')","'"+orders.version+"','"+night.version+"')")
   .replace(/'\]\s*$/, "', '"+night.version+':'+night.name+':1:'+night.sha256+"']");
+const history015=history014.replace("'"+night.version+"')","'"+night.version+"','"+visibility.version+"')")
+  .replace(/'\]\s*$/, "', '"+visibility.version+':'+visibility.name+':1:'+visibility.sha256+"']");
 export const httpsScope = `(${serviceScope} AND (SELECT count(*)=5 AND bool_and(
   (SELECT count(*)=1 AND bool_and(grantor=10 AND member='postgres'::regrole AND admin_option AND NOT inherit_option AND NOT set_option)
    FROM pg_auth_members WHERE roleid=r.oid))
@@ -62,7 +64,10 @@ export const guard013 = `(${httpsScope} AND ${inventorySQL}='b7bc5a8a0d76b25ac76
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 export const guard014 = `(${httpsScope} AND ${inventorySQL}='d668f61815c1cf3d080e6c1a5dacfce693ced4e721393ec43c3709f3fb225028' AND ${history014}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
-export const orderGuard = `(${guard013} OR ${guard014})`;
+export const guard015 = `(${httpsScope} AND ${inventorySQL}='da2295551d3b61ba9df121d36922bc64e31352c72b8f09b3d3a8e4d84deef205' AND ${history015}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+export const nightGuard = `(${guard014} OR ${guard015})`;
+export const orderGuard = `(${guard013} OR ${nightGuard})`;
 export const httpsGuard = `(${guard008} OR ${guard009} OR ${guard010} OR ${guard011} OR ${guard012} OR ${orderGuard})`;
 const guard007 = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${version}')`;
@@ -157,12 +162,86 @@ BEGIN
  SET LOCAL lock_timeout='2s';
  PERFORM pg_advisory_xact_lock(28031406);
  IF session_user<>'postgres' OR current_user<>session_user OR current_setting('role')<>'none'
-   OR current_setting('transaction_isolation')<>'read committed' OR ${guard014} IS NOT TRUE
- THEN RAISE EXCEPTION 'Se exige 014'; END IF;
+   OR current_setting('transaction_isolation')<>'read committed' OR ${nightGuard} IS NOT TRUE
+ THEN RAISE EXCEPTION 'Se exige 014 o 015'; END IF;
  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
  SET LOCAL ROLE sm_catalog_owner;
  PERFORM catalogo_privado.night_prepare(current_setting('sm.plan')::jsonb);
  SET LOCAL ROLE NONE;
  REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;
- IF ${guard014} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva de plan'; END IF;
+ IF ${nightGuard} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva de plan'; END IF;
 END $night$;`;
+
+// Custodio de certificación exclusivamente. Leer para revisión y registrar la
+// resolución son operaciones separadas. Ningún Worker recibe este contrato.
+export const review015SQL=`SELECT d.request_id AS approval,n.digest AS plan,n.target,encode(n.human,'hex') AS authority,
+ encode(sha256(convert_to(q.cut::text,'UTF8')),'hex') AS evidence,q.cut
+ FROM catalogo_privado.pilot_night n CROSS JOIN catalogo_privado.decision d
+ CROSS JOIN LATERAL (SELECT catalogo_privado.pilot_candidate(d.request_id,n.digest) cut OFFSET 0) q
+ WHERE n.digest=$1 AND q.cut IS NOT NULL AND session_user='postgres'
+ AND current_setting('transaction_read_only')='on' AND ${guard015}`;
+
+// El custodio obtiene los bytes del titular por un canal independiente de la
+// orden. El recibo es la huella de esos bytes exactos, nunca un ID libre.
+// Esta comprobación no autentica el canal ni sustituye al custodio de postgres.
+export const release015SQL=`DO $release$
+DECLARE raw text:=current_setting('sm.release',true);
+        record_text text:=current_setting('sm.editorial',true);
+        q jsonb; doc jsonb; stamp timestamptz; previous text;
+BEGIN
+ SET LOCAL search_path=pg_catalog;
+ SET LOCAL lock_timeout='2s';
+ IF (octet_length(raw)<=4096 AND raw IS JSON OBJECT WITH UNIQUE KEYS AND
+     octet_length(record_text)<=4096 AND record_text IS JSON OBJECT WITH UNIQUE KEYS) IS NOT TRUE
+ THEN RAISE EXCEPTION 'Falta orden o constancia editorial'; END IF;
+ q:=raw::jsonb;
+ doc:=record_text::jsonb;
+ PERFORM pg_advisory_xact_lock(28031406);
+ IF session_user<>'postgres' OR current_user<>session_user OR current_setting('role')<>'none'
+   OR current_setting('transaction_isolation')<>'read committed' OR ${guard015} IS NOT TRUE
+   OR (q-ARRAY['plan','approval','action','authority','receipt','evidence','reason','until']='{}'
+       AND q->>'action' IN ('publish','withdraw') AND jsonb_typeof(q->'reason')='string'
+       AND jsonb_typeof(q->'approval')='string' AND q->>'approval'=((q->>'approval')::uuid)::text
+       AND q->>'authority' ~ '^[0-9a-f]{64}$' AND q->>'receipt' ~ '^[0-9a-f]{64}$'
+       AND q->>'evidence' ~ '^[0-9a-f]{64}$' AND CASE WHEN q->>'action'='publish'
+       THEN jsonb_typeof(q->'until')='number' AND q->>'until' ~ '^[0-9]{13}$' ELSE NOT q?'until' END) IS NOT TRUE
+ THEN RAISE EXCEPTION 'Resolución incompatible'; END IF;
+ -- Misma reserva transitoria que membresia.mjs, aquí solo para lectura.
+ GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+ SET LOCAL ROLE sm_admin_reader;
+ LOCK TABLE admin_privado.memberships IN SHARE MODE;
+ SET LOCAL ROLE NONE;
+ REVOKE sm_admin_reader FROM postgres GRANTED BY postgres;
+ IF (q->>'receipt'=encode(sha256(convert_to(record_text,'UTF8')),'hex')
+   AND jsonb_typeof(doc->'issuedAt')='number' AND doc->>'issuedAt' ~ '^[0-9]{13}$'
+   AND EXISTS(SELECT FROM catalogo_privado.pilot_night n JOIN admin_privado.memberships m
+     ON sha256(convert_to(m.user_id::text,'UTF8'))=n.human
+     WHERE n.digest=q->>'plan' AND n.target=doc->>'target' AND n.mode='now' AND n.request IS NOT NULL
+       AND m.active AND m.role='admin' AND m.account_status='ready'
+       AND coalesce(m.generation::text,'legacy')=n.principals->>'generation'
+       AND encode(n.human,'hex')=q->>'authority')) IS NOT TRUE
+ THEN RAISE EXCEPTION 'Recibo o titular incompatible'; END IF;
+ GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
+ SET LOCAL ROLE sm_catalog_owner;
+ -- Vincular la nueva resolución también al cierre o a la publicación
+ -- original. Retirar sigue siendo posible tras vencer la evidencia.
+ IF q->>'action'='publish' THEN
+   SELECT max(recorded_at) INTO stamp FROM catalogo_privado.pair_event WHERE NOT active;
+ ELSE
+   SELECT recorded_at,encode(receipt,'hex') INTO STRICT stamp,previous
+   FROM catalogo_privado.pilot_release WHERE plan=q->>'plan' AND action='publish'
+     AND approval=(q->>'approval')::uuid AND evidence=decode(q->>'evidence','hex')
+     AND authority=decode(q->>'authority','hex');
+ END IF;
+ IF (doc=(q-'receipt')||jsonb_build_object('scope','certificacion-015','target',catalogo_privado.order_target(),
+       'issuedAt',doc->'issuedAt','publication',previous)
+     AND (doc->>'issuedAt')::bigint BETWEEN ceil(extract(epoch FROM stamp)*1000)
+       AND floor(extract(epoch FROM clock_timestamp())*1000)) IS NOT TRUE
+ THEN RAISE EXCEPTION 'Constancia ajena a la resolución'; END IF;
+ INSERT INTO catalogo_privado.pilot_release(approval,action,plan,evidence,authority,receipt,reason,valid_until)
+ VALUES((q->>'approval')::uuid,q->>'action',q->>'plan',decode(q->>'evidence','hex'),decode(q->>'authority','hex'),
+        decode(q->>'receipt','hex'),q->>'reason',to_timestamp((q->>'until')::bigint/1000.0));
+ SET LOCAL ROLE NONE;
+ REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres;
+ IF ${guard015} IS NOT TRUE THEN RAISE EXCEPTION 'Deriva de permisos'; END IF;
+END $release$;`;

@@ -180,10 +180,14 @@ export async function testNight({sha,approver,operator,keys,panel,signed,query,f
     assert.equal(await uncertain.advance(),'RECONCILE');
     assert.equal(gets,1);
     // El avance siguiente se deriva del recibo confirmado por otra lectura.
-    for(let i=2;i<17;i++)assert.equal(await runner.advance(),'RECORDED','orden '+i);
+    for(let i=2;i<17;i++){
+      assert.equal(fixture("SELECT catalogo_privado.pilot_closed(digest) FROM catalogo_privado.pilot_night"),'f');
+      assert.equal(await runner.advance(),'RECORDED','orden '+i);
+    }
     assert.equal(gets,8);
     assert.equal(await runner.advance(),'IDLE');
     assert.equal(overview().night.state,'closed');
+    await (await import('./visibility.mjs')).testVisibility({pin,cases,fixture,query,sha,signed});
     assert.equal(query('SELECT count(*) FROM catalogo_privado.institutions WHERE is_active'),'0');
     assert.equal(query('SELECT count(*) FROM catalogo_privado.decision'),'2');
     assert.equal(query('SELECT count(*) FROM catalogo_privado.course_state WHERE missing=ARRAY[\'mode\']::text[]'),'1');

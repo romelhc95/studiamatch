@@ -1,6 +1,6 @@
 // Solo custodio PostgreSQL privado. transaction(readOnly,fn) entrega un
 // query parametrizado y resuelve exclusivamente tras confirmar el COMMIT.
-import {guard014,proposeSQL,pairSQL,prepareNightSQL} from '../../db/free-nueva/contrato.mjs';
+import {nightGuard,proposeSQL,pairSQL,prepareNightSQL} from '../../db/free-nueva/contrato.mjs';
 import {hash,check} from './night.mjs';
 
 const scope=(expected,pin)=>check(/^[0-9a-f]{64}$/.test(expected) && expected===pin);
@@ -13,7 +13,7 @@ export function nightPort(transaction,expected){
     scope(expected,pin);
     return transaction(true,async query=>{
       await query('SET LOCAL search_path=pg_catalog');
-      const {rows}=await query(`SELECT catalogo_privado.night_read($1) AS plan WHERE ${guard014}`,[pin]);
+      const {rows}=await query(`SELECT catalogo_privado.night_read($1) AS plan WHERE ${nightGuard}`,[pin]);
       check(rows.length===1 && rows[0].plan?.digest===pin);
       return rows[0].plan;
     });

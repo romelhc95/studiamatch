@@ -207,13 +207,15 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
     const result=await read('admin_get_course_queue_facets', {});
     institutions=facets(result);
     const reasons=new Map([['identity','identidad de la ficha'],['date','fecha de inicio'],['schedule','horario'],
-      ['classification','categoría'],['evidence','evidencia de origen']]);
+      ['classification','categoría'],['evidence','evidencia de origen'],['mode','modalidad']]);
     const entries=row(result).issues ?? [];
     check(Array.isArray(entries) && entries.length<=6);
     issues=entries.map(item=>{
       check(text(item?.institution) && reasons.has(item.reason) &&
         typeof item.source==='string' && item.source.length<=2048);
-      return {label:item.institution+' · Revisa '+reasons.get(item.reason),source:item.source};
+      if (item.reason==='mode') check(text(item.course));
+      const title=item.reason==='mode' ? item.institution+' · '+item.course : item.institution;
+      return {label:title+' · Revisa '+reasons.get(item.reason),source:item.source};
     });
   }
   const args = {

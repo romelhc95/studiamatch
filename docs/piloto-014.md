@@ -20,6 +20,8 @@ Zona única America/Lima. FG1 utiliza el índice canónico para DMC y la ficha d
 
 ## Montaje privado y señal
 
+Para el piloto inmediato desde [GitHub Actions](acciones-014.md) se usa exclusivamente Immediate con la reserva Once. Se excluyen la llamada directa y cualquier temporizador.
+
 Empaquetar con los controles de servicios y la compatibilidad Node de [007](servicios-007.md). Usar `night.mjs` en despliegues segregados con los puntos de entrada nombrados indicados. Sin rutas HTTP de Worker, acceso de prueba público ni secretos en el coordinador. Restringir cada consumidor al punto de entrada concreto. Verificar el inventario efectivo antes de autorizar.
 
 - **Custodian**, **Reader** y **Witness** comparten solo el ámbito de custodia HTTPS. Usar el digest y las cinco variables de 008 con `CERT_SERVICE=night`, `CERT_VERSION=20261229032727`, `CERT_AUTH_PUBLICABLE`, `CERT_DB_WITNESS` (testigo de transporte distinto del destino de orden) y `CERT_HTTPS_KEY`. La RPC `public.sm_night` exige sobre firmado y nonce aun con el rol de acceso anónimo. Admite disponibilidad, lectura y propuesta. Alta o cierre se consumen dentro de la transacción de propuesta. Reader solo resuelve una orden pendiente y Witness solo lee el plan.

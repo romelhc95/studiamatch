@@ -1,0 +1,36 @@
+name: Piloto privado 014
+'on':
+  push:
+    tags: ['cert-fg-014-*']
+
+permissions: {}
+concurrency:
+  group: certificacion-piloto-014
+  cancel-in-progress: false
+
+jobs:
+  recorrido:
+    name: Certificación · tres fichas
+    if: >-
+      github.event_name == 'push' && github.repository == 'romelhc95/studiamatch' &&
+      github.repository_id == '1510608913' && github.repository_owner_id == '18040405' &&
+      github.event.repository.fork == false &&
+      github.ref_type == 'tag' && github.ref_protected && github.run_attempt == 1 &&
+      github.event.created && !github.event.deleted && !github.event.forced &&
+      github.event.after == github.sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/certificacion/acciones
+          fetch-depth: 1
+      - name: Verificar develop y consultar cada efecto antes de avanzar
+        env:
+          PILOT_RUNNER: ${{ runner.environment }}
+        run: node scripts/certificacion/acciones/run.mjs
