@@ -1,5 +1,5 @@
 import {Buffer} from 'node:buffer';
-import {policyPin,workerId,groups,digest,settings,script} from './delivery.mjs';
+import {phaseVersion,policyPin,workerId,groups,digest,settings,script} from './delivery.mjs';
 import {check,exact,json,revision} from './contrato.mjs';
 
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(x);
@@ -52,8 +52,8 @@ export async function inventory(env,order,artifacts,upload=false,read=fetch,unti
       check(uuid(d.id)&&d.versions.length===1&&d.versions[0].percentage===100&&uuid(d.versions[0].version_id));
       return d.versions[0].version_id;
     }
-    async function detail(id){
-      const v=await api(path+'/versions/'+id+'?include=modules');
+    async function detail(id,candidate=false){
+      const v=phaseVersion(name,await api(path+'/versions/'+id+'?include=modules'),candidate);
       check(v.id===id&&(v.worker_id??worker)===worker&&(v.account_id??account)===account&&
         Array.isArray(v.compatibility_flags)&&v.compatibility_flags.includes('fetch_redirect_error')&&v.compatibility_date==='2026-10-19'&&v.main_module===name+'.mjs'&&v.modules.length===1&&
         v.modules[0].name===v.main_module&&v.modules[0].content_type==='application/javascript+module'&&
@@ -84,7 +84,7 @@ export async function inventory(env,order,artifacts,upload=false,read=fetch,unti
         check(uuid(ack.id)&&ack.id!==previous);
         version=ack.id;
 
-        metadata=await detail(version);
+        metadata=await detail(version,true);
         check(await bytesHash(metadata)===sha256&&await active()===previous);
         if(gateway)check(metadata.bindings.find(b=>b.name==='COMMIT')?.text===sha);
       }

@@ -31,7 +31,7 @@ const sha='a'.repeat(40),tree='b'.repeat(40),before='c'.repeat(40),account='d'.r
 const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:16,version:'20261230150016',
   inventory:'c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838',project:await digest(target.project),observation:await digest('prueba')}};
 const txt=(name,text)=>({type:'plain_text',name,text}),secret=name=>({name,type:'secret_text'});
-const service=(name,service)=>({name,type:'service',service});
+const service=(name,service)=>({name,type:'service',service,environment:'production'});
 const versions={},names=Object.values(groups).flat();
 for(const name of names){
   const module=name+'.mjs',flow=groups.flows.includes(name);
@@ -40,7 +40,11 @@ for(const name of names){
   const bindings=name==='admin'?[service('CERT_PANEL',script('panel')),service('CERT_ENROL',script('enrol')),
     service('ADMIN_QUOTA','studiamatch-admin-quota-certificacion'),txt('CERT_PANEL_VERSION','20261229032727'),
     txt('SUPABASE_FREE_URL','https://'+target.project+'.supabase.co'),txt('SUPABASE_FREE_PUBLISHABLE_KEY_SHA256',pin),
-    {name:'ADMIN_SESSIONS',type:'durable_object_namespace',class_name:'AdminSession',namespace_id:id()},
+    {name:'ADMIN_SESSIONS',type:'durable_object_namespace',class_name:'AdminSession',namespace_id:id().replaceAll('-','')},
+    service('CERT_CUSTODY','custody-lab'),txt('CERT_INVITE_TTL','3600'),
+    txt('ADMIN_CERTIFICATION_ENABLED','true'),txt('ADMIN_CERTIFICATION_ORIGIN',target.origin),
+    txt('ADMIN_MATERIAL_SHA256','f'.repeat(64)),txt('ADMIN_RPC_SIGNING_KEY_ID','lab'),
+    txt('ADMIN_RPC_SIGNING_VALID_UNTIL','2030-01-01'),txt('SUPABASE_FREE_PUBLISHABLE_KEY',key),
     ...['ADMIN_RPC_SIGNING_SECRET','ADMIN_SESSION_SECRET','ADMIN_QUOTA_SECRET'].map(secret)]:
     name==='public-source'?[txt('PERMITTED_URLS','[]')]:
     [txt('CERT_SERVICE',flow?'routine':name),txt('CERT_VERSION','20261229032727'),secret('CERT_HTTPS_KEY'),
@@ -49,6 +53,10 @@ for(const name of names){
   if(name==='routine-gateway')bindings.push(txt('COMMIT',sha));
   const v=versions[name]={id:id(),worker_id:id().replaceAll('-',''),main_module:module,compatibility_date:'2026-10-19',compatibility_flags:['nodejs_compat','fetch_redirect_error'],
     bindings,modules:[{name:module,content_type:'application/javascript+module',content_base64:bytes.toString('base64')}]};
+  if(name==='admin'){
+    assert.equal(bindings.length,18);
+    v.migration_tag='admin-sessions-v1';
+  }
   plan.modules[name]={worker:v.worker_id,version:v.id,previous:id(),settings:await digest(settings(v)),sha256:await digest(bytes)};
 }
 const repository={id:Number(repoId),full_name:repo},base='https://api.github.com/repos/'+repo+'/';
@@ -76,7 +84,9 @@ const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
 const artifacts={};
 for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
-for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate','ok']){
+for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+  'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
+  'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','ok']){
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
     const v=structuredClone(versions[name]);
@@ -190,6 +200,20 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
       if(path===detail)return ok({id:worker,name:fault==='destination'&&name==='admin'?'otro':script(name),subdomain:{previews_enabled:false}});
       if(path.startsWith(detail+'/versions/')){
         const v=known[path.split('/')[3].split('?')[0]];
+        if(name==='admin'){
+          if(fault==='missingBase'&&v.id===versions.admin.id){const copy={...v};delete copy.migration_tag;return ok(copy);}
+          if(fault==='wrongBase'&&v.id===versions.admin.id)return ok({...v,migration_tag:'other'});
+          if(v.id!==active.admin){
+            if(fault==='candidateTag'||(fault==='preflightTag'&&o.headers.Authorization==='Bearer read-admin'))
+              return ok({...v,migration_tag:'other'});
+            if(fault==='candidateNamespace'||fault==='candidateLink'){
+              const copy=structuredClone(v);
+              if(fault==='candidateNamespace')copy.bindings.find(b=>b.name==='ADMIN_SESSIONS').namespace_id='b'.repeat(32);
+              else copy.bindings.find(b=>b.name==='CERT_PANEL').service='otro';
+              return ok(copy);
+            }
+          }
+        }
         if(fault==='artifact'&&name==='dispatch'&&v.id!==active[name])return ok({...v,modules:[{...v.modules[0],content_base64:'YQ=='}]});
         if(fault==='binding'&&name==='admin')return ok({...v,bindings:v.bindings.slice(1)});
         return ok(fault==='wrongWorker'?{...v,worker_id:workers.admin}:v);
@@ -197,10 +221,15 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
       if(path===detail+'/versions?deploy=false'){
         const payload=JSON.parse(o.body),version=id();
         payload.bindings=payload.bindings.map(b=>{
+          if(b.type==='service')return {...b,environment:'production'};
           if(b.type==='durable_object_namespace')return known[active[name]].bindings.find(x=>x.name===b.name);
           if(b.type!=='inherit')return b;
           assert.equal(b.version_id,active[name]);return known[b.version_id].bindings.find(x=>x.name===b.name);
         });
+        if(name==='admin'){
+          assert.equal(Object.hasOwn(payload,'migration_tag'),false);
+          assert.deepEqual(payload.bindings,known[active.admin].bindings);
+        }
         known[version]={...payload,id:version,worker_id:worker};loads.push(name);
         if(fault==='upload')throw Error('sin acuse de carga');
         return ok({id:version});
@@ -210,8 +239,14 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
         const {versions:[{version_id,percentage}]}=JSON.parse(o.body);
         assert.equal(percentage,100);assert.equal(known[version_id].worker_id,worker);
         writes.push(name);active[name]=version_id;
+        if(name==='admin'){
+          const live=known[version_id];
+          if(fault!=='missingLate')live.migration_tag=fault==='tagLate'?'other':'admin-sessions-v1';
+          if(fault==='namespaceLate')live.bindings.find(b=>b.name==='ADMIN_SESSIONS').namespace_id='b'.repeat(32);
+          if(fault==='linkLate')live.bindings.find(b=>b.name==='CERT_ENROL').service='otro';
+        }
         if((fault==='panelLate'&&writes.length===6)||(fault==='docsLate'&&writes.length===7))active.panel=versions.panel.id;
-        if(fault==='lost')throw Error('sin acuse');
+        if(fault==='lost'||(fault==='lostAdminLate'&&name==='admin'))throw Error('sin acuse');
         return ok({id:id()});
       }
     }
@@ -271,11 +306,12 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
       break;
     }
     if(fault!=='ok'&&fault!=='docsLate'){
-      if(['artifact','lost','upload','crossStage','otherGroup','badChannel','duplicateKey','replay','reuseMac','crossActivate'].includes(fault))await fire();
+      if(['candidateTag','candidateNamespace','candidateLink','preflightTag','artifact','lost','upload','crossStage','otherGroup','badChannel','duplicateKey','replay','reuseMac','crossActivate'].includes(fault))await fire();
       else await assert.rejects(fire());
       const count=loads.length;
       if(storage.has('staging'))await fire();
       assert.equal(loads.length,count);assert.deepEqual(writes,fault==='lost'?['panel']:[]);
+      if(['candidateTag','candidateNamespace','candidateLink','preflightTag'].includes(fault))assert.equal(count,6);
       if(fault==='upload')assert.equal(count,1);
       if(['crossStage','otherGroup','badChannel','duplicateKey'].includes(fault))assert.equal(count,0);
       if(fault==='replay'||fault==='reuseMac')assert.equal(count,2);
@@ -288,6 +324,12 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
     console.log('Corte',i?'docs':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
     assert.ok(peak<=40);assert.equal(await gate(),204);
     if(i){
+      const currentAdmin=known[active.admin];
+      assert.equal(currentAdmin.migration_tag,'admin-sessions-v1');
+      delete currentAdmin.migration_tag;
+      assert.notEqual(await gate(),204);
+      currentAdmin.migration_tag='admin-sessions-v1';
+      assert.equal(await gate(),204);
       const currentPanel=active.panel;
       active.panel=versions.panel.id;
       assert.notEqual(await gate(),204);

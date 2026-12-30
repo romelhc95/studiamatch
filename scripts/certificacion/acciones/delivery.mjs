@@ -15,6 +15,15 @@ export const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.di
 export const settings=v=>JSON.stringify([v.compatibility_date,v.compatibility_flags,v.migration_tag??null,
   [...v.bindings].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(b=>Object.entries(b).sort(([a],[b])=>a<b?-1:a>b?1:0))]);
 
+// Solo al comparar la versión nueva aún sin tráfico. Nunca se envía esta
+// proyección al proveedor. La política anclada incluye el namespace exacto.
+export function phaseVersion(name,v,candidate=false){
+  if(name!=='admin')return v;
+  const tag='admin-sessions-v1';
+  if(candidate&&!Object.hasOwn(v,'migration_tag'))return {...v,migration_tag:tag};
+  check(v.migration_tag===tag);
+  return v;
+}
 export async function policyPin(name,v){
   const bindings=v.bindings.map(b=>name==='routine-gateway'&&b.name==='COMMIT'?{...b,text:'HEAD'}:b);
   return digest(settings({...v,bindings}));
@@ -118,19 +127,24 @@ export function delivery(component,env,send=fetch){
     const active=d.deployments[0];
     check(uuid(active.id)&&active.versions.length===1&&active.versions[0].percentage===100&&active.versions[0].version_id===id);
   }
-  async function inspect(p,name){
+  async function detail(p,name,candidate){
     const item=p.modules[name];
-    check((name!=='routine-gateway'||item.previous!==item.version)&&hex(item.sha256)&&hex(item.settings));
-    const worker=await api(p,'workers/'+item.worker);
-    check(worker.id===item.worker&&worker.name===script(name)&&worker.subdomain.previews_enabled===false&&
-      (worker.account_id??p.account)===p.account);
-    const v=await api(p,'workers/'+item.worker+'/versions/'+item.version+'?include=modules');
+    const v=phaseVersion(name,await api(p,'workers/'+item.worker+'/versions/'+item.version+'?include=modules'),candidate);
     check(v.id===item.version&&(v.worker_id??item.worker)===item.worker&&(v.account_id??p.account)===p.account&&
       v.modules.length===1&&v.main_module===name+'.mjs'&&Array.isArray(v.compatibility_flags)&&v.compatibility_flags.includes('fetch_redirect_error')&&v.compatibility_date==='2026-10-19');
     const m=v.modules[0];
     check(m.name===v.main_module&&m.content_type==='application/javascript+module'&&
       await digest(Buffer.from(m.content_base64,'base64'))===item.sha256);
     check(await digest(settings(v))===item.settings&&await policyPin(name,v)===JSON.parse(env.POLICIES)[name]);
+    return v;
+  }
+  async function inspect(p,name){
+    const item=p.modules[name];
+    check((name!=='routine-gateway'||item.previous!==item.version)&&hex(item.sha256)&&hex(item.settings));
+    const worker=await api(p,'workers/'+item.worker);
+    check(worker.id===item.worker&&worker.name===script(name)&&worker.subdomain.previews_enabled===false&&
+      (worker.account_id??p.account)===p.account);
+    const v=await detail(p,name,item.version!==item.previous);
     const bindings=new Map(v.bindings.map(b=>[b.name,b]));
     check(bindings.size===v.bindings.length&&v.bindings.every(b=>(b.account_id??p.account)===p.account&&
       !b.name.startsWith('PRO_')&&b.name!=='PRODUCTION'&&!['CF_DELIVERY_TOKEN','CF_STAGE_TOKEN','CF_READ_TOKEN','EDITOR','CHANNEL'].includes(b.name)&&!b.name.startsWith('CHANNEL_')&&
@@ -165,11 +179,13 @@ export function delivery(component,env,send=fetch){
   }
   async function verify(request,initial){
     const p=await profile(request);
-    // La versión es inmutable. En la segunda lectura se coteja el reparto
-    // del destino con el UUID cuyos bytes y ajustes ya verificó preflight.
+    // Admin materializa la etiqueta al desplegar. Releer incluso en cortes sin cambios.
     for(const name of groups[component]){
       if(initial)await inspect(p,name);
-      else await current(p,name,p.modules[name].version);
+      else{
+        await current(p,name,p.modules[name].version);
+        if(name==='admin')await detail(p,name,false);
+      }
     }
     return {...component==='flows'?{gatewaySha:p.sha}:{},component,target:p.target,sha:p.sha,tree:p.tree,cut:env.CUT_SHA256};
   }
