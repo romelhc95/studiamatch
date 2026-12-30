@@ -24,6 +24,7 @@ const saved=()=>query("SELECT md5(engine::text) FROM catalogo_privado.flow_contr
 const fail=fn=>assert.throws(fn,e=>Boolean(e.stderr));
 export async function testOrders(sha,actor,witness){
   assert.equal(query("SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses')='' AND current_setting('cluster_name') LIKE 'sm_lab_%'"),'t');
+  (await import('./release.mjs')).metadata(fixture,witness);
   const original=saved();
   assert.ok(original);
   query(`BEGIN; SET LOCAL sm.expected_target='${query(witness)}';

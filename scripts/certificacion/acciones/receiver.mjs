@@ -1,13 +1,12 @@
-import {promote} from './promotion.mjs';
+import {components,promote} from './promotion.mjs';
 import {check,repo,repoId,whole,revision,json} from './contrato.mjs';
 
 // El evento solo proporciona el ID. Los elementos de Git se vuelven a leer
 // del repositorio fijado. El publicador por entorno recibe únicamente componentes.
-export async function receive(runId,env,read=fetch){
+export async function verified(runId,env,read=fetch){
   check(whole(runId)&&['develop','main'].includes(env.BRANCH));
   const target=env.BRANCH==='main'?'production':'certification';
-  const publisher=env.PUBLISHER;
-  check(publisher&&await publisher.target()===target);
+
   async function get(path){
     const res=await read('https://api.github.com/repos/'+repo+'/'+path,{
       headers:{'User-Agent':'StudiaMatch-Release',Accept:'application/vnd.github+json'},
@@ -44,10 +43,19 @@ export async function receive(runId,env,read=fetch){
   const commit=await get('git/commits/'+sha);
   check(commit.sha===sha&&[1,2].includes(commit.parents.length));
   const before=commit.parents[0].sha;
-  const last=await publisher.previous(target);
-  check(revision(last)&&before===last);
+
   const files=await get('pulls/'+pr.number+'/files?per_page=100');
   check(files.length>0&&files.length===pr.changed_files);
+  check(revision(commit.tree.sha)&&revision(before)&&sha!==before);
+  return {target,sha,commit,before,files,pr,r,head};
+}
+export async function receive(runId,env,read=fetch){
+  const {target,sha,commit,before,files,pr,r,head}=await verified(runId,env,read);
+  const publisher=env.PUBLISHER;
+  check(await publisher.target()===target&&await publisher.previous(target)===before);
+  if(target==='certification'){
+    if(await publisher.preflight({target,sha,tree:commit.tree.sha,before},runId,components(env.BRANCH,files.flatMap(f=>f.previous_filename?[f.previous_filename,f.filename]:[f.filename])))===false)return [];
+  }
   const published=await promote(runId,{
     target,head,completed:()=>({id:runId,repository:repo,repositoryId:repoId,event:r.event,workflow:r.path,
       result:r.conclusion,protected:true,sha,before,tree:commit.tree.sha,branch:env.BRANCH,

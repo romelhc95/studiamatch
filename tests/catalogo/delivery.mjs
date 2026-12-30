@@ -1,0 +1,231 @@
+// Módulos compilados reales. Solo se sustituyen la infraestructura,
+// las respuestas de proveedor y la huella de la clave de ensayo.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {certificationTarget as target} from '../../admin/cloudflare/targets.mjs';
+import {digest,groups,script,settings} from '../../scripts/certificacion/acciones/delivery.mjs';
+import {descriptor} from '../../scripts/certificacion/acciones/release-config.mjs';
+import {repo,repoId} from '../../scripts/certificacion/acciones/contrato.mjs';
+const [dist,pack]=process.argv.slice(2);
+const key='publicable-de-ensayo',pin=await digest(key);
+const stub='data:text/javascript,export class WorkerEntrypoint{constructor(ctx,env){this.ctx=ctx;this.env=env}};export class DurableObject extends WorkerEntrypoint{}';
+async function load(name){
+  const code=readFileSync(join(dist,name+'.mjs'),'utf8').replaceAll('cloudflare:workers',stub).replaceAll(target.keyPin,pin);
+  const m=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+  assert.equal(m.default,m.Delivery??m.Release);
+  return m;
+}
+const {Release,ReleaseLedger}=await load('release');
+const implementations={};
+for(const k of Object.keys(groups)){
+  const {Delivery}=await load('delivery-'+k);
+  assert.equal(typeof Delivery.prototype.fetch,'undefined');
+  assert.equal(typeof Delivery.prototype.publish,k==='database'?'undefined':'function');
+  implementations[k]=Delivery;
+}
+const sha='a'.repeat(40),tree='b'.repeat(40),before='c'.repeat(40),account='d'.repeat(32),id=()=>crypto.randomUUID();
+const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:16,version:'20261230150016',
+  inventory:'749aebd0d5140ebaca8d426e975f7070411d960ef70a5b0554f3de20b6ccb4c7',project:await digest(target.project),observation:await digest('prueba')}};
+const txt=(name,text)=>({type:'plain_text',name,text}),secret=name=>({name,type:'secret_text'});
+const service=(name,service)=>({name,type:'service',service});
+const versions={},names=Object.values(groups).flat();
+for(const name of names){
+  const module=name+'.mjs',flow=groups.flows.includes(name);
+  const bytes=readFileSync(join(flow?dist:pack,module));
+  assert.ok(bytes.length>500);
+  const bindings=name==='admin'?[service('CERT_PANEL',script('panel')),service('CERT_ENROL',script('enrol')),
+    service('ADMIN_QUOTA','studiamatch-admin-quota-certificacion'),txt('CERT_PANEL_VERSION','20261229032727'),
+    txt('SUPABASE_FREE_URL','https://'+target.project+'.supabase.co'),txt('SUPABASE_FREE_PUBLISHABLE_KEY_SHA256',pin),
+    {name:'ADMIN_SESSIONS',type:'durable_object_namespace',class_name:'AdminSession',namespace_id:id()},
+    ...['ADMIN_RPC_SIGNING_SECRET','ADMIN_SESSION_SECRET','ADMIN_QUOTA_SECRET'].map(secret)]:
+    name==='public-source'?[txt('PERMITTED_URLS','[]')]:
+    [txt('CERT_SERVICE',flow?'routine':name),txt('CERT_VERSION','20261229032727'),secret('CERT_HTTPS_KEY'),
+    txt('CERT_DB_WITNESS','f'.repeat(64)),txt('CERT_AUTH_PUBLICABLE',key)];
+  if(flow&&name!=='public-source')bindings.push(txt('BRANCH','develop'),txt('PUBLIC_ORIGINS','[]'),service('PUBLIC_SOURCE',script('public-source')));
+  if(name==='routine-gateway')bindings.push(txt('COMMIT',sha));
+  const v=versions[name]={id:id(),worker_id:id(),main_module:module,compatibility_date:'2026-10-19',compatibility_flags:['nodejs_compat','fetch_redirect_error'],
+    bindings,modules:[{name:module,content_type:'application/javascript+module',content_base64:bytes.toString('base64')}]};
+  plan.modules[name]={worker:v.worker_id,version:v.id,previous:id(),settings:await digest(settings(v)),sha256:await digest(bytes)};
+}
+const repository={id:Number(repoId),full_name:repo},base='https://api.github.com/repos/'+repo+'/';
+const run={id:27,repository,head_repository:repository,path:'.github/workflows/catalogo.yml',
+  head_branch:'develop',status:'completed',conclusion:'success',event:'push',head_sha:sha};
+const pr={number:45,merged:true,merge_commit_sha:sha,merged_at:'2026-01-02',base:{repo:repository,ref:'develop'},
+  head:{sha},user:{id:1},changed_files:3};
+const gh={
+  'actions/workflows/catalogo.yml/runs?event=push&status=success&per_page=1&branch=develop':{workflow_runs:[run]},
+  'actions/runs/27':run,'branches/develop':{protected:true,name:'develop',commit:{sha}},
+  ['commits/'+sha+'/pulls?per_page=100']:[pr],'pulls/45':pr,
+  'pulls/45/reviews?per_page=100':[{state:'APPROVED',user:{id:2},author_association:'MEMBER',commit_id:sha,submitted_at:'2026-01-01'}],
+  ['git/commits/'+sha]:{sha,tree:{sha:tree},parents:[{sha:before}]},
+  'pulls/45/files?per_page=100':['db/free-nueva.mjs','web/src/b.ts','admin/a.ts'].map(filename=>({filename}))
+};
+import {generateKeyPairSync,sign,createHmac} from 'node:crypto';
+import {installation} from '../../scripts/certificacion/acciones/delivery-prepare.mjs';
+import {policyPin} from '../../scripts/certificacion/acciones/cut-stage.mjs';
+import {ownerId} from '../../scripts/certificacion/acciones/contrato.mjs';
+const issuer='https://token.actions.githubusercontent.com',workflow='.github/workflows/entrega-cert.yml';
+const pipeline=readFileSync(workflow),pipelinePin=await digest(pipeline);
+const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
+const artifacts={};
+for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
+const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
+for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','binding','cross','lost','upload','ci','provenance','flags','panelLate','dbLate','docsLate','readLate','ok']){
+  const active={},known={},workers={},policies={},gateway='routine-gateway';
+  for(const name of names){
+    const v=structuredClone(versions[name]);
+    if(name===gateway)v.bindings.find(b=>b.name==='COMMIT').text=before;
+    // Primer merge mixto. Solo existen las seis versiones anteriores.
+    v.modules[0].content_base64=Buffer.alloc(720).toString('base64');
+    if(fault==='flags'&&name==='public-source')v.compatibility_flags.pop();
+    workers[name]=v.worker_id;policies[name]=await policyPin(name,v);
+    active[name]=v.id;known[v.id]=v;
+  }
+  const storage=new Map(),writes=[],loads=[],env=descriptor('develop',before,pipelinePin).vars;
+  storage.put=storage.set;storage.transaction=fn=>fn(storage);
+  const ledger=new ReleaseLedger({storage},env);
+  env.LEDGER={getByName:n=>{assert.equal(n,'delivery');return ledger;}};
+  for(const {vars,compatibility_flags} of installation({workers,account,policies})){
+    assert.ok(compatibility_flags.includes('fetch_redirect_error'));
+    const k=vars.COMPONENT;
+    if(fault===k.toUpperCase())continue;
+    if(fault==='cross'&&k==='admin')vars.ACCOUNT='9'.repeat(32);
+    env[k.toUpperCase()]=new implementations[k]({}, {...vars,...k==='database'?{CERT_AUTH_PUBLICABLE:key,RELEASE_KEY:credential,
+      RELEASE_WITNESS:'3'.repeat(64)}:{CF_DELIVERY_TOKEN:'publish-'+k,CF_STAGE_TOKEN:'stage-'+k}});
+  }
+  const release=new Release({},env);
+  let alarm=false,peak=0;
+  storage.setAlarm=()=>{alarm=true;};
+  const fire=async()=>{
+    let start=requests;
+    await release.scheduled({cron:'*/3 * * * *',noRetry(){}});
+    if(fault==='ok')console.log('Fase inventario',requests-start);
+    peak=Math.max(peak,requests-start);
+    while(alarm){
+      start=requests;alarm=false;
+      const phase=storage.get('phase');
+      await ledger.alarm({retryCount:0});
+      if(fault==='ok')console.log('Fase',phase,requests-start);
+      peak=Math.max(peak,requests-start);
+    }
+  };
+  let github,requests=0;
+  globalThis.fetch=async(url,o)=>{
+    requests++;
+    if(String(url)===issuer+'/.well-known/jwks')return Response.json({keys:[{...publicKey.export({format:'jwk'}),kid:'local',alg:'RS256'}]});
+    const reply=(data,headers)=>Object.defineProperty(Response.json(data,{headers}),'url',{value:url});
+    if(url.startsWith(base))return reply(github[url.slice(base.length)]);
+    if(url==='https://'+target.project+'.supabase.co/rest/v1/rpc/sm_release'){
+      const {body,signature}=JSON.parse(o.body),value=JSON.parse(body);
+      assert.equal(signature,createHmac('sha256',Buffer.from(credential,'hex')).update('sm-https-008-v1\n'+body).digest('hex'));
+      assert.equal(value.op,'ready');assert.equal(value.scope,'release');
+      if(fault==='readLate'&&writes.length===6)throw Error('lectura incierta');
+      return reply({version:plan.schema.version,nonce:value.nonce,inventory:fault==='sql'||(fault==='dbLate'&&writes.length===6)?null:plan.schema.inventory});
+    }
+    if(url==='https://'+target.project+'.supabase.co/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2'){
+      assert.equal(o.method,'GET');assert.equal(o.headers.apikey,key);
+      return reply([{version:plan.schema.version}],{'content-range':'0-0/1'});
+    }
+    const root='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
+    assert.ok(url.startsWith(root));
+    const path=url.slice(root.length),ok=result=>reply({result,errors:[],success:true});
+    for(const [k,list] of Object.entries(groups))for(const name of list){
+      const worker=workers[name],detail='workers/'+worker;
+      if(path===detail)return ok({id:worker,name:fault==='destination'&&name==='admin'?'otro':script(name),subdomain:{previews_enabled:false}});
+      if(path.startsWith(detail+'/versions/')){
+        const v=known[path.split('/')[3].split('?')[0]];
+        if(fault==='artifact'&&name==='dispatch'&&v.id!==active[name])return ok({...v,modules:[{...v.modules[0],content_base64:'YQ=='}]});
+        if(fault==='binding'&&name==='admin')return ok({...v,bindings:v.bindings.slice(1)});
+        return ok(v);
+      }
+      if(path===detail+'/versions?deploy=false'){
+        assert.equal(o.headers.Authorization,'Bearer stage-'+k);
+        const payload=JSON.parse(o.body),version=id();
+        payload.bindings=payload.bindings.map(b=>{
+          if(b.type==='durable_object_namespace')return known[active[name]].bindings.find(x=>x.name===b.name);
+          if(b.type!=='inherit')return b;
+          assert.equal(b.version_id,active[name]);return known[b.version_id].bindings.find(x=>x.name===b.name);
+        });
+        known[version]={...payload,id:version,worker_id:worker};loads.push(name);
+        if(fault==='upload')throw Error('sin acuse de carga');
+        return ok({id:version});
+      }
+      if(path==='scripts/'+script(name)+'/deployments'){
+        if(o.method==='GET')return ok({deployments:[{id:id(),versions:[{version_id:active[name],percentage:100}]}]});
+        assert.equal(o.headers.Authorization,'Bearer publish-'+k);
+        const {versions:[{version_id,percentage}]}=JSON.parse(o.body);
+        assert.equal(percentage,100);assert.equal(known[version_id].worker_id,worker);
+        writes.push(name);active[name]=version_id;
+        if((fault==='panelLate'&&writes.length===6)||(fault==='docsLate'&&writes.length===7))active.panel=versions.panel.id;
+        if(fault==='lost')throw Error('sin acuse');
+        return ok({id:id()});
+      }
+    }
+    assert.fail('Solicitud inesperada');
+  };
+  for(const [i,[head,root,parent]] of [[sha,tree,before],['4'.repeat(40),'5'.repeat(40),sha]].entries()){
+    const run=String(85+i),ci=27+i,raw=packet(run,head,root,parent),hash=await digest(raw);
+    github=JSON.parse(JSON.stringify(gh).replaceAll(sha,head).replaceAll(tree,root).replaceAll(before,parent));
+    github['actions/runs/'+ci]={...github['actions/runs/27'],id:ci,conclusion:fault==='ci'?'failure':'success'};
+    github[Object.keys(gh)[0]].workflow_runs[0].id=ci;
+    github['actions/runs/'+run]={...github['actions/runs/27'],id:Number(run),run_attempt:1,path:workflow};
+    github['actions/runs/'+run+'/artifacts?per_page=100']={total_count:1,artifacts:[{expired:false,
+      name:'cut-'+(fault==='provenance'?'wrong':hash),workflow_run:{head_sha:head,id:Number(run)}}]};
+    github['contents/'+workflow+'?ref='+head]={path:workflow,encoding:'base64',content:pipeline.toString('base64')};
+    if(i){github['pulls/45'].changed_files=1;github['pulls/45/files?per_page=100']=[{filename:'docs/a.md'}];}
+    const gate=async()=> (await release.fetch(new Request('https://release-cert.studiamatch.com/ready/'+head+'/'+root))).status;
+    const send=async(change={},body=raw)=>{
+      const ref='refs/heads/develop',now=Math.floor(Date.now()/1000);
+      const claims={ref,ref_type:'branch',workflow_ref:repo+'/'+workflow+'@'+ref,workflow_sha:head,sha:head,
+        repository:repo,repository_id:repoId,repository_owner_id:ownerId,repository_owner:'romelhc95',
+        event_name:'push',repository_visibility:'public',runner_environment:'github-hosted',run_id:run,run_attempt:'1',
+        aud:'urn:studiamatch:delivery:'+hash,iss:issuer,sub:'repo:romelhc95@'+ownerId+'/studiamatch@'+repoId+':ref:'+ref,
+        iat:now,nbf:now,exp:now+100,jti:id(),...change};
+      const data=encode({kid:'local',alg:'RS256'})+'.'+encode(claims);
+      const token=data+'.'+sign('RSA-SHA256',Buffer.from(data),privateKey).toString('base64url');
+      return (await release.fetch(new Request('https://release-cert.studiamatch.com/package',{method:'POST',
+        headers:{authorization:'Bearer '+token,'content-type':'application/json','x-content-sha256':hash},body}))).status;
+    };
+    await fire();assert.equal(storage.has('staging'),false);assert.equal(await gate(),425);
+    if(fault==='ok'){
+      for(const bad of [{run_attempt:'2'},{ref:'refs/heads/main'},{sha:parent},{run_id:'12'},{workflow_ref:'otro'},{aud:'otro'}])
+        assert.equal(await send(bad),403);
+      assert.equal(await send({},raw+' '),403);
+    }
+    assert.equal(await send(),201);assert.equal(await send(),403);
+    requests=0;
+    if(fault.endsWith('Late')&&(fault!=='docsLate'||i)){
+      await fire();
+      const count=writes.length;
+      assert.equal(count,i?7:6);
+      await fire();await ledger.alarm({retryCount:1});
+      assert.equal(count,writes.length);assert.equal(loads.length,count);
+      console.log('Última promoción',fault,'avanzó',storage.get('head')===head,'pendiente',storage.has('pending'),'paquete',storage.has('package'),'Pages',await gate());
+      assert.equal(storage.get('head')??before,parent);
+      assert.notEqual(storage.get('ready')?.sha,head);
+      assert.equal(storage.get('pending').sha,head);
+      assert.equal(storage.get('package').sha,head);
+      assert.equal(await gate(),425);
+      break;
+    }
+    if(fault!=='ok'&&fault!=='docsLate'){
+      if(['artifact','lost','upload'].includes(fault))await fire();
+      else await assert.rejects(fire());
+      const count=loads.length;
+      if(storage.has('staging'))await fire();
+      assert.equal(loads.length,count);assert.deepEqual(writes,fault==='lost'?['panel']:[]);
+      if(fault==='upload')assert.equal(count,1);
+      assert.equal(await gate(),425);break;
+    }
+    await fire();await fire();
+    assert.deepEqual(writes,i?[...names,gateway]:names);assert.deepEqual(loads,writes);
+    assert.equal(known[active[gateway]].bindings.find(b=>b.name==='COMMIT').text,head);
+    console.log('Corte',i?'docs':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
+    assert.ok(peak<=40);assert.equal(await gate(),204);
+    if(i){active.panel=versions.panel.id;assert.notEqual(await gate(),204);}
+  }
+  console.log('Entrega privada',fault,'cargas',loads.length,'promociones',writes.length);
+}

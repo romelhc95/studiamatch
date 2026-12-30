@@ -66,14 +66,14 @@ test('OIDC sintético de main aislado, rama y SHA exactos, sin segunda ejecució
 
 test('Promoción por cambio tras merge revisado. Sin efectos cruzados ni repetición ante corte',async()=>{
   const {components,promote}=await import('../../scripts/certificacion/acciones/promotion.mjs');
-  assert.deepEqual(components('main',['db/certificacion/supabase/a.sql','docs/b.md']),[]);
+  assert.deepEqual(components('main',['db/certificacion/supabase/a.sql','docs/b.md']),['flows']);
   assert.deepEqual(components('develop',['scripts/certificacion/acciones/trigger.mjs']),['flows']);
   const sha='a'.repeat(40),review={id:'1',repository:repo,repositoryId:repoId,event:'push',workflow:'.github/workflows/catalogo.yml',
     result:'success',protected:true,sha,before:'b'.repeat(40),tree:'c'.repeat(40),mergeSha:sha,base:'develop',branch:'develop',review:'APPROVED',merged:true};
   const seen=new Set(),calls=[];
   const ports={target:'certification',completed:()=>review,changed:()=>['web/src/a.ts','db/certificacion/new.sql'],head:()=>sha,
     reserve({component}){if(seen.has(component))return false;seen.add(component);return true;},
-    publish(x){calls.push(x);},effective:()=>calls.at(-1)};
+    publish(x){calls.push(x);},effective:()=>({...calls.at(-1),gatewaySha:calls.at(-1).sha})};
   for(const patch of [{review:null},{merged:false},{result:'failure'},{protected:false}])
     await assert.rejects(promote('1',{...ports,completed:()=>({...review,...patch})}));
   await assert.rejects(promote('1',{...ports,target:'production'}));
@@ -125,8 +125,8 @@ test('Receptor de merge obtiene revisión y archivos del origen fijado, comprueb
   };
   docs['pulls/2']={...docs['commits/'+sha+'/pulls?per_page=100'][0],merged:true};
   const read=url=>Response.json(docs[url.split(repo+'/')[1]]);
-  const sent=[],env={BRANCH:branch,PUBLISHER:{target:()=>target,previous:()=>base,complete:(before,after)=>{assert.equal(before,base);assert.equal(after,sha);},
-    reserve:()=>true,publish:r=>sent.push(r),effective:()=>sent.at(-1)}};
+  const sent=[],env={BRANCH:branch,PUBLISHER:{target:()=>target,previous:()=>base,preflight(){},complete:(before,after)=>{assert.equal(before,base);assert.equal(after,sha);},
+    reserve:()=>true,publish:r=>sent.push(r),effective:()=>({...sent.at(-1),gatewaySha:sent.at(-1).sha})}};
   assert.deepEqual(await receive('27',env,read),['services','flows']);
   docs['pulls/2/reviews?per_page=100'][0].state='DISMISSED';
   await assert.rejects(receive('27',env,read));
@@ -166,7 +166,7 @@ test('Políticas de producción para la primera configuración y comprobación p
 
 test('La reserva de entrega sobrevive al reinicio y no repite un envío incierto',async()=>{
   const {publisher}=await import('../../scripts/certificacion/acciones/journal.mjs');
-  const base='a'.repeat(40),sha='b'.repeat(40),tree='c'.repeat(40),target='certification';
+  const base='a'.repeat(40),sha='b'.repeat(40),tree='c'.repeat(40),target='production';
   const r={component:'services',target,sha,tree,before:base};
   for(const success of [false,true]){
     let calls=0;
@@ -218,12 +218,16 @@ test('Incorporación a FG1 solo consulta cierre y un cierre incierto detiene FG2
 
 test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fallo sin repetir',async()=>{
   const {descriptor}=await import('../../scripts/certificacion/acciones/release-config.mjs');
-  const {scheduledRelease,runRelease,ready,readGate}=await import('../../scripts/certificacion/acciones/release-control.mjs');
+  const {scheduledRelease,runRelease,ready,readGate,resume}=await import('../../scripts/certificacion/acciones/release-control.mjs');
   const {waitRelease}=await import('../../web/scripts/certificacion.mjs');
   const sha='a'.repeat(40),base='b'.repeat(40),tree='c'.repeat(40),repository={id:Number(repoId),full_name:repo};
   for(const branch of ['develop','main'])for(const fault of ['','ci','database','lost','drift']){
-    const config=descriptor(branch,base),env=config.vars,cert=branch==='develop';
-    assert.deepEqual(config.triggers.crons,['*/5 * * * *']);
+    const config=descriptor(branch,base,'lab'),env=config.vars,cert=branch==='develop';
+    assert.ok(config.compatibility_flags.includes('fetch_redirect_error'));
+    let alarm=false,cut;
+    const {groups,digest}=await import('../../scripts/certificacion/acciones/delivery.mjs');
+    const {deposit}=await import('../../scripts/certificacion/acciones/packet.mjs');
+    assert.deepEqual(config.triggers.crons,[cert?'*/3 * * * *':'*/5 * * * *']);
     assert.equal(config.routes.length,cert?1:0);
     const storage=new Map(),sent=[],seen=[];
     storage.put=storage.set;storage.transaction=fn=>fn(storage);
@@ -240,20 +244,35 @@ test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fa
       'pulls/2/files?per_page=100':['db/free-nueva.mjs','web/src/b.ts','admin/a.ts'].map(filename=>({filename}))
     };
     const read=url=>Response.json(docs[url.split(repo+'/')[1]]);
+    storage.setAlarm=()=>{alarm=true;};
+    if(cert){
+      await runRelease(storage,env,assert.fail);
+      assert.equal(storage.size,0);
+      const bytes=Buffer.alloc(512),modules=Object.fromEntries(Object.values(groups).flat().map(k=>[k,{data:bytes.toString('base64')}]));
+      for(const m of Object.values(modules))m.sha256=await digest(bytes);
+      const raw=JSON.stringify({run:'28',sha,tree,before:base,modules}),hash=await digest(raw);
+      await deposit(storage,env,{run:'28',sha,tree,before:base,hash},raw);
+      docs['actions/runs/28']={...run,id:28,run_attempt:1,path:'.github/workflows/entrega-cert.yml',conclusion:'success'};
+      docs['actions/runs/28/artifacts?per_page=100']={total_count:1,artifacts:[{expired:false,name:'cut-'+hash,workflow_run:{head_sha:sha,id:28}}]};
+    }
     let stale=false;
     for(const {binding,service} of config.services){
       assert.ok(service.startsWith(cert?'sm-cert-':'sm-pro-'));
       const component=binding.toLowerCase();
       env[binding]={
+        observe:()=>({account:'test',schema:{}}),
+        inspect:(r,m)=>Object.fromEntries(Object.keys(m).map(n=>[n,{changed:true}])),
+        stage:()=>({}),
+        preflight:(r,p)=>({...r,cut:cut=p.CUT_SHA256}),
         publish(r){
           assert.equal(r.target,env.TARGET);
           sent.push(r.component);
           if(fault==='lost'&&component==='services')throw Error('acuse perdido');
         },
-        effective(){
+        effective(p){
           seen.push(component);
           const bad=(fault==='database'&&component==='database')||((stale||fault==='drift')&&component==='services');
-          return {component,sha,tree:bad?base:tree,target:env.TARGET};
+          return {component,sha,gatewaySha:sha,tree:bad?base:tree,target:env.TARGET,cut:p?.CUT_SHA256??cut};
         }
       };
     }
@@ -262,7 +281,10 @@ test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fa
       assert.equal(name,'delivery');
       return {process:()=>runRelease(storage,env,read),ready:(s,t)=>ready(storage,env,s,t)};
     }};
-    const fire=()=>scheduledRelease({cron:config.triggers.crons[0],noRetry(){stopped++;}},env);
+    const fire=async()=>{
+      await scheduledRelease({cron:config.triggers.crons[0],noRetry(){stopped++;}},env);
+      while(alarm){alarm=false;await resume(storage,env,read);}
+    };
     const send=async(url,options)=>Object.defineProperty(await readGate(new Request(url,options),env),'url',{value:url});
     if(fault){
       await assert.rejects(fire());
@@ -294,4 +316,40 @@ test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fa
     await assert.rejects(scheduledRelease({cron:'* * * * *',noRetry(){}},env));
     await assert.rejects(scheduledRelease({cron:'*/5 * * * *',noRetry(){}},{...env,BRANCH:cert?'main':'develop'}));
   }
+});
+
+test('Cada SHA actualiza la pasarela aun si solo cambia documentación, workflow o BD',async()=>{
+  const {promote}=await import('../../scripts/certificacion/acciones/promotion.mjs');
+  for(const branch of ['develop','main']){
+    for(const path of ['docs/guia.md','.github/workflows/catalogo.yml','db/free-nueva.mjs','db/certificacion/schema.sql']){
+      const sha='a'.repeat(40),before='b'.repeat(40),tree='c'.repeat(40);
+      const actual=[],ports={target:branch==='develop'?'certification':'production',
+        completed:()=>({id:'1',repository:repo,repositoryId:repoId,event:'push',workflow:'.github/workflows/catalogo.yml',
+          result:'success',protected:true,sha,before,tree,mergeSha:sha,branch,base:branch,review:'APPROVED',merged:true}),
+        changed:()=>[path],head:()=>sha,reserve:()=>true,publish:r=>actual.push(r.component),
+        effective:(target,component)=>({target,component,tree,sha,gatewaySha:sha})};
+      assert.ok((await promote('1',ports)).includes('flows'));
+      assert.deepEqual(actual.filter(x=>x==='flows'),['flows']);
+      await assert.rejects(promote('1',{...ports,effective:(...args)=>({...ports.effective(...args),gatewaySha:before})}));
+    }
+  }
+});
+
+test('Pages dispone de 360 s. Espera tardía, plazo agotado y fase consumida sin reenvío',async()=>{
+  const {waitRelease}=await import('../../web/scripts/certificacion.mjs');
+  const {resume}=await import('../../scripts/certificacion/acciones/release-control.mjs');
+  let elapsed=0;
+  const send=async url=>({url,status:elapsed>=330?204:425});
+  await waitRelease('a'.repeat(40),'b'.repeat(40),send,()=>{elapsed+=15;});
+  assert.equal(elapsed,330);
+  elapsed=0;
+  await assert.rejects(waitRelease('a'.repeat(40),'b'.repeat(40),async url=>({url,status:425}),()=>{elapsed+=15;}));
+  assert.equal(elapsed,360);
+  const db=new Map([['staging',{run:'123',until:Date.now()-1}],['phase','services']]);
+  db.transaction=fn=>fn(db);db.put=db.set;
+  const env={BRANCH:'develop',TARGET:'certification'};
+  await assert.rejects(resume(db,env,assert.fail));
+  await resume(db,env,assert.fail);
+  assert.equal(db.get('loading'),'services');
+  assert.equal(db.has('phase'),false);
 });

@@ -1,12 +1,22 @@
+import {endpoint,ingress,deposit} from './packet.mjs';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
-import {runRelease,scheduledRelease,readGate,ready} from './release-control.mjs';
+import {resume,runRelease,scheduledRelease,readGate,ready} from './release-control.mjs';
 
 export class ReleaseLedger extends DurableObject {
+  async deposit(meta,raw){await deposit(this.ctx.storage,this.env,meta,raw);}
+  async alarm(info){
+    if(info?.retryCount>0)return;
+    try{await resume(this.ctx.storage,this.env);}catch{console.error('Entrega detenida. Conciliar el diario.');}
+  }
   async process(){return runRelease(this.ctx.storage,this.env);}
   async ready(sha,tree){return ready(this.ctx.storage,this.env,sha,tree);}
 }
 export class Release extends WorkerEntrypoint {
   async scheduled(event){await scheduledRelease(event,this.env);}
-  async fetch(request){return readGate(request,this.env);}
+  async fetch(request){
+    if(request.url!==endpoint)return readGate(request,this.env);
+    try{await ingress(request,this.env);return new Response(null,{status:201});}
+    catch{return new Response(null,{status:403});}
+  }
 }
 export default Release;

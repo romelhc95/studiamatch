@@ -81,6 +81,7 @@ try{
   const {testManual}=await import('./manual.mjs');
   await testManual(Manual);
   console.log('Nueve módulos de certificación compilados y verificados, incluido el conductor privado');
+  if(process.argv[2])execFileSync(process.execPath,['tests/catalogo/delivery.mjs',process.argv[2],pack],{stdio:'inherit'});
 }finally{
   rmSync(root,{recursive:true,force:true});
 }

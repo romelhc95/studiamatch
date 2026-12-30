@@ -102,12 +102,71 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   SET LOCAL ROLE sm_catalog_owner;
   SET LOCAL search_path=pg_catalog,catalogo_privado,pg_temp;
   SET LOCAL ROLE NONE;
+  GRANT CREATE ON SCHEMA public TO sm_admin_reader;
   GRANT sm_admin_reader TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
   SET LOCAL ROLE sm_catalog_owner;
   GRANT CREATE ON SCHEMA catalogo_privado TO sm_admin_reader;
   SET LOCAL ROLE sm_admin_reader;
   ALTER TABLE admin_privado.https_keys DROP CONSTRAINT https_keys_scope_check,
-    ADD CHECK(scope IN ('enrol','panel','flow','site','approve','night','observe_operator','observe_verifier','routine'));
+    ADD CHECK(scope IN ('enrol','panel','flow','site','approve','night','observe_operator','observe_verifier','routine','release'));
+  -- Solo metadatos. El modo ready de 008 no escribe nonces ni admite un usuario.
+  CREATE FUNCTION public.sm_release(body text,signature text) RETURNS jsonb
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $release$
+  DECLARE q jsonb; layout text;
+  BEGIN
+    q:=catalogo_privado.https_authorize('release',body,signature);
+    IF q->>'op' IS DISTINCT FROM 'ready' OR current_setting('role')<>'anon'
+       OR (SELECT trim(pg_get_viewdef(oid)) FROM pg_class WHERE relnamespace='public'::regnamespace AND relname='studiamatch_esquema_certificacion') IS DISTINCT FROM 'SELECT ''20261230150016''::text AS version;'
+      THEN RAISE insufficient_privilege; END IF;
+    SELECT (WITH ns AS (SELECT * FROM pg_namespace WHERE nspname IN ('catalogo_privado','admin_privado')),
+ r AS (SELECT c.*,n.nspname||'.'||c.relname AS label FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+   WHERE n.oid IN (SELECT oid FROM ns) OR n.nspname='public'),
+ roles AS (SELECT * FROM pg_roles WHERE rolname IN ('sm_catalog_owner','sm_admin_reader')),
+ api AS (SELECT oid,rolname,rolsuper FROM pg_roles WHERE rolname IN ('postgres','anon','authenticated','service_role',
+   'supabase_storage_admin','supabase_realtime_admin','authenticator')),
+ items(x) AS (
+ SELECT jsonb_build_array('ns',nspname,pg_get_userbyid(nspowner),nspacl::text) FROM ns
+ UNION ALL SELECT jsonb_build_array('role',rolname,rolsuper,rolcanlogin,rolbypassrls,rolinherit,rolcreaterole,rolcreatedb,rolreplication) FROM roles
+ UNION ALL SELECT jsonb_build_array('grant',pg_get_userbyid(roleid),pg_get_userbyid(member),CASE WHEN roleid IN (SELECT oid FROM roles) THEN grantor=10 ELSE grantor='supabase_admin'::regrole END,
+   admin_option,inherit_option,set_option)
+   FROM pg_auth_members WHERE roleid IN (SELECT oid FROM roles) OR member IN (SELECT oid FROM roles)
+    OR roleid IN (SELECT oid FROM api WHERE rolname<>'postgres')
+    OR (roleid IN ('pg_read_all_data'::regrole,'pg_write_all_data'::regrole) AND member='postgres'::regrole)
+ UNION ALL SELECT jsonb_build_array('api',a.rolname,a.rolsuper,
+   has_schema_privilege(a.oid,'public','USAGE'),
+   pg_has_role(a.oid,'pg_read_all_data','MEMBER'),
+   pg_has_role(a.oid,'pg_write_all_data','MEMBER'),pg_has_role(a.oid,'authenticated','USAGE'),
+   pg_has_role(a.oid,'authenticated','SET'),has_function_privilege(a.oid,to_regprocedure('public.admin_signed_rpc(text,jsonb,text)'),'EXECUTE'),
+   EXISTS(SELECT FROM ns WHERE has_schema_privilege(a.oid,ns.oid,'USAGE,CREATE')),
+   ARRAY(SELECT label FROM r WHERE relkind IN ('r','v') AND has_table_privilege(a.oid,r.oid,'SELECT') ORDER BY label COLLATE "C"))
+ FROM api a
+ UNION ALL SELECT jsonb_build_array('owner',oid::regrole::text,has_schema_privilege(oid,'public','CREATE'),
+    has_schema_privilege(oid,'extensions','USAGE,CREATE'),has_database_privilege(oid,current_database(),'CREATE'),
+    has_function_privilege(oid,(SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid WHERE n.nspname='extensions' AND p.proname='hmac' AND p.proargtypes='17 17 25'::oidvector),'EXECUTE'),
+    has_function_privilege(oid,(SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON p.pronamespace=n.oid WHERE n.nspname='extensions' AND p.proname='hmac' AND p.proargtypes='17 17 25'::oidvector),'EXECUTE WITH GRANT OPTION')) FROM roles
+ UNION ALL SELECT jsonb_build_array('rel',label,relkind,pg_get_userbyid(relowner),relacl::text,reloptions,relrowsecurity,relforcerowsecurity,
+   CASE WHEN relkind='v' THEN pg_get_viewdef(oid,false) WHEN relkind='i' THEN pg_get_indexdef(oid) END) FROM r
+ UNION ALL SELECT jsonb_build_array('att',label,attnum,attname,format_type(atttypid,atttypmod),attnotnull,
+    attacl::text,attgenerated,attidentity,pg_get_expr(adbin,adrelid)) FROM r JOIN pg_attribute ON attrelid=r.oid
+    LEFT JOIN pg_attrdef ON adrelid=attrelid AND adnum=attnum WHERE attnum>0
+ UNION ALL SELECT jsonb_build_array('chk',label,conname,convalidated,pg_get_constraintdef(c.oid)) FROM r JOIN pg_constraint c ON conrelid=r.oid
+ UNION ALL SELECT jsonb_build_array('trg',label,tgenabled,CASE WHEN NOT tgisinternal THEN pg_get_triggerdef(t.oid) END)
+   FROM r JOIN pg_trigger t ON tgrelid=r.oid
+ UNION ALL SELECT jsonb_build_array('rule',label,rulename,ev_enabled,pg_get_ruledef(w.oid)) FROM r JOIN pg_rewrite w ON ev_class=r.oid
+   WHERE rulename<>'_RETURN'
+ UNION ALL SELECT jsonb_build_array('rls',label,polname,polcmd,polpermissive,
+   ARRAY(SELECT pg_get_userbyid(u) FROM unnest(polroles) u),pg_get_expr(polqual,polrelid),pg_get_expr(polwithcheck,polrelid))
+   FROM r JOIN pg_policy ON polrelid=r.oid
+ UNION ALL SELECT jsonb_build_array('fn',pg_get_functiondef(p.oid),pg_get_userbyid(proowner),proacl::text)
+   FROM pg_proc p WHERE pronamespace IN (SELECT oid FROM ns) OR pronamespace='public'::regnamespace
+)
+SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,'UTF8')),'hex') FROM items) INTO layout;
+    IF clock_timestamp()>=to_timestamp((q->>'end')::bigint) THEN RAISE insufficient_privilege; END IF;
+    RETURN jsonb_build_object('nonce',q->>'nonce','inventory',layout,'version','20261230150016');
+  EXCEPTION WHEN OTHERS THEN RAISE insufficient_privilege USING MESSAGE='Metadatos sin confirmar';
+  END $release$;
+  REVOKE ALL ON FUNCTION public.sm_release(text,text) FROM PUBLIC,anon,authenticated,service_role;
+  GRANT EXECUTE ON FUNCTION public.sm_release(text,text) TO anon;
   CREATE FUNCTION catalogo_privado.routine_auth(body text,signature text) RETURNS jsonb
     LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $auth$
     SELECT catalogo_privado.https_authorize('routine',body,signature)
@@ -135,6 +194,7 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   SET LOCAL ROLE sm_catalog_owner;
   REVOKE CREATE ON SCHEMA catalogo_privado FROM sm_admin_reader;
   SET LOCAL ROLE NONE;
+  REVOKE CREATE ON SCHEMA public FROM sm_admin_reader;
   REVOKE sm_admin_reader FROM postgres GRANTED BY postgres;
   GRANT CREATE ON SCHEMA public TO sm_catalog_owner;
   SET LOCAL ROLE sm_catalog_owner;
@@ -722,6 +782,6 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
    FROM pg_proc p WHERE pronamespace IN (SELECT oid FROM ns) OR pronamespace='public'::regnamespace
 )
 SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,'UTF8')),'hex') FROM items) INTO actual;
-  IF actual IS DISTINCT FROM '3ced5983710886e5146f4d6c4df68ef3592b3da2c31439c04fd93c43912b1436' THEN RAISE EXCEPTION 'Inventario 016 %',actual; END IF;
+  IF actual IS DISTINCT FROM '749aebd0d5140ebaca8d426e975f7070411d960ef70a5b0554f3de20b6ccb4c7' THEN RAISE EXCEPTION 'Inventario 016 %',actual; END IF;
 END
 $certificacion$;

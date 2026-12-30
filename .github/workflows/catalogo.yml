@@ -84,6 +84,7 @@ jobs:
           test "$(grep -Fxc '015 Admin AAL2, incidencia de modalidad con fuente exacta, cero fichas editables' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '015 piloto cerrado, permiso independiente, dos ediciones, una pendiente y retiro terminal' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 PG17 transición exacta y rollback' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '016 metadatos firmados, inventario exacto, sin uso de negocio ni escritura' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 servicio sin órdenes, descubrimiento, calidad, fecha, gracia, retirada y pausa' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 botón manual durante pausa, reserva única y calendario independiente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 condición de baja 259199 f, 259200 f, 259201 t' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
@@ -230,6 +231,10 @@ jobs:
           test "$uid" -gt 0
           node_bin="$(command -v node)"
           test "$node_bin" = "$RUNNER_TOOL_CACHE/node/20.20.2/x64/bin/node"
+          entrega=''
+          if [ "${GITHUB_BASE_REF:-}" = develop ] || { [ -z "${GITHUB_BASE_REF:-}" ] && [ "$GITHUB_REF_NAME" = develop ]; }; then
+            entrega="$RUNNER_TEMP/acciones-014"
+          fi
           perfil="$(mktemp -d "$RUNNER_TEMP/admin.XXXXXXXX")"
           sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv \
             --reuid="$uid" --regid="$gid" --clear-groups \
@@ -256,5 +261,5 @@ jobs:
                 "$1" "$compiled/cloudflare/access.test.mjs"
                 NODE_PATH="$PWD/web/node_modules" "$1" "$compiled/cloudflare/free.test.mjs"
                 "$1" --test tests/catalogo/servicios.test.mjs tests/catalogo/dmc.test.mjs tests/catalogo/harvester.test.mjs tests/catalogo/harvester-chain.test.mjs
-                "$1" tests/catalogo/paquetes.mjs
-              ' _ "$node_bin"
+                "$1" tests/catalogo/paquetes.mjs "$2"
+              ' _ "$node_bin" "$entrega"

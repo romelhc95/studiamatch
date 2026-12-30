@@ -4,7 +4,8 @@ import {check,repo,repoId,revision,whole} from './contrato.mjs';
 
 export function components(branch,paths){
   check(['develop','main'].includes(branch)&&Array.isArray(paths)&&paths.length);
-  const changed=new Set();
+  // La audiencia OIDC exige el HEAD incluso cuando solo cambió documentación.
+  const changed=new Set(['flows']);
   for(const file of paths){
     check(typeof file==='string'&&!file.startsWith('/')&&!file.includes('..'));
     if(/^(tests\/|docs\/|\.github\/)|\.md$/.test(file))continue;
@@ -45,7 +46,7 @@ export async function promote(runId,ports){
     check(await ports.reserve(request)===true);
     await ports.publish(request);
     const got=await ports.effective(target,component);
-    check(got.sha===r.sha&&got.tree===r.tree&&got.target===target&&got.component===component);
+    check(got.sha===r.sha&&got.tree===r.tree&&got.target===target&&got.component===component&&(component!=='flows'||got.gatewaySha===r.sha));
     effects.push(component);
   }
   return effects;
