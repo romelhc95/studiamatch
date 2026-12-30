@@ -71,6 +71,13 @@ jobs:
             --mount "type=bind,src=$node_bin,dst=/usr/local/bin/node,readonly" \
             --entrypoint /bin/bash postgres:17-bookworm /lab/tests/pg17/run.sh | tee "$RUNNER_TEMP/catalogo-pg17.log"
 
+      - name: Horarios de certificación · laboratorio PG17
+        if: (github.base_ref || github.ref_name) == 'develop'
+        shell: bash
+        run: |
+          test "$(grep -Fxc '012 PG17 desde 011, dos proveedores intactos, hora diaria, domingo a lunes, medianoche y reversión' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '012 revisión por estación, contención confirmada, motivo y un solo evento' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+
       - name: FG1 · descubrimiento en laboratorio PG17
         if: (github.base_ref || github.ref_name) == 'develop'
         shell: bash

@@ -1,6 +1,6 @@
 // Lectura separada del piloto. El corte de partida y los bytes de cada orden
 // ya aprobada los conserva el custodio fuera de la base.
-import { guard011 } from './contrato.mjs';
+import { guard012 } from './contrato.mjs';
 import { createHash } from 'node:crypto';
 export function pilotSQL(pin, decisions) {
   if (!/^[a-f0-9]{64}$/.test(pin) || typeof pin!=='string' ||
@@ -41,7 +41,7 @@ export function pilotSQL(pin, decisions) {
         encode(sha256(convert_to(jsonb_build_object('institutions',jsonb_agg(inst ORDER BY id),
           'profiles',jsonb_agg(profile ORDER BY id))::text,'UTF8')),'hex') digest FROM pairs p)
   SELECT jsonb_build_object('pairs',n,'active',active,'events',(SELECT count(*) FROM events),
-    'verified',coalesce((${guard011}) AND n=28 AND active<=3 AND consistent AND digest='${pin}'
+    'verified',coalesce((${guard012}) AND n=28 AND active<=3 AND consistent AND digest='${pin}'
       AND (SELECT count(*) FROM catalogo_privado.institutions)=28
       AND (SELECT count(*) FROM catalogo_privado.institution_profiles)=28
       AND (SELECT count(*) FROM events)=${decisions.length}

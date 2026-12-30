@@ -4,11 +4,11 @@ Para empaquetar los adaptadores privados y comprobar su cierre consultar [Servic
 
 ## Alcance de instalación
 
-Solo la integración nativa de certificación para develop puede aplicar las sentencias de 007, 008, 009, 010 y 011. Mantener desactivados previews, planificadores, tráfico y correo hasta revisar cada servicio. No ejecutar el banco contra una instancia de servicio. No hay cambios en Pro.
+Solo la integración nativa de certificación para develop puede aplicar las sentencias de 007, 008, 009, 010, 011 y 012. Mantener desactivados previews, planificadores, tráfico y correo hasta revisar cada servicio. No ejecutar el banco contra una instancia de servicio. No hay cambios en Pro.
 
 1. El custodio debe contrastar por un segundo canal proyecto, clúster, seis versiones, recibo de 006, 28 pares inactivos y 19 perfiles con semillas. Conservar el documento y su SHA-256 fuera de Git. La instalación exige el esquema exacto y el recuento, no conoce la huella privada del lote. Si aún no se hizo la carga, se debe completar y conciliar sobre 006 antes de solicitar la migración. La instalación completa sin esta parada se detendrá.
-2. Revisar SQL y manifiesto. 007 añade las tablas pair_event e invitations para completar 26 tablas con RLS forzada, sustituye los dos CHECK de inactividad por transiciones controladas y mantiene las vistas anónimas vacías. Actualiza el cuerpo de la RPC de rol con la misma firma y ACL. Los cinco grupos nuevos no pueden iniciar sesión. No se crea cuenta, membresía ni estación. No hay concesiones para roles API. El recibo de versión es la última escritura. 008 agrega dos tablas privadas vacías y limita el acceso nuevo a cinco RPC firmadas. El transporte conserva 008. CI en push protegido y Pages exigen dos lecturas consecutivas del esquema 011.
-3. Verificar por separado historial, inventario, grupos y corte institucional. Para 007 añadir al observador PG17 el booleano `serviceScope` de `db/free-nueva/contrato.mjs`. Para 008, 009, 010 y 011 usar `httpsScope` en ese mismo campo y exigir además `httpsGuard`. Solo sobre 010 usar `pilotSQL(pin,decisions)` de `conciliar.mjs` en una conexión READ ONLY. El pin es el de 006. Las decisiones son un arreglo inicialmente vacío de objetos con los bytes de la orden en `raw` y su SHA-256 aprobado en `approval`. Exigir verified verdadero. El recibo de 006 se conserva como antecedente y su operador de importación queda cerrado. Verificar aparte tablas no cubiertas por el recibo. La gestión privada admite los prefijos exactos de 006 a 010. El alta directa queda prohibida tras 007. Se conserva el recibo físico de la membresía de transición.
+2. Revisar SQL y manifiesto. 007 añade las tablas pair_event e invitations para completar 26 tablas con RLS forzada, sustituye los dos CHECK de inactividad por transiciones controladas y mantiene las vistas anónimas vacías. Actualiza el cuerpo de la RPC de rol con la misma firma y ACL. Los cinco grupos nuevos no pueden iniciar sesión. No se crea cuenta, membresía ni estación. No hay concesiones para roles API. El recibo de versión es la última escritura. 008 agrega dos tablas privadas vacías y limita el acceso nuevo a cinco RPC firmadas. El transporte conserva 008. CI en push protegido y Pages exigen dos lecturas consecutivas del esquema 012.
+3. Verificar por separado historial, inventario, grupos y corte institucional. Para 007 añadir al observador PG17 el booleano `serviceScope` de `db/free-nueva/contrato.mjs`. Para 008, 009, 010, 011 y 012 usar `httpsScope` en ese mismo campo y exigir además `httpsGuard`. Solo sobre 012 usar `pilotSQL(pin,decisions)` de `conciliar.mjs` en una conexión READ ONLY. El pin es el de 006. Las decisiones son un arreglo inicialmente vacío de objetos con los bytes de la orden en `raw` y su SHA-256 aprobado en `approval`. Exigir verified verdadero. El recibo de 006 se conserva como antecedente y su operador de importación queda cerrado. Verificar aparte tablas no cubiertas por el recibo. La gestión privada admite los prefijos exactos de 006 a 010. El alta directa queda prohibida tras 007. Se conserva el recibo físico de la membresía de transición.
 
 ## Configuración cerrada
 
@@ -66,7 +66,7 @@ Para los ensayos, seguir el [protocolo A01–A21](aceptacion-007.md).
 ## Harvester y ventanas
 
 - Consultar [Harvester de 010](harvester-010.md) para selección de proveedor desde Admin, custodia, evidencia literal y comprobación de uso. La única admisión de FG2 consume el caso incluso si falla la captura.
-- El panel fija pausa y hora por estación, en America/Lima. Sin hora solo cabe la orden manual. Un disparador externo autorizado puede usar `scheduled:true` en el mismo runStation. La admisión bajo bloqueo consume una ventana diaria por estación, incluso al reanudar. El planificador y la aprobación de lote son externos. Cambiar la hora no habilita ninguna fuente ni inicia trabajos. El bloqueo no puede cancelar una solicitud de red ya iniciada.
+- El panel fija la pausa, los días y la hora de Lima por estación. Ver [horarios de 012](horarios-012.md). En certificación el conductor solo admite órdenes manuales autorizadas. La pausa no cancela una solicitud de red ya iniciada.
 
 ## Admin y web
 
@@ -87,7 +87,7 @@ Para esta variante el custodio debe aprobar expresamente una política por insti
 
 ## Desactivación y retorno
 
-Detener órdenes, denegar servicio de lectura positiva y admisión de contactos, confirmar disable por nueva orden para el tipo afectado, comprobar sus dos eventos y los pares restantes. Para un cierre total comprobar los 28 inactivos, reconstruir con permiso vacío y retirar bindings del piloto. No reactivar ni suprimir historial. El parche inverso solo revierte archivos antes de instalar. Una 011 fallida revierte toda la sentencia. Tras commit conservar 011 y el marcador hasta una corrección nativa revisada. No restaurar el código que exige 006 contra una base con 007.
+Detener órdenes, denegar servicio de lectura positiva y admisión de contactos, confirmar disable por nueva orden para el tipo afectado, comprobar sus dos eventos y los pares restantes. Para un cierre total comprobar los 28 inactivos, reconstruir con permiso vacío y retirar bindings del piloto. No reactivar ni suprimir historial. El parche inverso solo revierte archivos antes de instalar. Una 012 fallida revierte toda la sentencia. Tras commit conservar 012 y el marcador hasta una corrección nativa revisada. No restaurar el código que exige 006 contra una base con 007.
 
 ## Integración local de la cola
 

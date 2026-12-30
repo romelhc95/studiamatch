@@ -6,7 +6,7 @@ import {adminBank} from './pilot-admin.mjs';
 import {pilotSQL} from '../../db/free-nueva/conciliar.mjs';
 import {pairSQL as act,firstReservationSQL,identifyOwnerSQL} from '../../db/free-nueva/contrato.mjs';
 import {inventorySQL} from '../../db/free-nueva/perfiles.mjs';
-export async function testPilot({sql,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,quality,receiptSQL}) {
+export async function testPilot({sql,copy011,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,quality,weekly,receiptSQL}) {
 const bench=(body,ts=['institutions','institution_profiles','flow_control','flow_batch'])=>`BEGIN;
  GRANT sm_catalog_owner TO postgres WITH ADMIN FALSE, INHERIT FALSE, SET TRUE GRANTED BY postgres;
  SET LOCAL ROLE sm_catalog_owner;
@@ -91,7 +91,7 @@ assert.equal(stable(),old);
 assert.equal(sql(receiptSQL(pin)),receipt006);
 applyNext(pilot,false,true);
 await (await import('./clientes.mjs')).clients(sql,inspect,sql(witness));
-await (await import('./https.mjs')).transition({sql,inspect,snapshot,stable,applyNext,https,canonical,types,quality,denied,read});
+await (await import('./https.mjs')).transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,denied,read});
 await (await import('./first-race.mjs')).firstRace('replay_lab',witness,first);
 const identify=subject=>`BEGIN; SET LOCAL sm.expected_target='${sql(witness)}';
  SET LOCAL sm.owner_request='${JSON.stringify({subject,workName:first.workName})}';

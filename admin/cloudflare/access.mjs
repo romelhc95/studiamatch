@@ -73,7 +73,7 @@ async function parseForm(request, expected, missingCookie = false, panel = false
     text += decoder.decode(value, { stream: true });
   }
   const form = new URLSearchParams(text + decoder.decode());
-  if(panel)expected=controlFields(form.get('move'))??expected;
+  if(panel)expected=controlFields(form.get('move'),form)??expected;
   if (panel && form.get('move') === 'save') expected = ['view', 'move', 'reason', ...draftKeys];
   if (panel && ['publish','withdraw'].includes(form.get('move'))) expected = ['view', 'move', 'reason'];
   if (missingCookie && expected === fields.login && form.has('deadline')) expected = [...expected, 'deadline'];
