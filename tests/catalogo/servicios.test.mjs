@@ -17,7 +17,7 @@ const fixture=readFileSync(source,'utf8').replace("'./identity.mjs'","'"+new URL
 const {database}=await import('data:text/javascript;base64,'+Buffer.from(fixture).toString('base64'));
 const config=scope=>({CERT_SERVICE:scope,CERT_VERSION:version,CERT_AUTH_PUBLICABLE:apikey,
   CERT_HTTPS_KEY:randomBytes(32).toString('hex'),CERT_DB_WITNESS:randomBytes(32).toString('hex')});
-const scopes=['enrol','panel','approve','flow','site'];
+const scopes=['enrol','panel','approve','flow','site','night'];
 const addr='https://'+certificationTarget.project+'.supabase.co/rest/v1/rpc/sm_';
 function mock(t,send){
   const original=globalThis.fetch;
@@ -42,7 +42,7 @@ test('008 montaje limitado, cierre sin credenciales y sin transporte alternativo
     assert.throws(()=>database({...e,...patch},'site'));
   assert.equal(calls,0);
 });
-test('cinco sondas, ámbito y firma propia sin JWT anónimo ni SQL transportado',async t=>{
+test('seis sondas, ámbito y firma propia sin JWT anónimo ni SQL transportado',async t=>{
   const seen=new Set();
   let reply;
   mock(t,(url,init)=>reply(url,init));
@@ -66,7 +66,7 @@ test('cinco sondas, ámbito y firma propia sin JWT anónimo ni SQL transportado'
     assert.equal(await db.ready(),version);
     await assert.rejects(db.query('SELECT 1',[]));
   }
-  assert.equal(seen.size,5);
+  assert.equal(seen.size,6);
 });
 test('usuario verificado por llamada, sesión, sujeto y MFA en Panel y complete',async t=>{
   const subject=randomUUID(),session=randomUUID(),now=Math.floor(Date.now()/1000);
@@ -139,4 +139,27 @@ test('un POST aunque falte el acuse, cambie destino, versión, forma o tamaño',
   const before=calls;
   await assert.rejects(sitePort(db).current('x'.repeat(65536)));
   assert.equal(calls,before);
+});
+
+test('014 solo custodia lee y propone por HTTPS, sin SQL o reenvío ante pérdida',async t=>{
+  const night=database(config('night'),'night'),pin=hash(randomUUID());
+  for(const role of scopes.filter(x=>x!=='night')){
+    const db=database(config(role),role);
+    assert.equal(db.read,undefined);
+    assert.equal(db.propose,undefined);
+  }
+  const seen=[];
+  mock(t,(url,init)=>{
+    assert.equal(url,addr+'night');
+    const q=JSON.parse(JSON.parse(init.body).body);
+    assert.equal(q.scope,'night');
+    assert.equal(q.args[0],pin);
+    seen.push(q.op);
+    if(q.op==='read')return ack(url,q,{value:{digest:pin}});
+    throw Error('Corte de ensayo');
+  });
+  assert.deepEqual(await night.read(pin),{digest:pin});
+  await assert.rejects(night.propose(pin,'{}',{}),/sin confirmar/);
+  await assert.rejects(night.query('SELECT 1',[]));
+  assert.deepEqual(seen,['read','propose']);
 });

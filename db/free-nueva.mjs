@@ -11,7 +11,10 @@ export const flowVersion = '20261228045454';
 export const pilotVersion = '20261228144341';
 export const transportVersion = '20261229032727';
 export const seedVersion = '20261229192152';
-export const certificationVersion = '20261230033611';
+export const certificationVersion = '20261230053014';
+const layout014 = 'd668f61815c1cf3d080e6c1a5dacfce693ced4e721393ec43c3709f3fb225028';
+export const ordersVersion = '20261230033611';
+const policy014 = 'e4b3390b68e9fc442ca15743c8c7a5d0f0f33b86d2fff624296b00191d49cec8';
 const policy013 = '8b36bd7b4a55e6439d750bbbe5b681bf28f5d19c1e261370c57d2ecbaf676a1c';
 const layout013 = 'b7bc5a8a0d76b25ac767a99ac43ad53c2c8c098852443b6deae12a16c613e4c8';
 export const weeklyVersion = '20261230023941';
@@ -32,7 +35,8 @@ const pin34 = '38f0c44aef48eb7c5aee82e7bde01a054f454140c0b4327c80df8f41d7932453'
 const pin37 = 'ba1643c83a77460ecc02c80bd3e667d96b752ee1b2747b13ce60de5df4691969';
 const pin38 = '415e75b1189fe9af0e5d6ae0db1345e303fa801cf66410b7f2f1649c87e99ddf';
 const pin39 = '8fdc35d5403da7b9c64c9ec10927c43b00dfc38a6b955e1f25537088791026cd';
-const pin = '5a51f05415d9287f1ef0255ada49b7bdc31bf2bd4accfc96e295ee5a8a4319b0';
+const pin = '89969ecf2e24fc4980a6067b6ccd57f868ffa025b03c9e909de545bf5b6c45bf';
+const pin42 = '5a51f05415d9287f1ef0255ada49b7bdc31bf2bd4accfc96e295ee5a8a4319b0';
 const pin41 = 'efdf7e5a706b5e27ff86f0d4a0eca4b08a2e20c81e63e9dfc94ec19ddfbbf81f';
 const pin40 = 'f311523060ed52c216b72188bca5dadfdb1daddbe77cca5c2c6c706136163ed4';
 const pin35 = '0db95dcc55d74ef1bf5b0c84f71268f4bb5c3d2c248dc47cca94b49a7a96058f';
@@ -112,6 +116,7 @@ function verifyLayout(total, layout) {
   if (total>=5) {
     names.push('catalogo_privado.institution_profiles');
     if (total>=6) {
+      if(total>=14) names.push('catalogo_privado.pilot_night');
       if(total>=13) names.push('admin_privado.order_keys','catalogo_privado.pilot_order');
       if(total>=8) names.push('admin_privado.https_keys','admin_privado.https_used');
       if(total>=7) names.push('catalogo_privado.pair_event','admin_privado.invitations');
@@ -122,12 +127,12 @@ function verifyLayout(total, layout) {
       }
     }
     names.sort();
-    requireMatch(layout.inventory===(total===13 ? layout013 : total===12 ? layout012 : total===11 ? layout011 : total===10 ? layout010 : total===9 ? layout009 : total===8 ? layout008 : total===7 ? layout007 : total===5
+    requireMatch(layout.inventory===(total===14 ? layout014 : total===13 ? layout013 : total===12 ? layout012 : total===11 ? layout011 : total===10 ? layout010 : total===9 ? layout009 : total===8 ? layout008 : total===7 ? layout007 : total===5
       ? 'be5849e56f64d5116fc9dd9dd59a9ff0076201bc4d7d312d056494ebc992e04f'
       : 'a6b1dedbc60756dcfc0929c8661a0cb80b9b76c5b5d57749fbfc6591e60bf161'));
   }
   const tables = names.length;
-  if (total>=7) requireMatch(layout.serviceScope===true && digest(JSON.stringify(layout.admin.policies))===(total>=13?policy013:total>=8?policy008:policy007));
+  if (total>=7) requireMatch(layout.serviceScope===true && digest(JSON.stringify(layout.admin.policies))===(total>=14?policy014:total>=13?policy013:total>=8?policy008:policy007));
   requireMatch(layout && JSON.stringify(layout.names) === JSON.stringify(names) && layout.tables === tables && layout.forced === tables &&
     isDeepStrictEqual(layout.admin,total >= 7 ? {...admin006,functions:[...admin006.functions.slice(0,3),[admin006.functions[3][0],rpc007,...admin006.functions[3].slice(2)]],policies:layout.admin.policies} : total === 6 ? admin006 : total >= 3 ? admin002 : null) &&
     layout.adminRpc === (total >= 3) && layout.privateAccess === false &&
@@ -143,7 +148,7 @@ function verifyLayout(total, layout) {
     const schema = layout.views.studiamatch_esquema_certificacion;
     requireMatch(schema?.columns === 1 && schema.invoker === true && schema.barrier === true &&
       schema.contract === digest('[["version","text"]]') &&
-      schema.definition === digest(` SELECT '${total===9 ? seedVersion : total===10 ? typesVersion : total===11 ? qualityVersion : total===12 ? weeklyVersion : certificationVersion}'::text AS version;`) &&
+      schema.definition === digest(` SELECT '${total===9 ? seedVersion : total===10 ? typesVersion : total===11 ? qualityVersion : total===12 ? weeklyVersion : total===13 ? ordersVersion : certificationVersion}'::text AS version;`) &&
       layout.anonSchemaMarker === true);
   }
   if (!total) return;
@@ -179,11 +184,12 @@ export function inspectBundle(paths, read, initial = false) {
   const pr34=initial && !legacy && digest(read(manifest))===pin34;
   const pr35=initial && !legacy && digest(read(manifest))===pin35;
   const pr37=initial && !legacy && digest(read(manifest))===pin37;
+  const pr42=initial && !legacy && digest(read(manifest))===pin42;
   const pr41=initial && !legacy && digest(read(manifest))===pin41;
   const pr40=initial && !legacy && digest(read(manifest))===pin40;
   const pr39=initial && !legacy && digest(read(manifest))===pin39;
   const pr38=initial && !legacy && digest(read(manifest))===pin38;
-  const data = JSON.parse(take(manifest, pr41 ? pin41 : pr40 ? pin40 : pr39 ? pin39 : pr38 ? pin38 : pr37 ? pin37 : pr35 ? pin35 : pr34 ? pin34 : old006 ? pin006 : legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
+  const data = JSON.parse(take(manifest, pr42 ? pin42 : pr41 ? pin41 : pr40 ? pin40 : pr39 ? pin39 : pr38 ? pin38 : pr37 ? pin37 : pr35 ? pin35 : pr34 ? pin34 : old006 ? pin006 : legacy ? previousPin : pr31 ? pin31 : pr32 ? pin32 : pin));
   if (!legacy && !pr31) take(prefix+'perfiles.mjs',data.privateSha256);
   if (!legacy && !pr31 && !pr32) take(prefix+'membresia.mjs',data.operatorSha256);
   const entries = [...data.installed];
@@ -201,9 +207,11 @@ export function inspectBundle(paths, read, initial = false) {
         if(!pr34 && !pr35 && !pr37 && !pr38 && !pr39) requireMatch(marker.migrations[6]?.version===qualityVersion);
         if(!pr34 && !pr35 && !pr37 && !pr38 && !pr39 && !pr40) requireMatch(marker.migrations[7]?.version===weeklyVersion);
         if(!initial || !pr41 && !pr34 && !pr35 && !pr37 && !pr38 && !pr39 && !pr40)
-          requireMatch(marker.migrations[8]?.version===certificationVersion);
+          requireMatch(marker.migrations[8]?.version===ordersVersion);
+        if(!initial || !pr42 && !pr41 && !pr40 && !pr39 && !pr38 && !pr37 && !pr35 && !pr34)
+          requireMatch(marker.migrations[9]?.version===certificationVersion);
       }
-      requireMatch(marker.migrations.length===(old006?2:pr34||pr35?3:pr37?4:pr38?5:pr39?6:pr40?7:pr41?8:9) && marker.migrations[0].version===profileVersion &&
+      requireMatch(marker.migrations.length===(old006?2:pr34||pr35?3:pr37?4:pr38?5:pr39?6:pr40?7:pr41?8:pr42?9:10) && marker.migrations[0].version===profileVersion &&
         marker.migrations[1].version===flowVersion);
       entries.push(...marker.migrations);
     }

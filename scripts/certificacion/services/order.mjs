@@ -35,3 +35,16 @@ export function instruction(env,raw,kind){
   }
   return item;
 }
+
+// El enlace de lectura solo resuelve la huella de una propuesta vigente.
+// Sin montaje nocturno se mantiene la fijación manual de 013.
+export async function resolveOrder(env,raw){
+  if(!('CERT_NIGHT' in env || 'CERT_NIGHT_READ' in env))return env;
+  if(typeof raw!=='string'||raw.length>32768||!/^[0-9a-f]{64}$/.test(env.CERT_NIGHT)||
+    ['CERT_COMMAND','CERT_ORDER_SHA256','CERT_ORIGIN','CERT_PAIR','CERT_INSTITUTION','CERT_ENGINE','AI'].some(k=>k in env))
+    throw Error('Montaje incompatible');
+  const hash=createHash('sha256').update(raw).digest('hex');
+  const pins=await env.CERT_NIGHT_READ.resolve(env.CERT_NIGHT,hash);
+  if(pins?.CERT_ORDER_SHA256!==hash)throw Error('Orden desconocida');
+  return pins;
+}

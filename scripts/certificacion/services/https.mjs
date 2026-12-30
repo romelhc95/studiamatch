@@ -55,12 +55,12 @@ async function receipt(response,url,scope,nonce,signal){
 
 export function database(env,scope){
   const {CERT_HTTPS_KEY:key,CERT_DB_WITNESS:target,CERT_AUTH_PUBLICABLE:apikey}=env;
-  if(!Object.hasOwn(grants,scope)||scope!==env.CERT_SERVICE||env.CERT_VERSION!==version||
+  if((!Object.hasOwn(grants,scope)&&scope!=='night')||scope!==env.CERT_SERVICE||env.CERT_VERSION!==version||
     !hex(key)||!hex(target)||key===target||typeof apikey!=='string'||hash(apikey)!==certificationTarget.keyPin||
     Object.keys(env).some(k=>!['CERT_DB_WITNESS','CERT_HTTPS_KEY'].includes(k)&&
       /^(?:CERT_HYPERDRIVE|HYPERDRIVE|CERT_DB_|CERT_HTTPS_|DATABASE_URL|SUPABASE_|PG(?:HOST|USER|PORT|DATABASE|PASSWORD|SSL))/.test(k)))
     throw Error('Cliente no configurado');
-  const statements=new Map(grants[scope].map(fn=>{
+  const statements=new Map((grants[scope]??[]).map(fn=>{
     const op=fn.split('(')[0];
     return [`SELECT catalogo_privado.${op}(${args[op]}) AS value`,op];
   }));
@@ -79,7 +79,10 @@ export function database(env,scope){
       return await receipt(response,url,scope,nonce,signal);
     }catch{throw Error('Operación privada sin confirmar');}
   }
-  return {project,version,async ready(){
+  return {project,version,...scope==='night'&&{
+    read:pin=>run('read',[pin]),
+    propose:(pin,raw,proofs)=>run('propose',[pin,raw,proofs])
+  },async ready(){
     if(await run('ready',[])!==true)throw Error('Sin disponibilidad');
     return version;
   },async query(statement,values,ctx){

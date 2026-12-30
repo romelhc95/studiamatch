@@ -34,10 +34,15 @@ export function issuer(policy,key,inspect){
     }
     // Lectura propia, sin aceptar banderas ni política desde el documento.
     const observed=await inspect();
-    check(observed.schema==='20261230033611' && observed.target===target && observed.pair===pair &&
+    const suffix=[];
+    if(policy.night!==undefined){
+      check(hex(policy.night) && observed.night===policy.night && observed.schema==='20261230053014');
+      suffix.push('night-014/'+policy.night);
+    }
+    check(['20261230033611','20261230053014'].includes(observed.schema) && observed.target===target && observed.pair===pair &&
       observed.siteClosed===true && observed.manualOnly===true && observed.engineAbsent===true &&
       observed.tlsVerified===true && observed.separated===true && observed.priorReconciled===true &&
       begin<=Date.now() && Date.now()<end);
-    return createHmac('sha256',key).update(['sm-order-013/'+purpose,target,digest].join('\n')).digest('hex');
+    return createHmac('sha256',key).update(['sm-order-013/'+purpose,target,digest,...suffix].join('\n')).digest('hex');
   };
 }

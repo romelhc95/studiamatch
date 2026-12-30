@@ -23,7 +23,7 @@ try{
   symlinkSync(resolve('web'),join(root,'web'),'dir');
   run('admin/cloudflare/compilar-previa.cjs',resolve('web'),'admin/cloudflare');
   run(services+'/build.mjs',pack);
-  const entries=['admin','approve','custody','enrol','flow','manual','panel','site'].map(name=>name+'.mjs');
+  const entries=['admin','approve','custody','enrol','flow','manual','night','panel','site'].map(name=>name+'.mjs');
   assert.deepEqual(readdirSync(pack).sort(),entries);
   for(const name of entries)run('--check',join(pack,name));
   // Node carga los ESM finales. Solo el módulo propio del runtime se sustituye.
@@ -64,10 +64,19 @@ try{
   assert.deepEqual(output.attempts,[{...sealed,result:'confirmed'}]);
   assert.equal(calls,1);
   console.log('Custodia aislada. Seal y Engine compilados con enlace AI simulado.');
+  const nightModule=await import(pathToFileURL(join(pack,'night.mjs')));
+  const {Night}=nightModule;
+  for(const name of ['Night','StationStep','OriginStep','Custodian','Reader','Witness','Prover']){
+    assert.equal(typeof nightModule[name],'function',name);
+    assert.ok(!('fetch' in nightModule[name].prototype));
+  }
+  assert.equal(typeof Night.prototype.scheduled,'function');
+  assert.equal(typeof Night.prototype.advance,'function');
+  assert.ok(!('fetch' in Night.prototype));
   const {Manual}=await import(pathToFileURL(join(pack,'manual.mjs')));
   const {testManual}=await import('./manual.mjs');
   await testManual(Manual);
-  console.log('Ocho módulos de certificación compilados y verificados, incluido el conductor privado');
+  console.log('Nueve módulos de certificación compilados y verificados, incluido el conductor privado');
 }finally{
   rmSync(root,{recursive:true,force:true});
 }
