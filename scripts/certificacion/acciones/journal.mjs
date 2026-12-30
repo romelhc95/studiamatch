@@ -1,3 +1,4 @@
+import {recovery} from './recovery.mjs';
 import {prepare,queue} from './prepare.mjs';
 import {check,revision,whole} from './contrato.mjs';
 
@@ -16,18 +17,18 @@ export function publisher(storage,env,packet,resuming=false,grant){
   return {
     target:()=>target,
     async previous(scope){check(scope===target);return prior(storage);},
-    async preflight(release,run,changes){
+    async preflight(release,run,changes,parent){
       check(target==='certification'&&release.target===target&&revision(release.sha)&&
         revision(release.tree)&&await prior(storage)===release.before&&!await storage.get('pending'));
       const parts=['database','services','flows','admin'];
       for(const k of parts)check(port(k)&&typeof port(k).preflight==='function'&&
         typeof port(k).effective==='function'&&(k==='database'||typeof env['ACTIVATE_'+k.toUpperCase()]?.activate==='function'));
-      check(whole(run)&&packet?.sha===release.sha&&packet.tree===release.tree&&packet.before===release.before&&
+      check(whole(run)&&packet?.sha===release.sha&&packet.tree===release.tree&&packet.before===parent&&(packet.before===release.before||recovery(packet.before,release.before))&&
         typeof env.DATABASE.observe==='function'&&parts.slice(1).every(k=>typeof port(k).inspect==='function'&&typeof env['STAGE_'+k.toUpperCase()]?.stage==='function'));
       if(!resuming){
         await storage.transaction(async tx=>{
           check(!await tx.get('staging')&&!await tx.get('pending')&&await prior(tx)===release.before);
-          await tx.put('staging',{...release,run,until:Date.now()+135000});
+          await tx.put('staging',{...release,run,parent,until:Date.now()+135000});
           await tx.delete('checked');
           for(const k of parts.slice(1))await tx.delete('receipt-'+k);
         });
@@ -35,7 +36,7 @@ export function publisher(storage,env,packet,resuming=false,grant){
         return false;
       }
       const stage=await storage.get('staging'),profile=await storage.get('profile');
-      check(stage.run===run&&stage.sha===release.sha&&Date.now()<stage.until&&
+      check(stage.run===run&&stage.parent===parent&&stage.sha===release.sha&&Date.now()<stage.until&&
         profile.CUT_SHA256===await storage.get('checked')&&await storage.get('loading')==='promote');
       prepared={...release,until:stage.until,cut:profile.CUT_SHA256,profile};
     },

@@ -27,7 +27,8 @@ for(const k of Object.keys(groups)){
   for(const op of ['stage','activate','publish'])assert.equal(typeof Delivery.prototype[op],'undefined');
   implementations[k]=Delivery;
 }
-const sha='a'.repeat(40),tree='b'.repeat(40),before='c'.repeat(40),account='d'.repeat(32),id=()=>crypto.randomUUID();
+import {base45,merge45} from '../../scripts/certificacion/acciones/recovery.mjs';
+const sha='a'.repeat(40),tree='b'.repeat(40),before=base45,account='d'.repeat(32),id=()=>crypto.randomUUID();
 const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:16,version:'20261230150016',
   inventory:'c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838',project:await digest(target.project),observation:await digest('prueba')}};
 const txt=(name,text)=>({type:'plain_text',name,text}),secret=name=>({name,type:'secret_text'});
@@ -261,7 +262,8 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
         e.CHANNEL=env['CHANNEL_'+(e.ACT+'_'+e.COMPONENT).toUpperCase()]=await digest(id());
       }
     }
-    const run=String(85+i),ci=27+i,raw=packet(run,head,root,parent),hash=await digest(raw);
+    const bridge=!i&&['ok','lost','panelLate'].includes(fault);
+    const run=String(85+i),ci=27+i,raw=packet(run,head,root,bridge?merge45:parent),hash=await digest(raw);
     github=JSON.parse(JSON.stringify(gh).replaceAll(sha,head).replaceAll(tree,root).replaceAll(before,parent));
     github['actions/runs/'+ci]={...github['actions/runs/27'],id:ci,conclusion:fault==='ci'?'failure':'success'};
     github[Object.keys(gh)[0]].workflow_runs[0].id=ci;
@@ -270,6 +272,19 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
       name:'cut-'+(fault==='provenance'?'wrong':hash),workflow_run:{head_sha:head,id:Number(run)}}]};
     github['contents/'+workflow+'?ref='+head]={path:workflow,encoding:'base64',content:pipeline.toString('base64')};
     if(i){github['pulls/45'].changed_files=1;github['pulls/45/files?per_page=100']=[{filename:'docs/a.md'}];}
+    if(bridge){
+      const tip='e921a2b6fd125d7e0277b4380a3bc561e822a77a';
+      github['actions/runs/52861277938']={...github['actions/runs/27'],id:52861277938,run_attempt:1,head_sha:merge45};
+      github['git/commits/'+merge45]={sha:merge45,tree:{sha:'7752c99cdb9cd2b596f19cfddf0b5fffd3790793'},parents:[{sha:before},{sha:tip}]};
+      github['git/commits/'+head].parents=[{sha:merge45},{sha:root}];
+      github['commits/'+head+'/pulls?per_page=100'][0].number=46;
+      github['pulls/46']={...pr,number:46,base:{...pr.base,sha:merge45},head:{sha:root,repo:repository},changed_files:1};
+      github['pulls/46/files?per_page=100']=[{filename:workflow}];
+      github['pulls/46/reviews?per_page=100']=[{...github['pulls/45/reviews?per_page=100'][0],commit_id:root}];
+      Object.assign(github['pulls/45'],{merge_commit_sha:merge45,head:{sha:tip,repo:repository},changed_files:80});
+      github['pulls/45/reviews?per_page=100'][0].commit_id=tip;
+      for(let j=0;j<77;j++)github['pulls/45/files?per_page=100'].push({filename:'scripts/certificacion/'+j+'.mjs'});
+    }
     const gate=async()=> (await release.fetch(new Request('https://release-cert.studiamatch.com/ready/'+head+'/'+root))).status;
     const send=async(change={},body=raw)=>{
       const ref='refs/heads/develop',now=Math.floor(Date.now()/1000);
@@ -289,7 +304,30 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
         assert.equal(await send(bad),403);
       assert.equal(await send({},raw+' '),403);
     }
+    if(bridge&&fault==='ok'){
+      const old=github['git/commits/'+merge45];
+      for(const o of [old.tree,...old.parents]){
+        const saved=o.sha;o.sha=tree;assert.equal(await send(),403);o.sha=saved;
+      }
+      const initial=env.INITIAL_HEAD;
+      env.INITIAL_HEAD=merge45;assert.equal(await send(),403);env.INITIAL_HEAD=initial;
+      for(const k of ['pending','staging','head','loading','ready','returns']){
+        storage.set(k,before);assert.equal(await send(),403);storage.delete(k);
+      }
+    }
     assert.equal(await send(),201);assert.equal(await send(),403);
+    if(bridge&&fault==='ok'){
+      const ci45=github['actions/runs/52861277938'];
+      for(const [o,k,v] of [[github['pulls/45'].head,'sha',tree],
+        [ci45,'head_branch','main'],[ci45,'conclusion','failure'],[ci45,'event','pull_request'],
+        [github['pulls/45/reviews?per_page=100'][0],'state','DISMISSED'],
+        [github['pulls/46/reviews?per_page=100'][0],'state','DISMISSED'],
+        [github['git/commits/'+head].parents[0],'sha',before],[github['git/commits/'+head].parents[0],'sha',tree],[github['pulls/46'].base,'ref','main']]){
+        const saved=o[k];o[k]=v;await assert.rejects(fire());o[k]=saved;
+        assert.equal(storage.has('staging'),false);assert.equal(loads.length,0);
+      }
+      console.log('Continuidad #45: rechazos previos sin reserva');
+    }
     requests=0;
     if(fault.endsWith('Late')&&(fault!=='docsLate'||i)){
       await fire();

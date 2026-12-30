@@ -1,3 +1,4 @@
+import {recovery,merge45,base45,tip45} from './recovery.mjs';
 import {Buffer} from 'node:buffer';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import {check,exact,repo,repoId,ownerId,revision,whole,json} from './contrato.mjs';
@@ -56,6 +57,11 @@ export async function ingress(req,env,jwks=keys,read=fetch){
   check(branch.protected===true&&branch.name==='develop'&&branch.commit.sha===sha);
   const commit=await github('git/commits/'+sha,read);
   check(commit.sha===sha&&commit.tree.sha===tree&&commit.parents[0].sha===before);
+  if(before===merge45){
+    const old=await github('git/commits/'+merge45,read);
+    check(old.sha===merge45&&old.tree.sha==='7752c99cdb9cd2b596f19cfddf0b5fffd3790793'&&
+      old.parents.length===2&&old.parents[0].sha===base45&&old.parents[1].sha===tip45);
+  }
   const file=await github('contents/'+workflow+'?ref='+sha,read);
   check(file.path===workflow&&file.encoding==='base64'&&await digest(Buffer.from(file.content,'base64'))===env.PIPELINE_SHA256);
   await env.LEDGER.getByName('delivery').deposit({run,sha,tree,before,hash},raw);
@@ -65,8 +71,13 @@ export async function deposit(storage,env,meta,raw){
   check(env.BRANCH==='develop'&&env.TARGET==='certification'&&await digest(raw)===meta.hash);
   const chunks=[];for(let i=0;i<raw.length;i+=64000)chunks.push(raw.slice(i,i+64000));
   await storage.transaction(async tx=>{
-    check(!await tx.get('package')&&!await tx.get('pending')&&!await tx.get('staging')&&
-      ((await tx.get('head'))??env.INITIAL_HEAD)===meta.before);
+    const head=await tx.get('head');
+    check(meta.sha!==merge45&&!await tx.get('package')&&!await tx.get('pending')&&!await tx.get('staging'));
+    if(meta.before===merge45){
+      check(head===undefined&&recovery(meta.before,env.INITIAL_HEAD));
+      for(const k of ['ready','returns','profile','phase','loading','checked','closing','bytes0',
+        'receipt-services','receipt-flows','receipt-admin'])check(await tx.get(k)===undefined);
+    }else check((head??env.INITIAL_HEAD)===meta.before);
     for(let i=0;i<chunks.length;i++)await tx.put('bytes'+i,chunks[i]);
     await tx.put('package',{...meta,count:chunks.length});
   });
