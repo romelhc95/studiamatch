@@ -118,7 +118,7 @@ test('Panel fija modelos por consulta privada, separa claves, caduca y no devuel
   const html=view=>settingsPage({...view,csrf:'control'},String,(action,label)=>action+label);
   const empty=html({controls});
   assert(!empty.includes('name="key"'));
-  assert(!empty.includes('name="model"') && empty.includes('Elegir proveedor'));
+  assert(!empty.includes('name="model"') && empty.includes('Selecciona proveedor'));
   const saved=[],requests=[],key='sk-'+secret,gkey='gsk_'+randomBytes(20).toString('hex');
   const vault=custody(randomBytes(32),providers({...env,CERT_GROQ_ENABLED:'1',AI:{
     run(){assert.fail();},async models(){return [modelId,'@cf/meta/'+small,'ajeno'].map(name=>({name}));}
@@ -142,7 +142,10 @@ test('Panel fija modelos por consulta privada, separa claves, caduca y no devuel
   const reason='Prueba acotada';
   const opened=(await send('open',null)).state;
   async function select(provider){
-    const state=(await send('select:0',opened,{provider})).state;
+    const directory=async()=>({source:'index',enabled:['groq','openai','cloudflare'],
+      entries:['groq','openai','cloudflare-workers-ai'].map(id=>({id,name:id}))});
+    const listed=await send('directory',opened,{slot:0},{directory});
+    const state=(await send('select:0',listed.state,{provider})).state;
     assert.equal(state.selected.provider,provider);
     return state;
   }
@@ -150,7 +153,9 @@ test('Panel fija modelos por consulta privada, separa claves, caduca y no devuel
   assert(!controlFields('control:catalog:cloudflare').includes('key'));
   assert.deepEqual(controlFields('control:put:groq'),['view','move','model','reason']);
   for(const [provider,values] of [['openai',{key:gkey}],['groq',{key}],['cloudflare',{key}],['openai',{}]]){
-    assert.equal((await send('catalog:'+provider,await select(provider),values)).view.status,'unavailable');
+    const rejected=await send('catalog:'+provider,await select(provider),values);
+    assert.equal(rejected.view.status,'unavailable');
+    assert(!html(rejected.view).includes('name="model"'));
   }
   assert.equal(requests.length,0);
   assert.equal((await send('catalog:openai',await select('openai'),{key},{})).view.status,'unavailable');
@@ -159,7 +164,8 @@ test('Panel fija modelos por consulta privada, separa claves, caduca y no devuel
     assert.deepEqual(view.offer,{provider,aliases,slot:0});
     const markup=html(view);
     assert(markup.includes('name="model"')&&!markup.includes('ajeno'));
-    assert.equal(markup.includes('value="'+cloudflare+'" selected'),provider==='cloudflare');
+    assert(!markup.includes(' selected') && !markup.includes('name="key"'));
+    assert(markup.includes('Selecciona modelo') && markup.includes('Guardar'));
     for(const alias of aliases)assert(markup.includes('value="'+alias+'"'));
     assert(!JSON.stringify(state).includes(secret)&&!JSON.stringify(state).includes(gkey));
     assert(!/cipher|gsk_|sk-/.test(JSON.stringify(view)+markup));

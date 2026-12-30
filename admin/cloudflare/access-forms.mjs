@@ -83,6 +83,19 @@ export const style = `
   }
   .filters label { min-width: 0; margin: 0; }
   fieldset { min-width: 0; }
+  main:has(.harvester) { width: min(100%, 48rem); }
+  .harvester { margin: 1rem 0 2rem; }
+  .harvester fieldset { margin: 0; border: 1px solid #dbe2f0; border-radius: .8rem; padding: .75rem; }
+  .harvester legend { padding: 0 .3rem; color: #353ba0; font-weight: 650; }
+  .harvester .positions { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: .65rem; }
+  .harvester .find { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .5rem; align-items: end; }
+  .harvester .find > * { margin: 0; }
+  .harvester .secondary button { background: #eef0ff; color: #31379b; margin-bottom: 0; }
+  .harvester .secondary button:hover { background: #e0e4ff; }
+  .harvester .actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+  .harvester .actions button { flex: 1 1 10rem; }
+  .harvester summary { color: #333aa2; font-weight: 600; cursor: pointer; padding: .75rem 0; }
+  .harvester [hidden] { display: none; }
   select { width: 100%; margin-top: .35rem; border: 1px solid #8793ac; padding: .5rem; border-radius: .5rem;
     min-height: 3rem; color: inherit; background: white; font: inherit; }
   nav { display: flex; gap: .5rem; }
@@ -234,7 +247,7 @@ function render(title, label, content, status = 200, script = '') {
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
-    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-7NRJfTY02HWuIqGIMS+wmoob7tL0Gh6RcBdqn3CXXhE='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-ty4Z1c3Rr7budzJxKJkU5G3fGa+gIw1BJEAOuJbxPD0='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
       + (script === checkLogin ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'"
         : script === checkTotp ? "; script-src 'sha256-n4FZkqq2KH2W3Lspgn5hODrse1BnKpoerxC/15hAKMQ='" : ""),
     'X-Robots-Tag': 'noindex, nofollow',

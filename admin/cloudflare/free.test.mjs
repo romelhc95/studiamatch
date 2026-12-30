@@ -2507,7 +2507,7 @@ test('007 UI de usuario editorial con MFA, sin administración ni bandeja',async
   assert.match(view.html,/Curso de ensayo 1/);
   assert.match(view.html,/Rol activo · Usuario/);
   assert.match(view.html,/Alba Norte · SM-1234567890.*a@example.invalid/s);
-  assert.doesNotMatch(view.html,/Administrar portal|control:open|Solicitudes de información|Revisar retiro/);
+  assert.doesNotMatch(view.html,/Administrar portal|control:open|Solicitudes de información|Revisar retiro|Harvester|control:directory/);
 });
 
 import {formPage} from './access-forms.mjs';
@@ -2616,10 +2616,14 @@ test('011 catálogo privado de un uso en el panel MFA. Elegir, guardar sin clave
   const first=await page(await get(f.send,cookie),cookie);
   const controls=await page(await post(first,'open'),cookie);
   assert.doesNotMatch(controls.html,/name="key"/);
-  const directory=await page(await post(controls,'directory'),cookie);
+  const directory=await page(await post(controls,'directory',{slot:'0'}),cookie);
   assert.match(directory.html,/Sin integración revisada/);
-  const selected=await page(await post(directory,'select:0',{provider}),cookie);
-  assert.match(selected.html,/Consultar modelos de Groq/);
+  const results=await page(await post(directory,'search',{query:'GrOq'}),cookie);
+  assert.match(results.html,/1 de 2 en el directorio/);
+  assert.doesNotMatch(results.html,/name="key"|name="model"/);
+  const selected=await page(await post(results,'select:0',{provider}),cookie);
+  assert.match(selected.html,/Clave API de Groq/);
+  assert.match(selected.html,/Validar clave y consultar modelos/);
   const lookup=()=>post(selected,'catalog:groq',{key});
   const offer=await page(await lookup(),cookie);
   assert.match(offer.html,/openai\/gpt-oss-20b/);
@@ -2628,6 +2632,7 @@ test('011 catálogo privado de un uso en el panel MFA. Elegir, guardar sin clave
   const save=()=>post(offer,'put:groq',{model,reason:'Selección de prueba'});
   const saved=await page(await save(),cookie);
   assert.match(saved.html,/Operación confirmada/);
+  assert.match(saved.html,/Guardado para FG2 · Groq · openai\/gpt-oss-20b/);
   assert.match(saved.html,/Desactivar Groq/);
   assert.equal((await save()).status,409);
   const reloaded=await page(await post(saved,'open'),cookie);

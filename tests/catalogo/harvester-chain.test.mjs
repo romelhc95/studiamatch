@@ -166,7 +166,7 @@ test('Harvester distingue la prioridad guardada del fallo del directorio y expli
   const {view}=await controlPage({previous,form},execute);
   const html=settingsPage(view,String,(_,label)=>label);
   assert(html.includes('Prioridad actualizada.') && html.includes('Principal · Mistral'));
-  assert(html.includes('No se pudo actualizar el directorio de proveedores. Se muestran las integraciones disponibles y se conserva el orden guardado.'));
+  assert(!html.includes('No se pudo actualizar'));
   assert(html.includes('Si el proveedor no confirma la solicitud, FG2 se detiene para evitar un posible cobro duplicado.'));
 });
 
@@ -189,26 +189,40 @@ test('Directorio explícito de 334 entradas. La oferta externa no controla capac
     catalog(){executed.push('catalog');}
   };
   const post=(move,previous,provider)=>controlPage({previous,
-    form:new URLSearchParams({move:'control:'+move,...provider?{provider}:{}})},async op=>{
+    form:new URLSearchParams({move:'control:'+move,...move==='directory'?{slot:'1'}:
+      move==='search'?{query:provider}:provider?{provider}:{}})},async op=>{
     assert.equal(op,'manage');return controls;
   },services);
   const opened=await post('open');
   assert.equal(requests.length,0);
-  assert.equal(opened.view.menu.enabled.length,3);
+  assert(!opened.view.menu);
+  assert(!settingsPage(opened.view,String,(_,label)=>label).includes('name="provider"'));
+  assert.equal((await post('select:1',opened.state,'groq')).view.status,'unavailable');
   const refreshed=await post('directory',opened.state);
   assert.deepEqual(refreshed.view.menu.enabled,['groq','cloudflare']);
   assert.equal(refreshed.view.entries.length,334);
   const html=settingsPage({...refreshed.view,csrf:'vista'},s=>s.replaceAll('<','&lt;'),(move,label)=>label);
   assert(!/IGNORAR|otro[.]invalid|<Otra>|name="key"/.test(html));
-  assert(html.includes('otro-331') && html.includes('Principal · OpenAI'));
-  assert.equal(html.match(/name="provider"/g).length,3);
+  assert(html.includes('otro-331') && html.includes('Sin integración revisada'));
+  assert.equal(html.match(/name="provider"/g).length,1);
+  const filtered=await post('search',refreshed.state,'oTrA');
+  assert.deepEqual(filtered.view.entries.map(e=>e.id),['groq']);
+  assert.equal((await post('select:1',filtered.state,'cloudflare')).view.status,'unavailable');
+  const unknown=await post('search',filtered.state,'OTRO-331');
+  assert.equal(unknown.view.entries.length,1);
+  const unavailable=settingsPage(unknown.view,String,(_,label)=>label);
+  assert(unavailable.includes('Sin integración revisada') && !unavailable.includes('name="key"'));
+  assert.equal((await post('select:1',unknown.state,'otro-331')).view.status,'unavailable');
+  assert.equal((await post('search',unknown.state,'')).view.entries.length,334);
+  assert.deepEqual((await post('search',unknown.state,'jamás')).view.entries,[]);
+  assert.equal(requests.length,1);
   for(const [position,id] of [[0,'otro-1'],[1,'openai'],[2,'groq'],[3,'cloudflare']]){
     const res=await post('select:'+position,refreshed.state,id);
     assert.equal(res.view.status,'unavailable');
   }
   const selected=await post('select:1',refreshed.state,'cloudflare');
   const binding=settingsPage(selected.view,String,(move,label)=>label);
-  assert(!binding.includes('name="key"') && binding.includes('Consultar modelos de Cloudflare'));
+  assert(!binding.includes('name="key"') && binding.includes('Consultar modelos de mi cuenta') && binding.includes('Cloudflare Workers AI'));
   data={version:1,providers:Object.fromEntries([record('openai'),record('otro-332')])};
   const changed=await post('directory',selected.state);
   assert.deepEqual(changed.view.menu.enabled,['openai']);
@@ -216,7 +230,11 @@ test('Directorio explícito de 334 entradas. La oferta externa no controla capac
   for(data of [null,{...index,version:2},{version:1,providers:{fake:{id:'groq',name:'fake'}}}]){
     const res=await post('directory',refreshed.state);
     assert.equal(res.view.menu.source,'offline');
-    assert.deepEqual(res.view.menu.enabled,opened.view.menu.enabled);
+    assert.deepEqual(res.view.menu.enabled,[]);
+    const offline=settingsPage(res.view,String,(_,label)=>label);
+    assert(offline.includes('No se pudo actualizar el directorio de proveedores. Se conserva el orden guardado.'));
+    assert(offline.includes('Volver a consultar el directorio') && !/name="(?:provider|key|model)"/.test(offline));
+    assert.equal((await post('select:1',res.state,'groq')).view.status,'unavailable');
     assert.deepEqual(res.view.controls,controls);
   }
   assert.deepEqual(executed,[]);

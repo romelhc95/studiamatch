@@ -151,6 +151,12 @@ export async function journey({id,secondPair,actor,digest,operator,approver,sql,
     if(model){
       const {chain}=fg2(previous.controls),pos=chain.findIndex(x=>x.provider===name);
       const slot=index??(pos===-1?chain.length:pos);
+      const entries=['openai','groq','cloudflare-workers-ai','google','mistral'].map(id=>({id,name:id}));
+      const directory=async()=>({source:'index',enabled:['openai','groq','cloudflare','google','mistral'],entries});
+      const start=new URLSearchParams({move:'control:directory',slot});
+      previous=(await controlPage({form:start,previous},call,{directory})).state;
+      const search=new URLSearchParams({move:'control:search',query:name});
+      previous=(await controlPage({form:search,previous},call,{})).state;
       const pick=new URLSearchParams({move:'control:select:'+slot,provider:name});
       previous=(await controlPage({form:pick,previous},call,vault)).state;
       const form=new URLSearchParams({move:'control:catalog:'+name,...key?{key}:{}});

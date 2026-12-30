@@ -4,7 +4,8 @@ import {integrations,compatible,modelName} from './harvester-models.mjs';
 export function controlFields(move) {
   if(!move?.startsWith('control:'))return;
   const fields=['view','move'];
-  if(move==='control:directory')return fields;
+  if(move==='control:directory')return [...fields,'slot'];
+  if(move==='control:search')return [...fields,'query'];
   if(/^control:select:[012]$/.test(move))return [...fields,'provider'];
   const provider=move.split(':')[2];
   if(Object.hasOwn(integrations,provider)){
@@ -27,37 +28,58 @@ export async function controlPage(request,execute,capabilities,digest) {
   const reason=form.get('reason')?.trim();
   let status,selected,choice,entries,message;
   const fg2=controls=>controls.flows.find(f=>f.station==='FG2');
-  let menu=previous?.menu;
-  if(!menu || action==='directory'){
+  let menu;
+  // Consultar el índice solo al iniciar un puesto. Buscar reutiliza el corte privado
+  // de esta vista. No enviar al directorio el texto introducido ni conservarlo.
+  if(action==='directory'||action==='search'){
     try{
-      const directory=await capabilities.directory(action==='directory');
-      const {enabled,source}=directory;
-      entries=directory.entries;
-      const listed=source==='index'?new Set(entries.map(row=>row.id)):null;
-      menu={source,enabled:Object.keys(integrations).filter(id=>enabled.includes(id) &&
-        (!listed || listed.has(integrations[id].directory??id)))};
-    }catch{menu={source:'offline',enabled:[]};}
-  }
-  if(action.startsWith('select:')){
+      const search=action==='search',slot=search?previous.menu.slot:Number(form.get('slot'));
+      const {chain,generation}=fg2(previous.controls);
+      check((search || /^[012]$/.test(form.get('slot'))) && Number.isInteger(slot) && slot<=chain.length);
+      const directory=search?previous.menu:await capabilities.directory(true);
+      if(directory.source!=='index'){
+        menu={slot,source:'offline',enabled:[],generation};
+      }else{
+        check(!search || directory.generation===generation);
+        const all=directory.entries;
+        const term=search?form.get('query').trim().toLowerCase():'';
+        check(term.length<=120 && Array.isArray(all) && all.length>0 && all.length<=1000);
+        entries=all.filter(row=>[row.id,row.name].some(v=>v.toLowerCase().includes(term)));
+        const available=Object.keys(integrations).filter(code=>directory.enabled.includes(code) &&
+          all.some(row=>row.id===(integrations[code].directory??code)));
+        const matches=available.filter(code=>entries.some(row=>row.id===(integrations[code].directory??code)));
+        menu={slot,generation,source:'index',entries:all,enabled:available,matches,total:all.length};
+      }
+    }catch{
+      const slot=action==='search'?previous?.menu?.slot:Number(form.get('slot'));
+      if(Number.isInteger(slot) && slot>=0 && slot<3)menu={slot,source:'offline',enabled:[]};
+      else status='unavailable';
+    }
+  }else if(action.startsWith('select:')){
     try{
       const provider=form.get('provider'),slot=Number(action.slice(7));
       const {generation,chain}=fg2(previous.controls);
+      const list=previous.menu;
       check(/^select:[012]$/.test(action) && form.getAll('provider').length===1 && !form.has('key') &&
-        menu.enabled.includes(provider) && slot<=chain.length && !chain.some((r,i)=>i!==slot && r.provider===provider));
+        list?.source==='index' && list.slot===slot && list.generation===generation && list.matches.includes(provider) &&
+        slot<=chain.length && !chain.some((r,i)=>i!==slot && r.provider===provider));
       selected={provider,slot,generation};
+      menu={slot};
     }catch{status='unavailable';}
   }else if(action.startsWith('catalog:')){
     const provider=action.slice(8);
     try{
-      check(previous?.selected?.provider===provider && menu.enabled.includes(provider) &&
-        form.getAll('key').length===(provider==='cloudflare'?0:1));
+      check(previous?.selected?.provider===provider && form.getAll('key').length===(provider==='cloudflare'?0:1));
       const {slot,generation}=previous.selected;
+      menu={slot};
+      selected=previous.selected;
       const options=await capabilities.catalog(provider,form.get('key')??undefined);
       check(Array.isArray(options) && options.length && options.every(o=>o.provider===provider &&
         compatible(provider,o.model)) && new Set(options.map(o=>o.model)).size===options.length);
       choice={provider,slot,options,generation,until:Date.now()+300000};
+      selected=undefined;
     }catch{status='unavailable';}
-  }else if(action!=='open' && action!=='directory'){
+  }else if(action!=='open'){
     try{
       check(previous && reason && Array.from(reason).length>=8 && Array.from(reason).length<=1000);
       let operation='manage', args;
@@ -114,32 +136,101 @@ export async function controlPage(request,execute,capabilities,digest) {
       check(receipt?.committed===true && receipt.event);
       if(action==='invite') check(await capabilities.send(receipt.event,form.get('address').trim().toLowerCase())===true);
       status='ok';
-      if(operation==='settings' && args.action==='engine')
-        message={put:'Proveedor guardado',remove:'Proveedor desactivado',up:'Prioridad actualizada',down:'Prioridad actualizada',rules:'Solo reglas activado'}[args.change];
+      if(operation==='settings' && args.action==='engine'){
+        message=args.change==='put'?'Guardado para FG2 · '+integrations[args.provider].label+' · '+modelName(args.provider,args.sealed.model):
+          {remove:'Proveedor desactivado',up:'Prioridad actualizada',down:'Prioridad actualizada',rules:'Solo reglas activado'}[args.change];
+      }
     }catch{ status??='unknown'; }
   }
   const controls=await execute('manage',{action:'overview'});
   check(Array.isArray(controls?.members) && Array.isArray(controls.pending) && Array.isArray(controls.audit) && Array.isArray(controls.flows));
-  if((choice||selected) && (choice??selected).generation!==fg2(controls).generation){
-    choice=selected=undefined;
+  const pending=choice??selected??menu;
+  if(pending?.generation!==undefined && pending.generation!==fg2(controls).generation){
+    choice=selected=menu=undefined;
     status='stale';
   }
   const offer=choice && {provider:choice.provider,slot:choice.slot,aliases:choice.options.map(o=>o.model)};
-  return {state:{controls,choice,selected,menu},view:{controls,status,offer,selected,menu,entries,message}};
+  const display=menu && {slot:menu.slot,source:menu.source,total:menu.total,enabled:menu.enabled};
+  return {state:{controls,choice,selected,menu},view:{controls,status,offer,selected,menu:display,entries,message}};
 }
 
 export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:[]},entries,message},escape,button) {
   const text=v=>escape(String(v??'—'));
   const chain=controls.flows.find(row=>row.station==='FG2')?.chain??[];
   const labels=Object.fromEntries(Object.entries(integrations).map(([id,spec])=>[id,spec.label]));
-  const slots=['Principal','Suplente 1','Suplente 2'];
+  const slots=['Principal','Opción 2','Opción 3'];
   const form=(body,op,label)=>`<form action="/admin/" method="post" autocomplete="off">
     <input type="hidden" name="view" value="${csrf}">${body}
     <label>Motivo<textarea required minlength="8" maxlength="1000" name="reason"></textarea></label>
     ${op?button('control:'+op,label):label}</form>`;
+  const post=body=>'<form method="post" action="/admin/" autocomplete="off"><input type="hidden" name="view" value="'+csrf+'">'+body+'</form>';
+  const start=(slot,label)=>post('<input type="hidden" name="slot" value="'+slot+'">'+button('control:directory',label));
+  const cancel=post(button('control:open','Cancelar'));
+  function setup(){
+    const slot=menu.slot;
+    if(!Number.isInteger(slot))return '';
+    const title=slots[slot],provider=offer?.provider??selected?.provider;
+    let body;
+    if(menu.source==='offline'){
+      body='<p role="alert">No se pudo actualizar el directorio de proveedores. Se conserva el orden guardado.</p>'+
+        start(slot,'Volver a consultar el directorio');
+    }else if(offer){
+      body=post('<p role="status">Tienes cinco minutos para elegir un modelo de tu cuenta y guardar los cambios.</p>'+
+        '<label>Selecciona modelo<select required name="model"><option value="">Selecciona modelo</option>'+
+        offer.aliases.map(alias=>'<option value="'+text(alias)+'">'+text(modelName(provider,alias))+'</option>').join('')+
+        '</select></label>'+reason+button('control:put:'+provider,'Guardar'));
+    }else if(selected){
+      const binding=provider==='cloudflare';
+      body=post((binding?'<p>Se usará la conexión privada de tu cuenta de Cloudflare Workers AI.</p>':
+        '<label>Clave API de '+labels[provider]+'<input type="password" name="key" required autocomplete="new-password" minlength="8" maxlength="2048"></label>')+
+        button('control:catalog:'+provider,binding?'Consultar modelos de mi cuenta':'Validar clave y consultar modelos'));
+    }else{
+      let count=0,only;
+      const options=entries.map(({id,name})=>{
+        const code=Object.keys(integrations).find(k=>(integrations[k].directory??k)===id);
+        const why=!code?'Sin integración revisada':!menu.enabled.includes(code)?'Integración no habilitada':
+          chain.some((p,i)=>p.provider===code && slot!==i)?'En otro puesto':'';
+        if(!why)count++;
+        else if(entries.length===1)only=text(name)+' ('+text(id)+') · '+why;
+        return '<option '+(why?'disabled value=""':'value="'+code+'"')+'>'+text(name)+' ('+text(id)+')'+(why?' · '+why:'')+'</option>';
+      }).join('');
+      body=post('<div class="find"><label>Buscar por nombre o ID<input type="search" name="query" maxlength="120" placeholder="Ver todos"></label>'+
+        button('control:search','Buscar')+'</div>')+
+        '<p role="status">'+entries.length+' de '+menu.total+' en el directorio · '+count+' para elegir</p>'+
+        (only?'<p>'+only+'</p>':entries.length?post('<label>Selecciona proveedor<select required name="provider"><option value="">Selecciona proveedor</option>'+
+          options+'</select></label>'+(count?button('control:select:'+slot,'Continuar'):'')):'')+
+        (!count?'<p>Busca otro nombre o deja la búsqueda en blanco para ver todos los proveedores.</p>':'');
+    }
+    return '<fieldset><legend>'+title+(provider?' · '+labels[provider]:'')+'</legend>'+body+
+      '<div class="secondary">'+cancel+'</div></fieldset>';
+  }
+  const reason='<label>Motivo del cambio<input required minlength="8" maxlength="1000" name="reason" placeholder="Mínimo 8 caracteres"></label>';
+  function priorities(){
+    return '<div class="positions">'+slots.map((title,i)=>{
+      const item=chain[i];
+      return '<fieldset><legend>'+title+(item?' · '+labels[item.provider]:'')+'</legend>'+
+        (item?'<p>'+text(modelName(item.provider,item.model))+'</p>':
+          '<p>'+(i?'Opcional':'Para usar IA')+'</p>')+
+        (i<=chain.length?start(i,item?'Cambiar':'Selecciona proveedor'):'<p>Completa el puesto anterior.</p>')+
+        '</fieldset>';
+    }).join('')+'</div>'+
+      (chain.length?'<details class="secondary"><summary>Reordenar, desactivar o usar solo reglas</summary>'+
+        post('<input type="submit" hidden disabled>'+reason+chain.map(({provider},i)=>'<div class="actions">'+
+          (i>0?button('control:up:'+provider,'Subir '+labels[provider]):'')+
+          (i<chain.length-1?button('control:down:'+provider,'Bajar '+labels[provider]):'')+
+          button('control:remove:'+provider,'Desactivar '+labels[provider])+'</div>').join('')+
+          button('control:rules','Usar solo reglas'))+'</details>':'');
+  }
   return `<section aria-label="Administración"><h2>Administración</h2>
-    ${status==='unavailable'?'<p role="alert">No se obtuvo un catálogo compatible. Revisa el proveedor, su acceso y la configuración privada.</p>':status==='ok'?'<p role="status">Operación confirmada.'+(message?' '+text(message)+'.':'')+'</p>':status?'<p role="alert">No se confirmó la operación. Revisa el estado antes de continuar.</p>':''}
+    ${status==='unavailable'?'<p role="alert">No se pudo validar el acceso o no hay modelos compatibles. Revisa la conexión y vuelve a consultar.</p>':status==='ok'?'<p role="status">Operación confirmada.'+(message?' '+text(message)+'.':'')+'</p>':status?'<p role="alert">No se confirmó la operación. Revisa el estado antes de continuar.</p>':''}
     <a href="/admin/">Volver a la cola</a>
+    <div class="harvester">
+      <h3>Harvester</h3>
+      <p>FG2 usa primero las reglas. Para añadir IA, elige un proveedor principal y hasta dos suplentes.</p>
+      ${Number.isInteger(menu.slot)?"":chain.length?"<p>Orden guardado para FG2</p>":"<p>Solo reglas · sin proveedores activos.</p>"}
+      ${setup()||priorities()}
+      <p>FG2 solo consulta si hay evidencia literal. Si el proveedor no confirma la solicitud, FG2 se detiene para evitar un posible cobro duplicado.</p>
+    </div>
     <h3>Acceso por invitación</h3>
     ${form('<label>Nombre de trabajo<input type="text" required minlength="3" maxlength="48" name="workName"></label><label>Correo<input type="email" required maxlength="254" name="address"></label><label>Rol<select name="role"><option value="user">Editor</option><option value="admin">Administrador</option></select></label>','invite','Enviar invitación')}
     <h3>Pendientes</h3>${controls.pending.map((r,i)=>form(`<p>${text(r.alias)} · ${text(r.role)} · ${text(r.state)} · ${text(r.expires)}</p>`,'cancel:'+i,'Cancelar invitación')).join('')}
@@ -150,44 +241,6 @@ export function settingsPage({controls,csrf,status,offer,selected,menu={enabled:
     ${controls.flows.map(r=>`<p>${text(r.station)} · ${r.paused?'En pausa':'Disponible con orden'} · Última ventana ${text(r.last)} · Próxima ${text(r.next)}
       ${r.station==='FG2'?(r.configured?' · Motores activos en el orden indicado abajo':' · Solo reglas'):''}</p>`).join('')}
     ${form('<label>Flujo<select name="station"><option>FG1</option><option>FG2</option><option>FG3</option></select></label><label>Hora diaria, vacío para operación manual<input type="time" name="time"></label><label>Estado<select name="status"><option value="pause">Pausar</option><option value="resume">Reanudar</option></select></label>','schedule','Guardar horario')}
-    <h3>Harvester</h3>
-    <p>Solo hace falta un proveedor principal para usar IA. Los dos suplentes son opcionales. FG2 usa primero las reglas y solo consulta si hay evidencia literal. Si el proveedor no confirma la solicitud, FG2 se detiene para evitar un posible cobro duplicado.</p>
-    ${chain.length?'<ol>'+chain.map(({provider,model},i)=>'<li><strong>'+slots[i]+' · '+text(labels[provider])+' · '+text(modelName(provider,model))+'</strong>'+
-      form('',null,[(i>0?button('control:up:'+provider,'Subir '+labels[provider]):''),
-        (i<chain.length-1?button('control:down:'+provider,'Bajar '+labels[provider]):''),
-        button('control:remove:'+provider,'Desactivar '+labels[provider])].join(''))+'</li>').join('')+'</ol>':'<p>Solo reglas · sin proveedores activos.</p>'}
-    ${chain.length?form('<h4>Desactivar todos los proveedores</h4>','rules','Usar solo reglas'):''}
-    <h4>Directorio de proveedores</h4>
-    <form method="post" action="/admin/"><input type="hidden" name="view" value="${csrf}">${button('control:directory','Actualizar directorio')}</form>
-    ${menu.source==='offline'?'<p role="alert">No se pudo actualizar el directorio de proveedores. Se muestran las integraciones disponibles y se conserva el orden guardado.</p>':
-      entries?'<p role="status">Directorio actualizado · '+entries.length+' proveedores.</p>':
-      menu.source==='index'?'<p>Selección filtrada por el último directorio consultado.</p>':'<p>Integraciones locales configuradas.</p>'}
-    ${entries?'<details><summary>Directorio completo y compatibilidad</summary><ul>'+entries.map(({id,name})=>{
-      const code=Object.keys(integrations).find(k=>(integrations[k].directory??k)===id);
-      return '<li>'+text(name)+' ('+text(id)+') · '+(!code?'Sin integración revisada':
-        menu.enabled.includes(code)?'Compatible · '+labels[code]:'Integración no habilitada')+'</li>';
-    }).join('')+'</ul></details>':''}
-    ${!menu.enabled.length?'<p>No hay integraciones habilitadas para consultar. Puedes gestionar el orden guardado.</p>':''}
-    ${slots.map((title,slot)=>{
-      const current=chain[slot]?.provider;
-      const options=menu.enabled.filter(id=>!chain.some((p,i)=>p.provider===id && slot!==i));
-      const disabled=slot>chain.length||!options.length;
-      const provider=selected?.slot===slot?selected.provider:offer?.slot===slot?offer.provider:null;
-      const label=labels[provider];
-      return '<fieldset><legend>'+title+(slot?' · opcional':'')+'</legend>'+
-        '<form method="post" action="/admin/"><input type="hidden" name="view" value="'+csrf+'">'+
-        '<fieldset'+(disabled?' disabled':'')+'><label>Proveedor · '+title+'<select required name="provider"><option value="">Selecciona un proveedor</option>'+
-        options.map(id=>'<option value="'+id+'"'+((provider??current)===id?' selected':'')+'>'+labels[id]+'</option>').join('')+
-        '</select></label>'+button('control:select:'+slot,'Elegir proveedor')+'</fieldset></form>'+
-        (slot>chain.length?'<p>Configura primero el puesto anterior.</p>':'')+
-        (selected?.slot===slot?'<form method="post" action="/admin/" autocomplete="off"><input type="hidden" name="view" value="'+csrf+'">'+
-          (provider==='cloudflare'?'<p>Usa el enlace privado de Workers AI.</p>':'<label>Clave privada de '+label+'<input type="password" name="key" required autocomplete="new-password" minlength="8" maxlength="2048"></label>')+
-          button('control:catalog:'+provider,'Consultar modelos de '+label)+'</form>':'')+
-        (offer?.slot===slot?form('<p role="status">Modelos compatibles encontrados. Confirma en cinco minutos.</p><label>Modelo de '+label+
-          '<select required name="model"><option value="">Selecciona un modelo</option>'+offer.aliases.map(alias=>
-            '<option value="'+text(alias)+'"'+(chain.some(x=>x.provider===provider && x.model===alias)?' selected':'')+'>'+text(modelName(provider,alias))+'</option>').join('')+
-          '</select></label>','put:'+provider,(current?'Sustituir por ':'Añadir ')+label):'')+'</fieldset>';
-    }).join('')}
     <h3>Auditoría reciente</h3><ol>${controls.audit.map(r=>`<li>${text(r.recorded_at)} · ${text(r.principal)} · ${text(r.action)} · ${text(r.subject)}</li>`).join('')}</ol>
   </section>`;
 }
