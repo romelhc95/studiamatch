@@ -97,16 +97,16 @@ test('la espera por CI ausente o en curso termina',async()=>{
   }
 });
 
-test('CI disponible tras cuatro esperas y reconfirmación de HEAD',async()=>{
+test('CI disponible tras nueve esperas de 40 s y reconfirmación de HEAD',async()=>{
   const {send,calls}=github();
   let waits=0;
   const pending=async (url, init)=>{
     const reply=await send(url,init);
-    if (url.includes('/workflows/') && waits<4) reply.json=async()=>({total_count:0,workflow_runs:[]});
+    if (url.includes('/workflows/') && waits<9) reply.json=async()=>({total_count:0,workflow_runs:[]});
     return reply;
   };
   await verifyCI(env,pending,async()=>{waits++;});
-  assert.equal(waits,4);
+  assert.equal(waits,9);
   assert.equal(calls.filter(url=>url.endsWith('/branches/develop')).length,2);
 });
 

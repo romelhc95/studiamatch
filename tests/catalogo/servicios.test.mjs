@@ -183,3 +183,32 @@ test('015 Pages exige enlace exclusivo, permiso coincidente y solo lectura',asyn
   assert.equal((await worker.fetch(new Request(origin+'/api/informacion',{method:'POST'}),env)).status,403);
   assert.equal(calls,1);
 });
+
+test('016 dos ámbitos independientes, sin ruta de escritura, cruce ni reenvío',async t=>{
+  const args=[hash(randomUUID()),randomUUID(),hash(randomUUID()),randomUUID()];
+  let calls=0;
+  mock(t,(url,init)=>{
+    const q=JSON.parse(JSON.parse(init.body).body);
+    assert.equal(url,addr+q.scope);
+    assert.equal(q.op,'observe');
+    assert.deepEqual(q.args,args);
+    calls++;
+    if(calls===3)return ack(url,q,{scope:'observe_operator'});
+    if(calls===4)throw Error('acuse perdido');
+    return ack(url,q,{value:{challenge:q.args}});
+  });
+  const left=config('observe_operator'),right=config('observe_verifier');
+  assert.throws(()=>database(left,right.CERT_SERVICE));
+  for(const e of [left,right]){
+    const client=database(e,e.CERT_SERVICE);
+    assert.equal(client.propose,undefined);
+    assert.equal(client.read,undefined);
+    await assert.rejects(client.query('SELECT 1',[]));
+    assert.deepEqual(await client.observe(args),{cut:{challenge:args},https:true});
+  }
+  for(const role of scopes)assert.equal(database(config(role),role).observe,undefined);
+  const other=database(right,right.CERT_SERVICE);
+  await assert.rejects(other.observe(args),/sin confirmar/);
+  await assert.rejects(other.observe(args),/sin confirmar/);
+  assert.equal(calls,4);
+});

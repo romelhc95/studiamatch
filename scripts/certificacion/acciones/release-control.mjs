@@ -1,0 +1,55 @@
+import {advance,consistent} from './prepare.mjs';
+import {packet,currentHead} from './packet.mjs';
+import {latest,receive} from './receiver.mjs';
+import {publisher} from './journal.mjs';
+import {check,revision} from './contrato.mjs';
+
+function scope(env){
+  check((env.BRANCH==='main'&&env.TARGET==='production')||
+    (env.BRANCH==='develop'&&env.TARGET==='certification'));
+}
+export async function scheduledRelease(event,env){
+  event.noRetry();
+  scope(env);
+  check(event.cron===(env.BRANCH==='develop'?'*/3 * * * *':'*/5 * * * *'));
+  await env.LEDGER.getByName('delivery').process();
+}
+export async function runRelease(storage,env,read=fetch){
+  scope(env);
+
+  if(await storage.get('pending')||await storage.get('staging'))return; // Solo conciliación independiente.
+  const cut=env.BRANCH==='develop'?await packet(storage,read):null;
+  if(env.BRANCH==='develop'&&!cut)return;
+  const ledger=publisher(storage,env,cut);
+  return latest({BRANCH:env.BRANCH,PUBLISHER:ledger},read);
+}
+export async function ready(storage,env,sha,tree){
+  scope(env);
+  check(env.BRANCH==='develop'&&revision(sha)&&revision(tree));
+  const receipt=await storage.get('ready');
+  if(receipt?.sha!==sha||receipt.tree!==tree||receipt.target!==env.TARGET||
+    await storage.get('head')!==sha||await storage.get('pending'))return false;
+  const profile=await storage.get('profile');
+  if(await storage.get('staging')||profile?.CUT_SHA256!==receipt.cut)return false;
+  if(!await consistent(env,receipt,profile))return false;
+  return await storage.get('head')===sha&&!await storage.get('pending')&&!await storage.get('staging');
+}
+// Solo consulta. Nunca invoca process ni permite elegir un destino.
+export async function readGate(request,env){
+  const match=/^https:\/\/release-cert\.studiamatch\.com\/ready\/([a-f0-9]{40})\/([a-f0-9]{40})$/.exec(request.url);
+  const reply=status=>new Response(null,{status,headers:{'Cache-Control':'no-store'}});
+  if(!match||request.method!=='GET'||env.BRANCH!=='develop'||env.TARGET!=='certification')return reply(404);
+  try{
+    const ok=await env.LEDGER.getByName('delivery').ready(match[1],match[2]);
+    return reply(ok===true?204:425);
+  }catch{return reply(503);}
+}
+
+export async function resume(storage,env,read=fetch,grant){
+  scope(env);
+  return advance(storage,env,()=>currentHead(read),async run=>{
+    const cut=await packet(storage,read);
+    check(cut);
+    return receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant)},read);
+  },grant);
+}

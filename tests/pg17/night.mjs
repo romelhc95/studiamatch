@@ -5,10 +5,10 @@ import {Night,StationStep,OriginStep} from '../../scripts/certificacion/services
 import {nextCommand,nightIssuer} from '../../scripts/certificacion/night.mjs';
 import {nightPort,prepareNight} from '../../scripts/certificacion/night-port.mjs';
 import {orderDestinationSQL,orderObservationSQL} from '../../db/free-nueva/contrato.mjs';
-import {settingsPage,controlPage} from '../../admin/cloudflare/management.mjs';
+import {settingsPage} from '../../admin/cloudflare/management.mjs';
 
 const quote=v=>"'"+v.replaceAll("'","''")+"'";
-export async function testNight({sha,approver,operator,keys,panel,signed,query,fixture,vectors,Flow,Approve,Origin,switchTo}){
+export async function testNight({sha,witness,approver,operator,keys,panel,signed,query,fixture,vectors,Flow,Approve,Origin,switchTo}){
   const transaction=async(readOnly,fn)=>{
     // psql solo en el ensayo, en una conexión privada por transacción.
     let script=readOnly?'BEGIN READ ONLY;':'BEGIN;';
@@ -40,13 +40,12 @@ export async function testNight({sha,approver,operator,keys,panel,signed,query,f
   const render=controls=>settingsPage({controls,csrf:'vista'},String,(move,label)=>move+label);
   async function click(mode){
     const controls=overview();
-    assert.ok(render(controls).includes('control:night-'+mode));
-    const form=new URLSearchParams({move:'control:night-'+mode,reason});
-    const response=await controlPage({previous:{controls},form},async(op,args)=>panel(args),{});
-    assert.equal(response.view.status,'ok');
-    return response.view.controls.night;
+    assert.doesNotMatch(render(controls),/control:night-/);
+    // Regresión del contrato de BD histórico, ya sin formulario de operación.
+    assert.equal(panel(request(mode)).committed,true);
+    return overview().night;
   }
-  for(const scenario of ['race','night','late','now']){
+  for(const scenario of ['stop','expired','lost','race','night','late','now']){
     const name='plan_'+scenario;
     keys={...templateKeys};
     execFileSync('/usr/lib/postgresql/17/bin/createdb',['-w','-U','supabase_admin','-T','weekly_lab','-O','postgres',name]);
@@ -88,6 +87,18 @@ export async function testNight({sha,approver,operator,keys,panel,signed,query,f
     assert.throws(()=>panel(args,'aal1'));
     assert.throws(()=>panel({...args,reason:' '}));
     assert.throws(()=>panel({...args,digest:sha('otro')}));
+    assert.throws(()=>panel(args));
+    const observed=['stop','expired','lost','now'].includes(scenario)?await (await import('./inspection.mjs')).observers({fixture,query,sha,pin,target,keys,port,env,witness}):null;
+    if(!observed){
+      fixture("INSERT INTO admin_privado.https_keys SELECT 'observe_'||purpose,sha256(uuid_send(gen_random_uuid())),now(),now()+interval '2 days' FROM admin_privado.order_keys");
+    }
+    if(scenario==='stop'){
+      fixture("UPDATE admin_privado.https_keys SET expires=now()+interval '4 hours 10 minutes' WHERE scope='observe_operator'");
+      assert.throws(()=>panel(args));
+      assert.equal(fixture("SELECT catalogo_privado.observer_coverage(expires) FROM admin_privado.https_keys WHERE scope='observe_operator'"),'f');
+      assert.equal(fixture("SELECT catalogo_privado.observer_coverage(expires-interval '1 microsecond') FROM admin_privado.https_keys WHERE scope='observe_operator'"),'t');
+      fixture("UPDATE admin_privado.https_keys SET expires=now()+interval '2 days' WHERE scope='observe_operator'");
+    }
     if(scenario==='race'){
       fixture("UPDATE admin_privado.order_keys SET expires=now()+interval '4 hours 5 minutes' WHERE purpose='operator'");
       assert.throws(()=>panel(args));
@@ -133,6 +144,59 @@ export async function testNight({sha,approver,operator,keys,panel,signed,query,f
     assert.equal(await runner.scheduled({noRetry(){noRetry++;}}),'RECORDED');
     assert.equal(noRetry,1);
     assert.equal(nextCommand({...await port.read(pin),state:'expired'}).action,'disable');
+    if(['stop','expired','lost'].includes(scenario)){
+      const counts=()=>query("SELECT (SELECT count(*) FROM catalogo_privado.pilot_order),(SELECT count(*) FROM catalogo_privado.pair_event WHERE NOT active),(SELECT count(*) FROM catalogo_privado.flow_batch),(SELECT count(*) FROM catalogo_privado.flow_receipt)");
+      let raw,dispatches=0;
+      const cut=new Night({...env,CERT_STATION_STEP:{async dispatch(input){
+        raw=input;dispatches++;
+        if(scenario==='lost')await new Approve(bindings).admit(raw);
+        throw Error('Interrupción');
+      }}});
+      assert.equal(await cut.advance(),'RECONCILE');
+      const lost=scenario==='lost';
+      assert.equal(counts(),lost?'2|0|1|0':'2|0|0|0');
+      assert.equal(await cut.advance(),'RECONCILE');
+      assert.equal(dispatches,1);
+      if(scenario==='expired'){
+        // Historia sintética solo en plan_expired. Desplazar juntos el plan y
+        // el horizonte inmutable del alta. Fuera de esta transacción se
+        // ejecutan las órdenes y todas las verificaciones sin excepciones.
+        fixture(`BEGIN;
+          UPDATE catalogo_privado.pilot_night SET authorized=authorized-interval '5 hours',
+            starts=starts-interval '5 hours',ends=ends-interval '5 hours';
+          SET LOCAL session_replication_role=replica;
+          UPDATE catalogo_privado.pair_event SET recorded_at=recorded_at-interval '5 hours',
+            auto_until=auto_until-interval '5 hours' WHERE active;
+          COMMIT;`);
+        assert.equal(overview().night.state,'expired');
+      }else{
+        if(!lost)fixture("UPDATE admin_privado.https_keys SET expires=clock_timestamp() WHERE scope='observe_operator'");
+        assert.equal((await click('revoke')).state,'revoked');
+        if(!lost){
+          assert.equal(await runner.advance(),'RECONCILE');
+          assert.equal(counts(),'2|0|0|0');
+          fixture("UPDATE admin_privado.https_keys SET expires=now()+interval '2 days' WHERE scope='observe_operator'");
+          console.log('016 now exige dos ámbitos y margen estricto, revocación sin observador vigente');
+        }
+      }
+      await assert.rejects(new Approve(bindings).admit(raw));
+      assert.equal(overview().night.active,1);
+      // Revisión controlada por el puerto privado previo. Nunca repetir Once.
+      const before=observed.total();
+      assert.equal(await runner.advance(),lost?'RECONCILE':'RECORDED');
+      assert.equal(counts(),lost?'2|0|1|0':'3|1|0|0');
+      assert.equal(overview().night.active,lost?1:0);
+      if(!lost)assert.equal(observed.total(),before+2);
+      const missing=(await port.read(pin)).history.filter(x=>!x.recorded);
+      assert.equal(missing.length,1);
+      assert.equal(missing[0].action,'FG1');
+      assert.equal(Boolean(missing[0].consumed),lost);
+      assert.equal(await runner.advance(),'RECONCILE');
+      assert.equal(counts(),lost?'2|0|1|0':'3|1|0|0');
+      assert.equal(dispatches,1);
+      console.log('016',scenario,lost?'consumo sin recibo bloqueado':'baja única sin consumir FG1');
+      continue;
+    }
     if(scenario!=='now'){
       const raw=JSON.stringify(nextCommand(await port.read(pin)));
       const proofs={operator:await env.CERT_OPERATOR.prove(pin,raw),verifier:await env.CERT_VERIFIER.prove(pin,raw)};
@@ -171,6 +235,7 @@ export async function testNight({sha,approver,operator,keys,panel,signed,query,f
     }
     let gets=0;
     globalThis.fetch=async (url,options)=>{
+      if(options.method==='POST')return observed.send(url,options);
       gets++;
       assert.equal(options.method,'GET');
       const i=cases.findIndex(c=>new URL(JSON.parse(c.recipe)[1].url).origin===new URL(url).origin);
@@ -185,6 +250,8 @@ export async function testNight({sha,approver,operator,keys,panel,signed,query,f
       assert.equal(await runner.advance(),'RECORDED','orden '+i);
     }
     assert.equal(gets,8);
+    assert.equal(observed.total(),34);
+    console.log('016 dos observaciones por transición, 34 RPC y 17 órdenes');
     assert.equal(await runner.advance(),'IDLE');
     assert.equal(overview().night.state,'closed');
     await (await import('./visibility.mjs')).testVisibility({pin,cases,fixture,query,sha,signed});

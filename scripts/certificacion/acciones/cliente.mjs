@@ -12,7 +12,7 @@ export function context(env,event){
     event.ref===ref&&event.after===sha);
   return {tag,sha};
 }
-async function identity(env,aud,send){
+export async function identity(env,aud,send){
   const u=new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
   check(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&!u.hash&&
     u.hostname.endsWith('.actions.githubusercontent.com')&&env.ACTIONS_ID_TOKEN_REQUEST_TOKEN&&

@@ -101,7 +101,8 @@ async function main() {
   }
 }
 
-main().catch(error => {
+module.exports = { build };
+if (require.main === module) main().catch(error => {
   console.error(error);
   process.exitCode = 1;
 });

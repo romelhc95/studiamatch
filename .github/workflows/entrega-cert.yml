@@ -1,0 +1,87 @@
+name: Artefacto de certificación
+'on':
+  push:
+    branches: [develop]
+permissions: {}
+jobs:
+  build:
+    if: github.repository_id == '1510608913' && github.ref_protected && !github.event.deleted && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      hash: ${{ steps.pin.outputs.hash }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20.20.2'
+      - name: Instalar versiones fijadas sin scripts
+        run: |
+          for d in web scripts/certificacion/acciones scripts/certificacion/services; do
+            npm ci --prefix "$d" --ignore-scripts --include=dev --include=optional --no-audit --no-fund
+          done
+      - id: pin
+        name: Construir sin red, credenciales ni identidad federada
+        shell: bash
+        run: |
+          node_bin="$(command -v node)"
+          test "$node_bin" = "$RUNNER_TOOL_CACHE/node/20.20.2/x64/bin/node"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          out="$(mktemp -d)"
+          sudo -n /usr/bin/unshare --net -- /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs -- \
+            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$out" TMPDIR="$out" CI=true NODE_PATH="$PWD/web/node_modules:$PWD/scripts/certificacion/services/node_modules" \
+            /bin/bash -euc '
+              "$1" scripts/certificacion/acciones/build.mjs "$TMPDIR/flows"
+              "$1" -e "require(\"./tests/catalogo/ensayo.cjs\").build()"
+              export STUDIAMATCH_BUILD_TARGET=certificacion
+              "$1" admin/cloudflare/compilar-previa.cjs "$PWD/web" admin/cloudflare
+              "$1" scripts/certificacion/services/build.mjs "$TMPDIR/services"
+              "$1" scripts/certificacion/acciones/pack-cut.mjs "$TMPDIR/flows" "$TMPDIR/services" "$2" "$3" "$4" "$5" "$TMPDIR/cut.json"
+            ' _ "$node_bin" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$(git rev-parse HEAD^{tree})" "$(git rev-parse HEAD^1)"
+          echo "hash=$(sha256sum "$out/cut.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "file=$out/cut.json" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cut-${{ steps.pin.outputs.hash }}
+          path: ${{ steps.pin.outputs.file }}
+          if-no-files-found: error
+          retention-days: 1
+  deposit:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: cut-${{ needs.build.outputs.hash }}
+          path: incoming
+      - name: Depositar bytes sin ejecutar código del paquete
+        env:
+          HASH: ${{ needs.build.outputs.hash }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, os, pathlib, re, json, urllib.request as http, urllib.parse as url
+          class Direct(http.HTTPRedirectHandler):
+              def redirect_request(self, *args): return None
+          client = http.build_opener(Direct())
+          raw = pathlib.Path("incoming/cut.json").read_bytes()
+          pin = hashlib.sha256(raw).hexdigest()
+          if not 0 < len(raw) <= 6200000 or pin != os.environ["HASH"]: raise SystemExit(1)
+          issuer = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+          if not issuer.startswith('https://'): raise SystemExit(1)
+          req = http.Request(issuer+'&audience='+url.quote('urn:studiamatch:delivery:'+pin),
+              headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+          with client.open(req,timeout=10) as res: token = json.load(res)['value']
+          req = http.Request('https://release-cert.studiamatch.com/package',data=raw,
+              headers={'Authorization':'Bearer '+token,'X-Content-SHA256':pin,'Content-Type':'application/json'})
+          with client.open(req,timeout=35) as res:
+              if res.status != 201: raise SystemExit(1)
+          PY

@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import {signedPanel} from './journey.mjs';
 import {issuer} from '../../scripts/certificacion/order-proof.mjs';
-import {controlPage,settingsPage,controlFields} from '../../admin/cloudflare/management.mjs';
+import {settingsPage,controlFields} from '../../admin/cloudflare/management.mjs';
 import {identifyOwnerSQL,orderDestinationSQL,orderObservationSQL,proposeSQL,pairSQL,orderReceiptSQL} from '../../db/free-nueva/contrato.mjs';
 import {evidenceSQL} from '../../web/scripts/evidencia-certificacion.mjs';
 import {dmc} from '../../scripts/certificacion/dmc.mjs';
@@ -24,6 +24,7 @@ const saved=()=>query("SELECT md5(engine::text) FROM catalogo_privado.flow_contr
 const fail=fn=>assert.throws(fn,e=>Boolean(e.stderr));
 export async function testOrders(sha,actor,witness){
   assert.equal(query("SELECT inet_server_addr() IS NULL AND current_setting('listen_addresses')='' AND current_setting('cluster_name') LIKE 'sm_lab_%'"),'t');
+  (await import('./release.mjs')).metadata(fixture,witness);
   const original=saved();
   assert.ok(original);
   query(`BEGIN; SET LOCAL sm.expected_target='${query(witness)}';
@@ -34,6 +35,96 @@ export async function testOrders(sha,actor,witness){
     const [body,signature]=signed('manage',args,level);
     return JSON.parse(rpc('panel','SELECT catalogo_privado.panel_command('+literal(body)+','+literal(signature)+');'));
   };
+  const serviceStep=await (await import("./routine.mjs")).routineBank(fixture,name=>{database=name;},witness,query);
+  // Calendario con MFA sintética en la copia independiente del servicio.
+  database='routine_lab';
+  const schedule=()=>panel({action:'overview'}).flows.find(x=>x.station==='FG1');
+  const monthly={action:'schedule',station:'FG1',minute:0,days:[7],lastSunday:true,paused:false,
+    reason:'Último domingo del mes',scheduleRevision:schedule().scheduleRevision};
+  const save=(args,level)=>{
+    const [body,sig]=signed('settings',args,level);
+    return JSON.parse(rpc('panel','SELECT catalogo_privado.panel_command('+literal(body)+','+literal(sig)+');'));
+  };
+  fail(()=>save(monthly,'aal1'));
+  fail(()=>save({...monthly,days:[6]}));
+  assert.equal(save(monthly).committed,true);
+  fail(()=>save(monthly));
+  const applied=schedule();
+  assert.equal(applied.lastSunday,true);
+  const poll=()=>serviceStep('poll',{station:'FG1'});
+  assert.equal(poll(),null);
+  const start={action:'run',station:'FG1',scheduleRevision:applied.scheduleRevision};
+  fail(()=>save(start,'aal1'));assert.equal(save(start).committed,true);fail(()=>save(start));
+  assert.equal(schedule().pending,true); assert.equal(schedule().next,applied.next);
+  const job=poll(); assert.equal(job.slot,'admin');assert.equal(poll(),null);
+  assert.equal(schedule().next,applied.next);
+  assert.equal(schedule().pending,false);
+  fixture("UPDATE catalogo_privado.flow_control SET maintenance=true WHERE station='FG1'");
+  const task=serviceStep('take',{station:'FG1',...job});assert.ok(task.job);
+  serviceStep('finish',{station:'FG1',...job,job:task.job,data:{status:503}});
+  assert.equal(serviceStep('take',{station:'FG1',...job,seq:2}),null);
+  assert.equal(schedule().history[0].status,'503');
+  assert.equal(schedule().history[0].state,'error');
+  const total=()=>Number(fixture("SELECT count(*) FROM catalogo_privado.routine_execution WHERE station='FG1'"));
+  const reset=()=>fixture("UPDATE catalogo_privado.flow_control SET requested_at=NULL WHERE station='FG1'; UPDATE catalogo_privado.routine_execution SET started=started-interval '2 minutes' WHERE station='FG1'");
+  fixture("UPDATE catalogo_privado.routine_source SET spacing=600 WHERE directory");
+  reset();
+  const before=total();
+  assert.equal(save(start).committed,true);
+  const empty=poll();
+  assert.equal(serviceStep('take',{station:'FG1',...empty}),null);
+  assert.equal(total(),before+1);
+  assert.equal(schedule().history[0].state,'idle');
+  assert.deepEqual(schedule().history[0].captures,[]);
+  assert.ok(schedule().history[0].duration>=0);
+  assert.equal(poll(),null);
+  reset();
+  assert.equal(serviceStep('take',{station:'FG1',run:'21'}),null);
+  fail(()=>serviceStep('take',{station:'FG1',run:'21'}));
+  assert.equal(total(),before+2);
+  assert.equal(schedule().history[0].state,'idle');
+  assert.equal(schedule().history[0].actions,true);
+  console.log('016 Admin y Actions vacíos y error 503, un historial por ejecución');
+  assert.equal(schedule().next,null);
+  const [facets,proof]=signed('admin_get_course_queue_facets',{});
+  const queue=JSON.parse(rpc('panel','SELECT catalogo_privado.panel_command('+literal(facets)+','+literal(proof)+');'));
+  assert.ok(Array.isArray(queue.issues));
+  assert.ok(panel({action:'overview'}).flows.find(f=>f.station==='FG2').history.length>0);
+  fixture("UPDATE catalogo_privado.flow_control SET maintenance=false,last_sunday=false,week_mask=127,completed_at=now(),local_minute=floor(extract(epoch FROM (now() AT TIME ZONE 'America/Lima')::time)/60) WHERE station='FG1'");
+  reset();
+  assert.equal(save(start).committed,true);
+  const joined=poll();assert.equal(joined.slot,'admin');
+  assert.deepEqual(serviceStep('take',{station:'FG1',run:'22'}),{joined:true});
+  assert.equal(serviceStep('watch',{station:'FG1',run:'22'}),'joined');
+  assert.equal(serviceStep('take',{station:'FG1',...joined}),null);
+  assert.equal(total(),before+3);
+  const row=schedule().history[0];
+  assert.ok(row.manual&&row.calendar&&row.actions);
+  assert.ok(schedule().last);
+  assert.equal(poll(),null);
+  fail(()=>serviceStep('take',{station:'FG1',run:'22'}));
+  fixture("UPDATE catalogo_privado.routine_source SET spacing=2 WHERE directory; UPDATE catalogo_privado.routine_run SET began=began-interval '2 minutes' WHERE station='FG1'");
+  const lost=serviceStep('take',{station:'FG1',run:'23'});
+  assert.ok(lost.job);
+  fail(()=>serviceStep('take',{station:'FG1',run:'24'}));
+  fixture("UPDATE catalogo_privado.routine_run SET began=began-interval '31 seconds' WHERE execution='23'");
+  assert.equal(schedule().history[0].state,'uncertain');
+  fail(()=>serviceStep('take',{station:'FG1',run:'23'}));
+  fail(()=>serviceStep('finish',{station:'FG1',run:'23',job:lost.job,data:{status:200}}));
+  assert.equal(total(),before+4);
+  serviceStep.reconcile('23');
+  fail(()=>serviceStep.reconcile('23'));
+  fail(()=>serviceStep('take',{station:'FG1',run:'23'}));
+  const reconciled=schedule().history[0];
+  assert.equal(reconciled.state,'reconciled');assert.equal(reconciled.captures[0].status,null);
+  assert.equal(total(),before+4);
+  console.log('016 coincidencia triple sin perder ventana, acuse incierto bloqueado');
+  console.log('016 botón manual durante pausa, reserva única y calendario independiente');
+  assert.deepEqual(applied.days,[7]);
+  assert.equal(fixture("SELECT catalogo_privado.month_slot('2028-02-20 00:00',0,NULL)"),'2028-02-27 00:00:00');
+  assert.equal(fixture("SELECT catalogo_privado.month_slot('2028-02-27 00:00',0,NULL)"),'2028-03-26 00:00:00');
+  database='weekly_lab';
+  console.log('016 calendario mensual, MFA, edición obsoleta y cambio de mes');
   const target=query('SET search_path=pg_catalog; '+orderDestinationSQL);
   assert.match(target,/^[a-f0-9]{64}$/);
   const approver=sha(actor),operator=sha(uuid()), keys={operator:randomBytes(32),verifier:randomBytes(32)};
@@ -60,7 +151,7 @@ export async function testOrders(sha,actor,witness){
   const now=Math.floor(Date.now()/1000),until=now+86400;
   let reads=0, approvals=0;
   const vectors=JSON.parse(readFileSync('profiles011.json'));
-  await (await import('./night.mjs')).testNight({sha,approver,operator,keys,panel,signed,query,fixture,vectors,Flow,Approve,Origin,
+  await (await import('./night.mjs')).testNight({sha,witness,approver,operator,keys,panel,signed,query,fixture,vectors,Flow,Approve,Origin,
     switchTo:value=>{database=value;}});
   database='weekly_lab';engineReads=0;
   for(const [index,v] of vectors.entries()){
@@ -133,19 +224,13 @@ export async function testOrders(sha,actor,witness){
         fail(()=>pairCommand(doc));
         fail(()=>panel({...args,reason:' '}));
         const html=settingsPage({controls,csrf:'vista'},String,(move,label)=>move+label);
-        assert.ok(html.includes('control:confirm-order:0') && html.includes(row.url) && html.includes(digest));
+        assert.doesNotMatch(html,/control:confirm-order:/);
         assert.ok(!html.includes(row.ref) && !html.includes(proofs.operator) && !html.includes(proofs.verifier));
       }
       const move='control:confirm-order:0';
-      const form=new URLSearchParams({move,reason:args.reason});
-      assert.deepEqual(controlFields(move,form),['view','move','reason']);
-      const res=await controlPage({previous:{controls},form},async(op,params,write)=>{
-        assert.equal(op,'manage');
-        if(write)assert.deepEqual(params,args);
-        return panel(params);
-      },{});
-      assert.equal(res.view.status,'ok');
-      assert.equal(res.view.controls.orders[0].state,'confirmed');
+      assert.equal(controlFields(move),undefined);
+      assert.equal(panel(args).committed,true);
+      assert.equal(panel({action:'overview'}).orders[0].state,'confirmed');
       fail(()=>panel(args));
       approvals++;
       return ()=>{

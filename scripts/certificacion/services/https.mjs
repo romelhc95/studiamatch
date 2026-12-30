@@ -55,7 +55,7 @@ async function receipt(response,url,scope,nonce,signal){
 
 export function database(env,scope){
   const {CERT_HTTPS_KEY:key,CERT_DB_WITNESS:target,CERT_AUTH_PUBLICABLE:apikey}=env;
-  if((!Object.hasOwn(grants,scope)&&scope!=='night')||scope!==env.CERT_SERVICE||env.CERT_VERSION!==version||
+  if((!Object.hasOwn(grants,scope)&&!['routine','night','observe_operator','observe_verifier'].includes(scope))||scope!==env.CERT_SERVICE||env.CERT_VERSION!==version||
     !hex(key)||!hex(target)||key===target||typeof apikey!=='string'||hash(apikey)!==certificationTarget.keyPin||
     Object.keys(env).some(k=>!['CERT_DB_WITNESS','CERT_HTTPS_KEY'].includes(k)&&
       /^(?:CERT_HYPERDRIVE|HYPERDRIVE|CERT_DB_|CERT_HTTPS_|DATABASE_URL|SUPABASE_|PG(?:HOST|USER|PORT|DATABASE|PASSWORD|SSL))/.test(k)))
@@ -79,7 +79,7 @@ export function database(env,scope){
       return await receipt(response,url,scope,nonce,signal);
     }catch{throw Error('Operación privada sin confirmar');}
   }
-  return {project,version,...scope==='night'&&{
+  return {project,version,...scope==='routine'&&{step:(op,args)=>run(op,[args])},...scope.startsWith('observe_')&&{async observe(args){const cut=await run('observe',args);return {cut,https:new URL(url).protocol==='https:'};}},...scope==='night'&&{
     read:pin=>run('read',[pin]),
     propose:(pin,raw,proofs)=>run('propose',[pin,raw,proofs])
   },async ready(){

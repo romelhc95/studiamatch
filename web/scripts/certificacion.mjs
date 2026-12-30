@@ -102,7 +102,21 @@ async function head(send, commit, stage, budget) {
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function verifyCI(env, send, wait = () => pause(20000), { previous, budget = {
+// Pages ya está vinculada a Git. Solo espera la entrega efectiva de sus dependencias.
+export async function waitRelease(commit,tree,send=fetch,wait=()=>pause(15000),final=false) {
+  requireValid([commit,tree].every(x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x)), 'Corte inválido');
+  const url='https://release-cert.studiamatch.com/ready/'+commit+'/'+tree;
+  for(let n=0;n<=24;n++){
+    const reply=await send(url,{method:'GET',redirect:'error',credentials:'omit',cache:'no-store',
+      signal:AbortSignal.timeout(8000)});
+    requireValid(!reply.redirected&&reply.url===url,'Destino de entrega inválido');
+    if(reply.status===204)return;
+    requireValid(!final&&reply.status===425&&n<24,'Servicios sin confirmar para esta revisión');
+    await wait();
+  }
+}
+
+export async function verifyCI(env, send, wait = () => pause(40000), { previous, budget = {
   retries: 1, delay: () => pause(1000),
 } } = {}) {
   const commit = validatePages(env);
@@ -440,7 +454,7 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
   if(scope!==undefined)requireValid(/^[0-9a-f]{64}$/.test(scope) && !catalog.routes.size &&
     !permit.approved.length && !env.CERT_NUEVA_CORTE,'No mezclar el permiso por institución con cortes estáticos');
   const pilot=env.CERT_NUEVA_PILOTO;
-  if(pilot!==undefined)requireValid(pilot==='015' && !!scope && mode==='free','Permiso de lectura incompatible');
+  if(pilot!==undefined)requireValid(['015','016'].includes(pilot) && !!scope && mode==='free','Permiso de lectura incompatible');
   const manifest = JSON.stringify({ id, mode, host, scope, pilot, lease, assets, offers, live:evidence.get(catalog)?.live, empty:!catalog.routes.size });
   const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
   const service = readFileSync(new URL('./informacion.mjs', import.meta.url), 'utf8');
@@ -480,6 +494,7 @@ async function main() {
   const schema = checkDeployment('develop',commit,tree,process.env);
   const receipt = source(process.env);
   await confirm(certificationVersion, receipt, fetch);
+  await waitRelease(commit,tree);
   const catalog = await readFree(process.env, fetch);
   // Evidence and approval cover all 28 fields. Only the display projection enters Next.
   const display = JSON.stringify({ ...catalog.selected, courses: catalog.selected.courses.map(displayCourse) });
@@ -516,6 +531,7 @@ async function main() {
     git('rev-parse','HEAD^{tree}') === tree &&
     JSON.stringify(checkDeployment('develop',commit,tree,process.env)) === JSON.stringify(schema),
     'Esquema o árbol modificado durante la compilación');
+  await waitRelease(commit,tree,fetch,undefined,true);
   if (catalog.routes.size) {
     const now = Date.now();
     deadline(freeConfig(process.env, now), now, catalog, process.env.CERT_NUEVA_PERMISO_SHA256);

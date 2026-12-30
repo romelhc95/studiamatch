@@ -1,3 +1,5 @@
+> Referencia histórica del piloto. Para los flujos de servicio consulte [Flujos de catálogo](flujos-016.md).
+
 # Piloto único de certificación · 014
 
 Instalar deja el piloto sin preparar. No se incluyen temporizadores, autorizaciones, secretos ni permisos de publicación. El esquema es `20261230053014` y el transporte sigue en [008](servicios-007.md). CI y Pages esperan dos lecturas consecutivas del nuevo esquema antes de pasar a la aplicación. Pro queda fuera.

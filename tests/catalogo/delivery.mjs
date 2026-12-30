@@ -1,0 +1,351 @@
+// Módulos compilados reales. Solo se sustituyen la infraestructura,
+// las respuestas de proveedor y la huella de la clave de ensayo.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {certificationTarget as target} from '../../admin/cloudflare/targets.mjs';
+import {digest,groups,script,settings} from '../../scripts/certificacion/acciones/delivery.mjs';
+import {descriptor} from '../../scripts/certificacion/acciones/release-config.mjs';
+import {repo,repoId} from '../../scripts/certificacion/acciones/contrato.mjs';
+const [dist,pack]=process.argv.slice(2);
+const key='publicable-de-ensayo',pin=await digest(key);
+const stub='data:text/javascript,export class RpcTarget{};export class WorkerEntrypoint{constructor(ctx,env){this.ctx=ctx;this.env=env}};export class DurableObject extends WorkerEntrypoint{}';
+async function load(name){
+  const code=readFileSync(join(dist,name+'.mjs'),'utf8').replaceAll('cloudflare:workers',stub).replaceAll(target.keyPin,pin);
+  const m=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+  assert.equal(m.default,m.Delivery??m.Release??m.Stage??m.Activate);
+  return m;
+}
+const {Release,ReleaseLedger}=await load('release');
+const implementations={stage:(await load('stage')).Stage,activate:(await load('activate')).Activate};
+for(const act of ['stage','activate']){
+  assert.deepEqual(Object.getOwnPropertyNames(implementations[act].prototype),['constructor',act]);
+}
+for(const k of Object.keys(groups)){
+  const {Delivery}=await load('delivery-'+k);
+  assert.equal(typeof Delivery.prototype.fetch,'undefined');
+  for(const op of ['stage','activate','publish'])assert.equal(typeof Delivery.prototype[op],'undefined');
+  implementations[k]=Delivery;
+}
+const sha='a'.repeat(40),tree='b'.repeat(40),before='c'.repeat(40),account='d'.repeat(32),id=()=>crypto.randomUUID();
+const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:16,version:'20261230150016',
+  inventory:'c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838',project:await digest(target.project),observation:await digest('prueba')}};
+const txt=(name,text)=>({type:'plain_text',name,text}),secret=name=>({name,type:'secret_text'});
+const service=(name,service)=>({name,type:'service',service,environment:'production'});
+const versions={},names=Object.values(groups).flat();
+for(const name of names){
+  const module=name+'.mjs',flow=groups.flows.includes(name);
+  const bytes=readFileSync(join(flow?dist:pack,module));
+  assert.ok(bytes.length>500);
+  const bindings=name==='admin'?[service('CERT_PANEL',script('panel')),service('CERT_ENROL',script('enrol')),
+    service('ADMIN_QUOTA','studiamatch-admin-quota-certificacion'),txt('CERT_PANEL_VERSION','20261229032727'),
+    txt('SUPABASE_FREE_URL','https://'+target.project+'.supabase.co'),txt('SUPABASE_FREE_PUBLISHABLE_KEY_SHA256',pin),
+    {name:'ADMIN_SESSIONS',type:'durable_object_namespace',class_name:'AdminSession',namespace_id:id().replaceAll('-','')},
+    service('CERT_CUSTODY','custody-lab'),txt('CERT_INVITE_TTL','3600'),
+    txt('ADMIN_CERTIFICATION_ENABLED','true'),txt('ADMIN_CERTIFICATION_ORIGIN',target.origin),
+    txt('ADMIN_MATERIAL_SHA256','f'.repeat(64)),txt('ADMIN_RPC_SIGNING_KEY_ID','lab'),
+    txt('ADMIN_RPC_SIGNING_VALID_UNTIL','2030-01-01'),txt('SUPABASE_FREE_PUBLISHABLE_KEY',key),
+    ...['ADMIN_RPC_SIGNING_SECRET','ADMIN_SESSION_SECRET','ADMIN_QUOTA_SECRET'].map(secret)]:
+    name==='public-source'?[txt('PERMITTED_URLS','[]')]:
+    [txt('CERT_SERVICE',flow?'routine':name),txt('CERT_VERSION','20261229032727'),secret('CERT_HTTPS_KEY'),
+    txt('CERT_DB_WITNESS','f'.repeat(64)),txt('CERT_AUTH_PUBLICABLE',key)];
+  if(flow&&name!=='public-source')bindings.push(txt('BRANCH','develop'),txt('PUBLIC_ORIGINS','[]'),service('PUBLIC_SOURCE',script('public-source')));
+  if(name==='routine-gateway')bindings.push(txt('COMMIT',sha));
+  const v=versions[name]={id:id(),worker_id:id().replaceAll('-',''),main_module:module,compatibility_date:'2026-10-19',compatibility_flags:['nodejs_compat','fetch_redirect_error'],
+    bindings,modules:[{name:module,content_type:'application/javascript+module',content_base64:bytes.toString('base64')}]};
+  if(name==='admin'){
+    assert.equal(bindings.length,18);
+    v.migration_tag='admin-sessions-v1';
+  }
+  plan.modules[name]={worker:v.worker_id,version:v.id,previous:id(),settings:await digest(settings(v)),sha256:await digest(bytes)};
+}
+const repository={id:Number(repoId),full_name:repo},base='https://api.github.com/repos/'+repo+'/';
+const run={id:27,repository,head_repository:repository,path:'.github/workflows/catalogo.yml',
+  head_branch:'develop',status:'completed',conclusion:'success',event:'push',head_sha:sha};
+const pr={number:45,merged:true,merge_commit_sha:sha,merged_at:'2026-01-02',base:{repo:repository,ref:'develop'},
+  head:{sha},user:{id:1},changed_files:3};
+const gh={
+  'actions/workflows/catalogo.yml/runs?event=push&status=success&per_page=1&branch=develop':{workflow_runs:[run]},
+  'actions/runs/27':run,'branches/develop':{protected:true,name:'develop',commit:{sha}},
+  ['commits/'+sha+'/pulls?per_page=100']:[pr],'pulls/45':pr,
+  'pulls/45/reviews?per_page=100':[{state:'APPROVED',user:{id:2},author_association:'MEMBER',commit_id:sha,submitted_at:'2026-01-01'}],
+  ['git/commits/'+sha]:{sha,tree:{sha:tree},parents:[{sha:before}]},
+  'pulls/45/files?per_page=100':['db/free-nueva.mjs','web/src/b.ts','admin/a.ts'].map(filename=>({filename}))
+};
+import {generateKeyPairSync,sign,createHmac} from 'node:crypto';
+import {installation} from '../../scripts/certificacion/acciones/delivery-prepare.mjs';
+import {policyPin} from '../../scripts/certificacion/acciones/cut-stage.mjs';
+import {ownerId} from '../../scripts/certificacion/acciones/contrato.mjs';
+const issuer='https://token.actions.githubusercontent.com',workflow='.github/workflows/entrega-cert.yml';
+const pipeline=readFileSync(workflow),pipelinePin=await digest(pipeline);
+const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
+const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
+const artifacts={};
+for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
+const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
+for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+  'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
+  'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','ok']){
+  const active={},known={},workers={},policies={},gateway='routine-gateway';
+  for(const name of names){
+    const v=structuredClone(versions[name]);
+    if(name===gateway)v.bindings.find(b=>b.name==='COMMIT').text=before;
+    // Primer merge mixto. Solo existen las seis versiones anteriores.
+    v.modules[0].content_base64=Buffer.alloc(720).toString('base64');
+    if(fault==='flags'&&name==='public-source')v.compatibility_flags.pop();
+    workers[name]=v.worker_id;policies[name]=await policyPin(name,v);
+    active[name]=v.id;known[v.id]=v;
+  }
+  if(fault==='ok'){
+    for(const panel of [id(),workers.site,'1'.repeat(31),'A'.repeat(32),'1'.repeat(33),[workers.panel]])
+      assert.throws(()=>installation({account,workers:{...workers,panel},policies}));
+  }
+  const storage=new Map(),writes=[],loads=[],env=descriptor('develop',before,pipelinePin).vars;
+  storage.put=storage.set;storage.transaction=fn=>fn(storage);
+  const ledger=new ReleaseLedger({storage},env);
+  env.LEDGER={getByName:n=>{assert.equal(n,'delivery');return ledger;}};
+  let generation=1;
+  const editors=[],audit=[];
+  // El proveedor concede ambos POST a cada Editor del grupo.
+  // El banco comprueba aparte qué identidad hizo cada operación.
+  function authorize(k,o,op){
+    const token=o.headers.Authorization;
+    if(o.method==='GET'&&token==='Bearer read-'+k)return;
+    const role=['stage','activate'].find(act=>token==='Bearer '+act+'-'+k+'-'+generation);
+    assert.ok(role);
+    if(o.method==='POST')audit.push({role,op});
+    else assert.equal(o.method,'GET');
+  }
+  for(const {name,vars,compatibility_flags} of installation({workers,account,policies})){
+    assert.ok(compatibility_flags.includes('fetch_redirect_error'));
+    const k=vars.COMPONENT;
+    const binding=descriptor('develop',before,pipelinePin).services.find(s=>s.service===name).binding;
+    if(vars.ACT){
+      const CHANNEL=env['CHANNEL_'+binding]=await digest(id());
+      const options={...vars,CHANNEL,EDITOR:vars.ACT+'-'+k+'-'+generation};
+      const worker=new implementations[vars.ACT]({},options);
+      editors.push(options);
+      env[binding]=worker;
+      continue;
+    }
+    if(fault===k.toUpperCase())continue;
+    if(fault==='cross'&&k==='admin')vars.ACCOUNT='9'.repeat(32);
+    env[k.toUpperCase()]=new implementations[k]({}, {...vars,...k==='database'?{CERT_AUTH_PUBLICABLE:key,RELEASE_KEY:credential,
+      RELEASE_WITNESS:'3'.repeat(64)}:{CF_READ_TOKEN:'read-'+k}});
+  }
+  assert.equal(editors.length,6);
+  if(fault==='badChannel')editors[0].CHANNEL=await digest(id());
+  if(fault==='duplicateKey')env.CHANNEL_STAGE_ADMIN=env.CHANNEL_STAGE_FLOWS;
+  if(fault==='ok'){
+    const fake={take:async()=>({body:'{}',mac:'0'.repeat(64)})};
+    await assert.rejects(env.ACTIVATE_ADMIN.activate(fake));
+    await assert.rejects(env.STAGE_SERVICES.stage(fake));
+  }
+  if(fault==='crossStage'||fault==='otherGroup'||fault==='replay'||fault==='reuseMac'){
+    const stage=env.STAGE_SERVICES;
+    env.STAGE_SERVICES={async stage(ticket){
+      if(fault==='crossStage')return env.ACTIVATE_SERVICES.activate(ticket);
+      if(fault==='otherGroup')return env.STAGE_FLOWS.stage(ticket);
+      if(fault==='reuseMac'){
+        let answer;
+        await stage.stage({take:async(...args)=>answer=await ticket.take(...args)});
+        return stage.stage({take:async()=>answer});
+      }
+      await stage.stage(ticket);
+      return stage.stage(ticket);
+    }};
+  }
+  if(fault==='crossActivate')env.ACTIVATE_SERVICES={activate:ticket=>env.STAGE_SERVICES.stage(ticket)};
+  const release=new Release({},env);
+  let alarm=false,peak=0;
+  storage.setAlarm=()=>{alarm=true;};
+  const fire=async()=>{
+    let start=requests;
+    await release.scheduled({cron:'*/3 * * * *',noRetry(){}});
+    if(fault==='ok')console.log('Fase inventario',requests-start);
+    peak=Math.max(peak,requests-start);
+    while(alarm){
+      start=requests;alarm=false;
+      const phase=storage.get('phase');
+      await ledger.alarm({retryCount:0});
+      if(fault==='ok')console.log('Fase',phase,requests-start);
+      peak=Math.max(peak,requests-start);
+    }
+  };
+  let github,requests=0;
+  globalThis.fetch=async(url,o)=>{
+    requests++;
+    if(String(url)===issuer+'/.well-known/jwks')return Response.json({keys:[{...publicKey.export({format:'jwk'}),kid:'local',alg:'RS256'}]});
+    const reply=(data,headers)=>Object.defineProperty(Response.json(data,{headers}),'url',{value:url});
+    if(url.startsWith(base))return reply(github[url.slice(base.length)]);
+    if(url==='https://'+target.project+'.supabase.co/rest/v1/rpc/sm_release'){
+      const {body,signature}=JSON.parse(o.body),value=JSON.parse(body);
+      assert.equal(signature,createHmac('sha256',Buffer.from(credential,'hex')).update('sm-https-008-v1\n'+body).digest('hex'));
+      assert.equal(value.op,'ready');assert.equal(value.scope,'release');
+      if(fault==='readLate'&&writes.length===6)throw Error('lectura incierta');
+      return reply({version:plan.schema.version,nonce:value.nonce,inventory:fault==='sql'||(fault==='dbLate'&&writes.length===6)?null:plan.schema.inventory});
+    }
+    if(url==='https://'+target.project+'.supabase.co/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2'){
+      assert.equal(o.method,'GET');assert.equal(o.headers.apikey,key);
+      return reply([{version:plan.schema.version}],{'content-range':'0-0/1'});
+    }
+    const root='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
+    assert.ok(url.startsWith(root));
+    const path=url.slice(root.length),ok=result=>reply({result,errors:[],success:true});
+    for(const [k,list] of Object.entries(groups))for(const name of list){
+      const worker=workers[name],detail='workers/'+worker;
+      if(path===detail||path.startsWith(detail+'/')||path==='scripts/'+script(name)+'/deployments')
+        authorize(k,o,path===detail+'/versions?deploy=false'?'stage':'activate');
+      if(path===detail)return ok({id:worker,name:fault==='destination'&&name==='admin'?'otro':script(name),subdomain:{previews_enabled:false}});
+      if(path.startsWith(detail+'/versions/')){
+        const v=known[path.split('/')[3].split('?')[0]];
+        if(name==='admin'){
+          if(fault==='missingBase'&&v.id===versions.admin.id){const copy={...v};delete copy.migration_tag;return ok(copy);}
+          if(fault==='wrongBase'&&v.id===versions.admin.id)return ok({...v,migration_tag:'other'});
+          if(v.id!==active.admin){
+            if(fault==='candidateTag'||(fault==='preflightTag'&&o.headers.Authorization==='Bearer read-admin'))
+              return ok({...v,migration_tag:'other'});
+            if(fault==='candidateNamespace'||fault==='candidateLink'){
+              const copy=structuredClone(v);
+              if(fault==='candidateNamespace')copy.bindings.find(b=>b.name==='ADMIN_SESSIONS').namespace_id='b'.repeat(32);
+              else copy.bindings.find(b=>b.name==='CERT_PANEL').service='otro';
+              return ok(copy);
+            }
+          }
+        }
+        if(fault==='artifact'&&name==='dispatch'&&v.id!==active[name])return ok({...v,modules:[{...v.modules[0],content_base64:'YQ=='}]});
+        if(fault==='binding'&&name==='admin')return ok({...v,bindings:v.bindings.slice(1)});
+        return ok(fault==='wrongWorker'?{...v,worker_id:workers.admin}:v);
+      }
+      if(path===detail+'/versions?deploy=false'){
+        const payload=JSON.parse(o.body),version=id();
+        payload.bindings=payload.bindings.map(b=>{
+          if(b.type==='service')return {...b,environment:'production'};
+          if(b.type==='durable_object_namespace')return known[active[name]].bindings.find(x=>x.name===b.name);
+          if(b.type!=='inherit')return b;
+          assert.equal(b.version_id,active[name]);return known[b.version_id].bindings.find(x=>x.name===b.name);
+        });
+        if(name==='admin'){
+          assert.equal(Object.hasOwn(payload,'migration_tag'),false);
+          assert.deepEqual(payload.bindings,known[active.admin].bindings);
+        }
+        known[version]={...payload,id:version,worker_id:worker};loads.push(name);
+        if(fault==='upload')throw Error('sin acuse de carga');
+        return ok({id:version});
+      }
+      if(path==='scripts/'+script(name)+'/deployments'){
+        if(o.method==='GET')return ok({deployments:[{id:fault==='deploymentId'?worker:id(),versions:[{version_id:fault==='versionId'?worker:active[name],percentage:100}]}]});
+        const {versions:[{version_id,percentage}]}=JSON.parse(o.body);
+        assert.equal(percentage,100);assert.equal(known[version_id].worker_id,worker);
+        writes.push(name);active[name]=version_id;
+        if(name==='admin'){
+          const live=known[version_id];
+          if(fault!=='missingLate')live.migration_tag=fault==='tagLate'?'other':'admin-sessions-v1';
+          if(fault==='namespaceLate')live.bindings.find(b=>b.name==='ADMIN_SESSIONS').namespace_id='b'.repeat(32);
+          if(fault==='linkLate')live.bindings.find(b=>b.name==='CERT_ENROL').service='otro';
+        }
+        if((fault==='panelLate'&&writes.length===6)||(fault==='docsLate'&&writes.length===7))active.panel=versions.panel.id;
+        if(fault==='lost'||(fault==='lostAdminLate'&&name==='admin'))throw Error('sin acuse');
+        return ok({id:id()});
+      }
+    }
+    assert.fail('Solicitud inesperada');
+  };
+  for(const [i,[head,root,parent]] of [[sha,tree,before],['4'.repeat(40),'5'.repeat(40),sha]].entries()){
+    const priorGateway=active[gateway];
+    if(i){
+      generation++;
+      for(const e of editors){
+        e.EDITOR=e.ACT+'-'+e.COMPONENT+'-'+generation;
+        e.CHANNEL=env['CHANNEL_'+(e.ACT+'_'+e.COMPONENT).toUpperCase()]=await digest(id());
+      }
+    }
+    const run=String(85+i),ci=27+i,raw=packet(run,head,root,parent),hash=await digest(raw);
+    github=JSON.parse(JSON.stringify(gh).replaceAll(sha,head).replaceAll(tree,root).replaceAll(before,parent));
+    github['actions/runs/'+ci]={...github['actions/runs/27'],id:ci,conclusion:fault==='ci'?'failure':'success'};
+    github[Object.keys(gh)[0]].workflow_runs[0].id=ci;
+    github['actions/runs/'+run]={...github['actions/runs/27'],id:Number(run),run_attempt:1,path:workflow};
+    github['actions/runs/'+run+'/artifacts?per_page=100']={total_count:1,artifacts:[{expired:false,
+      name:'cut-'+(fault==='provenance'?'wrong':hash),workflow_run:{head_sha:head,id:Number(run)}}]};
+    github['contents/'+workflow+'?ref='+head]={path:workflow,encoding:'base64',content:pipeline.toString('base64')};
+    if(i){github['pulls/45'].changed_files=1;github['pulls/45/files?per_page=100']=[{filename:'docs/a.md'}];}
+    const gate=async()=> (await release.fetch(new Request('https://release-cert.studiamatch.com/ready/'+head+'/'+root))).status;
+    const send=async(change={},body=raw)=>{
+      const ref='refs/heads/develop',now=Math.floor(Date.now()/1000);
+      const claims={ref,ref_type:'branch',workflow_ref:repo+'/'+workflow+'@'+ref,workflow_sha:head,sha:head,
+        repository:repo,repository_id:repoId,repository_owner_id:ownerId,repository_owner:'romelhc95',
+        event_name:'push',repository_visibility:'public',runner_environment:'github-hosted',run_id:run,run_attempt:'1',
+        aud:'urn:studiamatch:delivery:'+hash,iss:issuer,sub:'repo:romelhc95@'+ownerId+'/studiamatch@'+repoId+':ref:'+ref,
+        iat:now,nbf:now,exp:now+100,jti:id(),...change};
+      const data=encode({kid:'local',alg:'RS256'})+'.'+encode(claims);
+      const token=data+'.'+sign('RSA-SHA256',Buffer.from(data),privateKey).toString('base64url');
+      return (await release.fetch(new Request('https://release-cert.studiamatch.com/package',{method:'POST',
+        headers:{authorization:'Bearer '+token,'content-type':'application/json','x-content-sha256':hash},body}))).status;
+    };
+    await fire();assert.equal(storage.has('staging'),false);assert.equal(await gate(),425);
+    if(fault==='ok'){
+      for(const bad of [{run_attempt:'2'},{ref:'refs/heads/main'},{sha:parent},{run_id:'12'},{workflow_ref:'otro'},{aud:'otro'}])
+        assert.equal(await send(bad),403);
+      assert.equal(await send({},raw+' '),403);
+    }
+    assert.equal(await send(),201);assert.equal(await send(),403);
+    requests=0;
+    if(fault.endsWith('Late')&&(fault!=='docsLate'||i)){
+      await fire();
+      const count=writes.length;
+      assert.equal(count,i?7:6);
+      await fire();await ledger.alarm({retryCount:1});
+      assert.equal(count,writes.length);assert.equal(loads.length,count);
+      console.log('Última promoción',fault,'avanzó',storage.get('head')===head,'pendiente',storage.has('pending'),'paquete',storage.has('package'),'Pages',await gate());
+      assert.equal(storage.get('head')??before,parent);
+      assert.notEqual(storage.get('ready')?.sha,head);
+      assert.equal(storage.get('pending').sha,head);
+      assert.equal(storage.get('package').sha,head);
+      assert.equal(await gate(),425);
+      break;
+    }
+    if(fault!=='ok'&&fault!=='docsLate'){
+      if(['candidateTag','candidateNamespace','candidateLink','preflightTag','artifact','lost','upload','crossStage','otherGroup','badChannel','duplicateKey','replay','reuseMac','crossActivate'].includes(fault))await fire();
+      else await assert.rejects(fire());
+      const count=loads.length;
+      if(storage.has('staging'))await fire();
+      assert.equal(loads.length,count);assert.deepEqual(writes,fault==='lost'?['panel']:[]);
+      if(['candidateTag','candidateNamespace','candidateLink','preflightTag'].includes(fault))assert.equal(count,6);
+      if(fault==='upload')assert.equal(count,1);
+      if(['crossStage','otherGroup','badChannel','duplicateKey'].includes(fault))assert.equal(count,0);
+      if(fault==='replay'||fault==='reuseMac')assert.equal(count,2);
+      if(fault==='crossActivate')assert.equal(count,6);
+      assert.equal(await gate(),425);break;
+    }
+    await fire();await fire();
+    assert.deepEqual(writes,i?[...names,gateway]:names);assert.deepEqual(loads,writes);
+    assert.equal(known[active[gateway]].bindings.find(b=>b.name==='COMMIT').text,head);
+    console.log('Corte',i?'docs':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
+    assert.ok(peak<=40);assert.equal(await gate(),204);
+    if(i){
+      const currentAdmin=known[active.admin];
+      assert.equal(currentAdmin.migration_tag,'admin-sessions-v1');
+      delete currentAdmin.migration_tag;
+      assert.notEqual(await gate(),204);
+      currentAdmin.migration_tag='admin-sessions-v1';
+      assert.equal(await gate(),204);
+      const currentPanel=active.panel;
+      active.panel=versions.panel.id;
+      assert.notEqual(await gate(),204);
+      active.panel=currentPanel;
+      const back=storage.get('returns').prior.flows[gateway].previous;
+      assert.equal(back,priorGateway);
+      assert.equal(known[back].bindings.find(b=>b.name==='COMMIT').text,parent);
+      // El proveedor simula una restauración independiente del único cambio.
+      active[gateway]=back;
+      assert.notEqual(await gate(),204);
+      await fire();
+      assert.equal(writes.length,7);assert.equal(active[gateway],back);
+      console.log('Rotación en segundo corte y retorno externo detectado sin reenvío');
+    }
+  }
+  assert.ok(audit.every(x=>x.role===x.op));
+  assert.equal(audit.length,writes.length+loads.length);
+  console.log('Entrega privada',fault,'cargas',loads.length,'promociones',writes.length);
+}

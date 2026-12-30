@@ -59,3 +59,14 @@ export class StaticSite extends WorkerEntrypoint {
   claim(data){return service(this.env,'static').claim(data);}
   finish(data){return service(this.env,'static').finish(data);}
 }
+
+import {probe} from './probe.mjs';
+export const Probe=probe('site');
+
+import {servicePage} from '../routine-site.mjs';
+export class ServiceSite extends WorkerEntrypoint {
+  page(offset,pin){
+    if(this.env.CERT_MODE!=='service-016'||pin!==this.env.CERT_PERMIT_SHA256)throw Error('Modo inválido');
+    return servicePage(database(this.env,'site'),this.env.CERT_PERMIT,pin,offset);
+  }
+}

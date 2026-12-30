@@ -331,7 +331,12 @@ type Editorial = {
 export function createCertificationAccess(env: Settings, injected?: Transport, owner?: Owner,
   target: Target = certificationTarget, firstForm?: FirstForm, editorial?: Editorial) {
   const transport: Transport = injected ?? (request => fetch(request));
-  const editor = owner && target.origin === certificationTarget.origin && target.project === certificationTarget.project
+  const proPort=env.ADMIN_PRO_FLOWS as Pick<Editorial,'command'>|undefined;
+  const flowsOnly=!!owner && target.project===productionTarget.project && target.origin===productionTarget.origin
+    && typeof proPort?.command==='function';
+  const editor = flowsOnly ? {
+    command:proPort!.command!.bind(proPort),privateDetail:()=>new Response(null,{status:403})
+  } as Editorial : owner && target.origin === certificationTarget.origin && target.project === certificationTarget.project
     && typeof injected === 'function' ? editorial : undefined;
   const settings = config(env, target);
   if (!settings || typeof transport !== 'function') {
@@ -339,8 +344,12 @@ export function createCertificationAccess(env: Settings, injected?: Transport, o
   }
   const adapter = supabaseAdapter(() => authClient(settings, transport), signedRole(settings, transport,!!editor?.command),
     editor ? async (auth, subject, current, request: QueueRequest,memberRole) => {
+      if(flowsOnly && (memberRole!=='admin'||(request.form &&
+        !/^control:(?:run:FG[123]|edit:FG[123]|schedule|back|open)$/.test(request.form.get('move')??''))))return null;
       const execute = async (operation: string, args: object, write = false) => {
         if (!editor.command || !current()) return null;
+        if(flowsOnly && !(operation==='identity' || (operation==='manage' && (args as {action?:string}).action==='overview')
+          || (operation==='settings' && write && ['run','schedule'].includes((args as {action:string}).action))))return null;
         if (write && await checkQuota(settings,{kind:'rpc-write',subject}) !== true) return null;
         let roleProof: string | undefined, verifiedToken: string | undefined;
         const role = await signedOperation(settings, transport, auth, subject, current, roleName, {},
@@ -360,6 +369,11 @@ export function createCertificationAccess(env: Settings, injected?: Transport, o
       };
       const own = editor.command ? await execute('identity',{}) as {alias?:unknown}|null : null;
       if(editor.command && typeof own?.alias!=='string') return null;
+      if(flowsOnly){
+        const page=await controlPage({...request,form:request.form??new URLSearchParams({move:'control:open'})},execute,{},digest);
+        if(!current())return null;
+        return {...page,view:{...page.view,memberRole,flowsOnly:true,workName:own?.alias}};
+      }
       const control=request.form?.get('move')?.startsWith('control:');
       if(control && (!editor.command || memberRole!=='admin')) return null;
       if ((request.form?.get('move')?.startsWith('control:catalog:') || request.form?.get('move')==='control:directory') &&
