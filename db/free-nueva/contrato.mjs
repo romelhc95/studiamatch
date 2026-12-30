@@ -48,7 +48,7 @@ const guard009 = `(${httpsScope} AND ${inventorySQL}='1774205611ef40fd90f602f389
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 export const guard010 = `(${httpsScope} AND ${inventorySQL}='b064ef0223ecbb4673d0f9e6119f4c93d46c01005a22900d5f6a8a15e63d23e6' AND ${history010}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
-export const guard011 = `(${httpsScope} AND ${inventorySQL}='c6483ee3a9d51164f2652a971ba193d5684df285f2efd9b69765f51213bd770b' AND ${history011}
+export const guard011 = `(${httpsScope} AND ${inventorySQL}='b31566ac1f1e60fcd3d3d732dee7560ed6ceb3df42dcdf99acda41352634536b' AND ${history011}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 export const httpsGuard = `(${guard008} OR ${guard009} OR ${guard010} OR ${guard011})`;
 const guard007 = `(${serviceScope} AND ${inventorySQL}='4fdff3f699b103c81dc700ac06ebf55ee20a7847f6c19e1adbda162877d96ed5' AND ${history}

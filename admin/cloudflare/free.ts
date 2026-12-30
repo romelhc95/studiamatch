@@ -319,7 +319,8 @@ type FirstForm = {
 };
 type Editorial = {
   send?: (ticket:string,address:string)=>Promise<boolean>;
-  seal?: (provider:string,model:string,key:string)=>Promise<object>;
+  directory?: (refresh:boolean)=>Promise<object>;
+  catalog?: (provider:string,key?:string)=>Promise<object[]>;
   ttl?:number;
   deadline?: (ttl:number)=>Promise<{authority:string;expires:number}>;
   decisions?: DecisionPort;
@@ -361,6 +362,8 @@ export function createCertificationAccess(env: Settings, injected?: Transport, o
       if(editor.command && typeof own?.alias!=='string') return null;
       const control=request.form?.get('move')?.startsWith('control:');
       if(control && (!editor.command || memberRole!=='admin')) return null;
+      if ((request.form?.get('move')?.startsWith('control:catalog:') || request.form?.get('move')==='control:directory') &&
+        (await checkQuota(settings,{kind:'rpc-write',subject}) !== true || !current())) return null;
       const result = control ? await controlPage(request,execute,editor,digest) : editor.command ? await readQueue(
         async (op,args) => panelResult(op,args,await execute(op,args)),request,
         async args => panelResult('admin_update_course',args,await execute('admin_update_course',args,true)),

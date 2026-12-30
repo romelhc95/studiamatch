@@ -85,7 +85,7 @@ export async function profileCases(ok,deny,base,index,product){
         port.engine=async()=>selected;
         for(const [name,html,expected,reason] of [
           ['24h',empty,1],['12h',empty.replace('18:00 a 20:00','6:00 p. m. a 8:00 p. m.'),1],
-          ['abstención',empty,1],['incorrecto',empty,1,'unconfirmed'],['timeout',empty,1,'unconfirmed'],
+          ['abstención',empty,1],['incorrecto',empty,1,'unusable'],['timeout',empty,1,'unconfirmed'],
           ['válido',body,0],['ausente',empty.replace('4 horas','Sin confirmar'),0,'no_literal'],
           ['ambiguo',empty.replace('4 horas','4 horas o 6 horas'),0,'no_literal'],
           ['oculto',empty.replace('4 horas','Sin confirmar<span hidden>4 horas</span>'),0,'no_literal'],
@@ -96,8 +96,8 @@ export async function profileCases(ok,deny,base,index,product){
           let calls=0,request,engine;
           const r=await run('FG2',html,{},async (e,input)=>{
             calls++;request=input;engine=e;
-            if(name==='timeout')throw Error('Interrumpida');
-            return {duration:name==='abstención'?null:name==='incorrecto'?'14 horas':'4 horas',mode:null};
+            const result=name==='timeout'?'uncertain':name==='incorrecto'?'unusable':'confirmed';
+            return {attempts:[{...e,result}],answer:reason?null:{duration:name==='abstención'?null:'4 horas',mode:null}};
           });
           ok(calls===expected && r.fields.mode==='Virtual' && r.inference?.reason===reason,name+' invocaciones');
           ok(r.fields.duration===(name==='válido'?'6 semanas':['12h','24h'].includes(name)?'4 horas':null),name+' valor');
@@ -107,14 +107,28 @@ export async function profileCases(ok,deny,base,index,product){
             ok(r.inference.used===!reason && (reason || r.inference.duration===(name!=='abstención')),name+' acuse');
           }
         }
+        // Tampoco confiar en un acuse roto del enlace privado, aunque haya una sola posición.
+        const attempt={...selected,result:'confirmed'},answer={duration:'4 horas',mode:null};
+        for(const reply of [null,{answer},{answer,attempts:[{...attempt,model:'otro'}]},
+          {answer:{...answer,duration:'14 horas'},attempts:[attempt]}]){
+          let calls=0,closed=false;
+          try{
+            await run('FG2',empty,{},async()=>{
+              calls++;
+              if(!reply)throw Error('Sin acuse');
+              return reply;
+            });
+          }catch(error){closed=error.message==='Sin acuse de extracción privada';}
+          ok(closed && calls===1,'cierre sin repetir ni inventar respuesta de Custodia');
+        }
         const gap=body.replace('Virtual','').replace('Representación de datos de ensayo.','Modalidad Virtual');
         let sent=[];
         const m=await run('FG2',gap,{},async(e,input)=>{
-          sent.push(input);return {duration:null,mode:'Virtual'};
+          sent.push(input);return {attempts:[{...e,result:'confirmed'}],answer:{duration:null,mode:'Virtual'}};
         });
         ok(sent.length===1 && sent[0].description==='Virtual' && sent[0].missing.join()==='mode'
           && m.fields.mode==='Virtual' && m.fields.duration==='6 semanas','modalidad independiente');
-        console.log('011 '+selected.provider+' · 13 casos, literal del resumen, conflicto, abstención y fallo sin repetir');
+        console.log('011 '+selected.provider+' · 13 casos y 4 cierres de Custodia, literal del resumen, conflicto, abstención y fallo sin repetir');
       }
     }
   }

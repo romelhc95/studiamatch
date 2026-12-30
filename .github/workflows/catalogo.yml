@@ -85,10 +85,13 @@ jobs:
           test "$(grep -Fxc '011 los mismos siete pilares sin permiso temporal no generan aprobación' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '011 FG2 concurrente, tres propuestas, dos automáticas auditadas, una pendiente por modalidad, Site autorizado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '011 PG17 literal, conflicto, abstención, fallo sin acuse, fecha ambigua y URL privada' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '011 PG17 proveedor único, un intento por rechazo, salida inutilizable o acuse incierto, cero decisiones' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '011 Panel firmado, AAL1 rechazado, filtros, revisión, corrección con AAL2, decisión, retiro y dos fichas intactas' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc 'LAB-PG17 FG2 recibo verificado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '010 Admin MFA, selección y sustitución del motor, OpenAI y Cloudflare simulados, procedencias FG2 y vuelta a reglas' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
-          printf '%s\n' '### FG2 · captura · solo laboratorio PG17' 'Tres tipos sintéticos en PG17. Dos publicaciones automáticas y una ficha en revisión. Selección desde Admin con OpenAI y Cloudflare simulados en un recorrido separado.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
+          test "$(grep -Fxc '011 cadena privada FG2, orden y reemplazo auditados, segundo y tercero efectivos, lote congelado' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '011 prioridad libre, uno, dos y tres sin OpenAI ni Workers AI, ROLLBACK de cada admisión' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          printf '%s\n' '### FG2 · captura · solo laboratorio PG17' 'Tres tipos sintéticos en PG17. Dos publicaciones automáticas y una ficha en revisión. Cinco integraciones simuladas. Selección libre de uno, dos y tres proveedores desde Admin, con respuestas verificadas en segunda y tercera posición.' 'Sin ejecución ni aprobación en destino.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: FG3 · vigilancia en laboratorio PG17
         if: (github.base_ref || github.ref_name) == 'develop'
@@ -206,6 +209,6 @@ jobs:
                 "$1" "$compiled/cloudflare/session.test.mjs"
                 "$1" "$compiled/cloudflare/access.test.mjs"
                 NODE_PATH="$PWD/web/node_modules" "$1" "$compiled/cloudflare/free.test.mjs"
-                "$1" --test tests/catalogo/servicios.test.mjs tests/catalogo/dmc.test.mjs tests/catalogo/harvester.test.mjs
+                "$1" --test tests/catalogo/servicios.test.mjs tests/catalogo/dmc.test.mjs tests/catalogo/harvester.test.mjs tests/catalogo/harvester-chain.test.mjs
                 "$1" tests/catalogo/paquetes.mjs
               ' _ "$node_bin"

@@ -6,6 +6,41 @@ import {evidence,validate} from './extraction.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 const hash=value=>createHash('sha256').update(value).digest('hex');
 function check(value){if(!value) throw Error('Ejecución FG no acreditada');}
+// Una sola llamada al custodio. Una cadena sin acuse no permite deducir qué
+// posición llegó a ejecutarse. Nunca volver a empezar ni inventar procedencia.
+async function infer(engine,request,enrich,output,profile){
+  const chain=Array.isArray(engine)?engine:[engine];
+  check(chain.length>0 && chain.length<=3 && new Set(chain.map(x=>x.provider)).size===chain.length);
+  for(const item of chain)modelName(item.provider,item.model);
+  let attempts,selected,answer;
+  try{
+    const reply=await enrich(engine,request);
+    attempts=reply.attempts;
+    check(Array.isArray(attempts) && attempts.length>0 && attempts.length<=chain.length);
+    for(const [i,a] of attempts.entries()){
+      check(Object.keys(a).sort().join(',')==='model,provider,result' &&
+        a.provider===chain[i].provider && a.model===chain[i].model &&
+        (i<attempts.length-1?['unavailable','rejected','unusable'].includes(a.result):
+          reply.answer!==null?a.result==='confirmed':a.result==='uncertain' ||
+          (i===chain.length-1 && ['unavailable','rejected','unusable'].includes(a.result))));
+    }
+    selected=chain[attempts.length-1];
+    if(reply.answer===null){
+      check(profile);
+      const {result}=attempts.at(-1);
+      return {used:false,reason:result==='uncertain'?'unconfirmed':result,provider:selected.provider,model:selected.model,attempts};
+    }
+    answer=validate(request,reply.answer);
+  }catch{
+    throw Error('Sin acuse de extracción privada');
+  }
+  const trace={used:true,provider:selected.provider,model:selected.model,attempts};
+  for(const field of ['duration','mode']){
+    trace[field]=answer[field]!==null;
+    if(answer[field]!==null)output[field]=answer[field];
+  }
+  return trace;
+}
 export async function runStation(port,order,{read,harvester,verify,approveRun,discover,enrich}) {
   const {institution,station,job,actor,source,url}=order;
   check(['FG1','FG2','FG3'].includes(station) && /^[a-f0-9]{64}$/.test(actor)
@@ -84,20 +119,8 @@ export async function runStation(port,order,{read,harvester,verify,approveRun,di
               data.inference={used:false,reason:fields.some(k=>signals[k]==='conflict')?'conflict':'no_literal'};
             }else{
               const request={description:parts.join(' · '),missing};
-              const {provider,model}=engine;
-              modelName(provider,model);
               check(typeof enrich==='function' && await port.ready(order)===true);
-              try{
-                const answer=validate(request,await enrich(engine,request));
-                data.inference={used:true,provider,model};
-                for(const k of fields){
-                  data.inference[k]=answer[k]!==null;
-                  if(answer[k]!==null)output[k]=answer[k];
-                }
-              }catch{
-                // Sin acuse válido no atribuimos éxito ni reintentamos. Sigue pendiente.
-                data.inference={used:false,provider,model,reason:'unconfirmed'};
-              }
+              data.inference=await infer(engine,request,enrich,output,true);
             }
           }
         }
@@ -107,12 +130,7 @@ export async function runStation(port,order,{read,harvester,verify,approveRun,di
             data.inference={used:false,reason:'no_literal'};
           if(input){
             check(typeof enrich==='function' && await port.ready(order)===true);
-            const result=validate(input,await enrich(engine,input));
-            data.inference={used:true,provider:engine.provider,model:engine.model};
-            for(const key of ['duration','mode']){
-              data.inference[key]=result[key]!==null;
-              if(result[key]!==null)output[key]=result[key];
-            }
+            data.inference=await infer(engine,input,enrich,output,false);
           }
         }
         check(output && typeof output==='object' && !Array.isArray(output));

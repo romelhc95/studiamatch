@@ -9,6 +9,9 @@ import {readFileSync} from 'node:fs';
 import {pilotSQL} from '../../db/free-nueva/conciliar.mjs';
 import {editions} from '../../scripts/certificacion/editions.mjs';
 import {courseReader,extractorPin} from '../../scripts/certificacion/course.mjs';
+import {runStation} from '../../scripts/certificacion/station.mjs';
+import {providers} from '../../scripts/certificacion/providers.mjs';
+import {custody} from '../../scripts/certificacion/custody.mjs';
 import {dmc} from '../../scripts/certificacion/dmc.mjs';
 
 const bin='/usr/lib/postgresql/17/bin/',db='types_lab';
@@ -182,8 +185,8 @@ async function scenario({sql,pair,order,command,sha,pin,member},auto,category){
     };
     const call=(...args)=>JSON.parse(rpc(panel(...args)));
     const engine={provider:'cloudflare',model:'llama-3.1-8b-instruct'};
-    if(auto)call('settings',{action:'engine',station:'FG2',sealed:engine,reason:'Motor de laboratorio'});
-    const ingest=job=>{
+    if(auto)call('settings',{action:'engine',change:'put',slot:0,provider:engine.provider,generation:'0',station:'FG2',sealed:engine,reason:'Motor de laboratorio'});
+    const ingest=async job=>{
       const n=jobs.indexOf(job);
       const data=vectors[n];
       const fields=JSON.parse(data.outputs[2]);
@@ -228,7 +231,7 @@ async function scenario({sql,pair,order,command,sha,pin,member},auto,category){
             'pending|{'+key+'}|0');
         }
         // Solo para ensayar el contrato PG de procedencia, una variante de la muestra.
-        const literal=(summary,answer,signal='absent',inference={...engine,used:true,duration:!!answer,mode:false})=>{
+        const literal=(summary,answer,signal='absent',inference={...engine,used:true,duration:!!answer,mode:false,attempts:[{...engine,result:'confirmed'}]})=>{
           const outputs=data.outputs.map((text,i)=>{
             const f=JSON.parse(text);
             f.duration=i?answer:null;
@@ -238,15 +241,45 @@ async function scenario({sql,pair,order,command,sha,pin,member},auto,category){
           });
           return record({...result(outputs),inference});
         };
-        const receipt=(input,expected)=>{
+        const receipt=(input,expected,attempt)=>{
           const test=input.slice(0,-8)+" SET LOCAL ROLE NONE; SELECT field_sources#>>'{fields,duration}',"+
-            "field_sources#>>'{inference,model}',(SELECT count(*) FROM catalogo_privado.decision) "+
+            "field_sources#>>'{inference,model}',(SELECT count(*) FROM catalogo_privado.decision),field_sources#>'{inference,attempts}' "+
             "FROM catalogo_privado.stage_result WHERE stage='classified'; ROLLBACK;";
-          assert.equal(rpc(test).split('\n')[1],expected);
+          const [source,model,count,history]=rpc(test).split('\n')[1].split('|');
+          assert.equal([source,model,count].join('|'),expected);
+          if(attempt)assert.deepEqual(JSON.parse(history),[{...engine,result:attempt}]);
+          else assert.equal(history,'');
         };
-        receipt(literal('4 horas','4 horas'),'literal|'+engine.model+'|1');
-        receipt(literal('4 horas',null),'abstained|'+engine.model+'|0');
-        receipt(literal('4 horas',null,'absent',{...engine,used:false,reason:'unconfirmed'}),'unconfirmed|'+engine.model+'|0');
+        receipt(literal('4 horas','4 horas'),'literal|'+engine.model+'|1','confirmed');
+        receipt(literal('4 horas',null),'abstained|'+engine.model+'|0','confirmed');
+        for(const [outcome,reason,reply] of [
+          ['rejected','rejected',()=>new Response(null,{status:429})],
+          ['unusable','unusable',()=>({response:{duration:'14 horas',mode:null}})],
+          ['uncertain','unconfirmed',()=>{throw Error('corte');}]
+        ]){
+          let calls=0;
+          const vault=custody(null,providers({CERT_WORKERS_AI_ENABLED:'1',AI:{run(){calls++;return reply();}}}));
+          const outputs=data.outputs.map((text,i)=>{
+            const f=JSON.parse(text);
+            f.duration=null;
+            f.description_long='4 horas · Viernes de 18:00 a 20:00';
+            if(!i)f.signals={summary:'4 horas',mode:'valid',duration:'absent'};
+            return f;
+          });
+          const row=await runStation({context:()=>({origin:ssr.origin,pair:job.pair}),ready:()=>true,record:q=>q,
+            engine:()=>JSON.parse(rpc(service('flow',"SELECT catalogo_privado.engine_for('"+job.job+"');")))},
+            job,{approveRun:()=>true,enrich:vault.enrich,
+              read:url=>Object.defineProperty(new Response('ensayo'),'url',{value:url}),
+              harvester:{recipe:data.recipe,normalized:()=>outputs[0],enriched:()=>outputs[1],classified:()=>outputs[2]}});
+          assert.equal(calls,1);
+          assert.equal(row.inference.reason,reason);
+          receipt(record(row),reason+'|'+engine.model+'|0',outcome);
+          const [attempt]=row.inference.attempts;
+          for(const attempts of [undefined,[],[attempt,attempt],[{...attempt,provider:'otro'}],
+            [{...attempt,result:outcome==='uncertain'?'rejected':'uncertain'}]])
+            reject(record({...row,inference:{...row.inference,attempts}}),'Procedencia');
+        }
+        console.log('011 PG17 proveedor único, un intento por rechazo, salida inutilizable o acuse incierto, cero decisiones');
         receipt(literal('4 horas',null,'conflict',{used:false,reason:'conflict'}),'conflict||0');
         receipt(literal('4 horas o 6 horas',null,'absent',{used:false,reason:'no_literal'}),'missing||0');
         reject(literal('4 horas','4 horas','conflict'),'Motivo de omisión');
@@ -297,7 +330,7 @@ async function scenario({sql,pair,order,command,sha,pin,member},auto,category){
       const {label,valid}=category;
       const job=jobs[0];
       assert.equal(rpc(admit(job)),'t');
-      const ack=ingest(job);
+      const ack=await ingest(job);
       assert.equal(ack.blocked,valid?undefined:'classification');
       const {issues}=call('admin_get_course_queue_facets',{});
       assert.deepEqual(issues.map(i=>[i.reason,i.source]),valid?[]:[['classification',job.url]]);
@@ -312,7 +345,7 @@ async function scenario({sql,pair,order,command,sha,pin,member},auto,category){
       return;
     }
     await race(admit(jobs[0]),admit({...jobs[0],job:uuid()}),'supabase_admin','Lote en curso');
-    ingest(jobs[0]);
+    await ingest(jobs[0]);
     if(!auto){
       assert.equal(exec(`SELECT quality,cardinality(missing),(SELECT count(*) FROM catalogo_privado.decision),
         (SELECT count(*) FROM catalogo_privado.editorial_log WHERE action='approve')
@@ -322,7 +355,7 @@ async function scenario({sql,pair,order,command,sha,pin,member},auto,category){
     }
     for(const job of jobs.slice(1)){
       assert.equal(rpc(admit(job)),'t');
-      ingest(job);
+      await ingest(job);
     }
     assert.equal(exec(`SELECT count(*),count(DISTINCT site_type),count(DISTINCT c.id),count(DISTINCT listing_hash)
       FROM catalogo_privado.courses c JOIN catalogo_privado.institution_profiles p USING(institution_id)

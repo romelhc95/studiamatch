@@ -16,9 +16,9 @@ const fields={name:'Texto privado de control',price_pen:123,start:'2099-07-25',m
 const input=evidence(fields);
 const answer={duration:'14 horas',mode:'online en vivo'};
 const env={CERT_OPENAI_ENABLED:'1',CERT_WORKERS_AI_ENABLED:'1'};
-const completed=data=>Response.json({status:'completed',output:[{type:'message',role:'assistant',status:'completed',
+const completed=(data,model=openai)=>Response.json({model,status:'completed',output:[{type:'message',role:'assistant',status:'completed',
   content:[{type:'output_text',text:JSON.stringify(data)}]}]});
-function setup(reply=()=>completed(answer),run=()=>({response:answer}),timeout){
+function setup(reply=(_,opts)=>completed(answer,JSON.parse(opts.body).model),run=()=>({response:answer}),timeout){
   const calls=[];
   const engines=providers({...env,AI:{run(...args){calls.push(['cloudflare',...args]);return run(...args);}}},
     (...args)=>{calls.push(['openai',...args]);return reply(...args);});
@@ -31,7 +31,7 @@ test('Selección única y modelos efectivos. El mismo contrato cambia en ambos s
   const {vault,calls,a,b}=setup();
   assert(!JSON.stringify(a).includes(secret));
   assert.deepEqual(b,{provider:'cloudflare',model:cloudflare});
-  for(const config of [a,b,a])assert.deepEqual(await vault.enrich(config,input),answer);
+  for(const config of [a,b,a])assert.deepEqual((await vault.enrich(config,input)).answer,answer);
   assert.deepEqual(calls.map(c=>c[0]),['openai','cloudflare','openai']);
   const [,url,options]=calls[0],body=JSON.parse(options.body);
   assert(url==='https://api.openai.com/v1/responses' && options.method==='POST' && options.redirect==='error');
@@ -67,13 +67,15 @@ test('Respuestas incompletas, ajenas, no literales o con campos extra detienen s
   for(const bad of [{...answer,duration:'4 horas'},{...answer,price_pen:0},{...answer,start:'2099-01-01'},
       {duration:answer.duration},{...answer,mode:'presencial'},null]){
     const {vault,a,b,calls}=setup(()=>completed(bad),()=>({response:bad}));
-    for(const config of [a,b])await assert.rejects(vault.enrich(config,input),/privada/);
+    for(const config of [a,b])assert.equal((await vault.enrich(config,input)).attempts[0].result,'unusable');
     assert.deepEqual(calls.map(c=>c[0]),['openai','cloudflare']);
   }
   for(const reply of [()=>Response.json({status:'incomplete'}),()=>new Response(null,{status:429}),
       ()=>Response.json({text:'a'.repeat(32769)}),()=>{throw Error(secret);}]){
     const {vault,a,calls}=setup(reply);
-    await assert.rejects(vault.enrich(a,input),e=>!e.message.includes(secret));
+    const result=await vault.enrich(a,input);
+    assert.equal(result.answer,null);
+    assert(!JSON.stringify(result).includes(secret));
     assert.equal(calls.length,1);
   }
 });
@@ -81,7 +83,7 @@ test('Respuestas incompletas, ajenas, no literales o con campos extra detienen s
 test('Espera de ambos proveedores termina con un intento, nunca hay fallback',async()=>{
   const wait=()=>new Promise(()=>{});
   const {vault,a,b,calls}=setup(wait,wait,15);
-  for(const config of [a,b])await assert.rejects(vault.enrich(config,input),/privada/);
+  for(const config of [a,b])assert.equal((await vault.enrich(config,input)).attempts[0].result,'uncertain');
   assert.deepEqual(calls.map(c=>c[0]),['openai','cloudflare']);
   assert(calls[0][2].signal.aborted);
 });
@@ -105,52 +107,84 @@ test('FG2 conserva campos ciertos y no transmite ante evidencia insuficiente, am
   assert.equal(calls.length,0);
   const actual=await run({mode:'presencial'});
   assert.deepEqual(actual.fields,{...fields,mode:'presencial',duration:'14 horas'});
-  assert.deepEqual(actual.inference,{used:true,provider:'openai',model:openai,duration:true,mode:false});
+  assert.deepEqual(actual.inference,{used:true,provider:'openai',model:openai,duration:true,mode:false,
+    attempts:[{provider:'openai',model:openai,result:'confirmed'}]});
   assert.equal(calls.length,1);
 });
 
-test('Panel fija modelos y campos por operación y nunca devuelve clave, sobre ni respuesta privada',async()=>{
-  const {vault,a}=setup();
-  const controls={flows:[{station:'FG2',configured:true,provider:'cloudflare',model:cloudflare}],members:[],audit:[],pending:[]};
-  const html=status=>settingsPage({controls,csrf:'control',status},String,(action,label)=>action+label);
-  assert.equal(html().match(/name="key"/g).length,1);
-  const [openForm,cloudForm]=html().match(/<label>Modelo de [^<]+<select name="model" required>[^]*?<\/select><\/label>/g);
-  assert(openForm.includes('OpenAI') && openForm.includes(openai) && openForm.includes(nano) && !openForm.includes(cloudflare));
-  assert(cloudForm.includes('Workers AI') && cloudForm.includes(modelId) && cloudForm.includes('@cf/meta/'+small) && !cloudForm.includes(openai));
-  assert.equal(html().match(/ selected/g).length,1);
-  assert(cloudForm.includes('value="'+cloudflare+'" selected'));
-  assert(!openForm.includes(' selected') && openForm.includes('<option value="">'));
-  const saved=[];
-  async function submit(provider,model,key,capabilities=vault,reason='Prueba acotada'){
-    const move='control:'+provider;
-    const form=new URLSearchParams({move,view:'control',reason,...(key?{key}:{})});
-    if(model!==undefined)for(const item of [model].flat())form.append('model',item);
-    return (await controlPage({form,previous:{controls}},async (op,args)=>{
-      if(op==='manage')return controls;
-      assert.equal(op,'settings');
-      saved.push(args);return {committed:true,event:'registrado'};
-    },capabilities)).view;
+test('Panel fija modelos por consulta privada, separa claves, caduca y no devuelve sobres',async()=>{
+  const cloud={provider:'cloudflare',model:cloudflare};
+  const controls={flows:[{station:'FG2',generation:'1',configured:true,chain:[cloud]}],members:[],audit:[],pending:[]};
+  const html=view=>settingsPage({...view,csrf:'control'},String,(action,label)=>action+label);
+  const empty=html({controls});
+  assert(!empty.includes('name="key"'));
+  assert(!empty.includes('name="model"') && empty.includes('Elegir proveedor'));
+  const saved=[],requests=[],key='sk-'+secret,gkey='gsk_'+randomBytes(20).toString('hex');
+  const vault=custody(randomBytes(32),providers({...env,CERT_GROQ_ENABLED:'1',AI:{
+    run(){assert.fail();},async models(){return [modelId,'@cf/meta/'+small,'ajeno'].map(name=>({name}));}
+  }},async(url,opts)=>{
+    assert.equal(opts.method,'GET');assert.equal(opts.redirect,'error');
+    const groq=url==='https://api.groq.com/openai/v1/models';
+    assert(groq||url==='https://api.openai.com/v1/models');
+    assert(opts.headers.Authorization==='Bearer '+(groq?gkey:key));
+    requests.push(url);
+    return Response.json({data:[...(groq?['openai/gpt-oss-20b']:[nano,openai]),'ajeno'].map(id=>({id}))});
+  }));
+  const execute=async(op,args)=>{
+    if(op==='manage')return controls;
+    assert.equal(op,'settings');saved.push(args);return {committed:true,event:'registrado'};
+  };
+  const send=(move,previous,fields={},api=vault)=>{
+    const form=new URLSearchParams({move:'control:'+move,view:'control'});
+    for(const [name,value] of Object.entries(fields))for(const item of [value].flat())form.append(name,item);
+    return controlPage({form,previous},execute,api);
+  };
+  const reason='Prueba acotada';
+  const opened=(await send('open',null)).state;
+  async function select(provider){
+    const state=(await send('select:0',opened,{provider})).state;
+    assert.equal(state.selected.provider,provider);
+    return state;
   }
-  assert(controlFields('control:openai').includes('key'));
-  assert(!controlFields('control:cloudflare').includes('key'));
-  for(const model of [undefined,'','otro',cloudflare,[openai,nano]])
-    assert.equal((await submit('openai',model,secret)).status,'unknown');
-  for(const model of [undefined,'',modelId,nano,[small,small]])
-    assert.equal((await submit('cloudflare',model)).status,'unknown');
-  assert.equal((await submit('rules',nano)).status,'unknown');
-  assert.equal((await submit('cloudflare',small,secret)).status,'unknown');
-  assert.equal((await submit('openai',nano,secret,vault,secret)).status,'unknown');
-  assert.equal((await submit('openai',nano,secret,{})).status,'unavailable');
-  assert.equal((await submit('openai',nano,secret,{seal:()=>a})).status,'unavailable');
-  assert.equal(saved.length,0);
-  for(const [provider,model] of [['openai',openai],['openai',nano],['cloudflare',cloudflare],['cloudflare',small],['rules']]){
-    const view=await submit(provider,model,provider==='openai'?secret:null);
-    assert.equal(view.status,'ok');
-    assert.equal(saved.at(-1).sealed?.model,model);
-    assert(!JSON.stringify(view).includes(secret) && !html(view.status).includes(secret));
+  assert(controlFields('control:catalog:openai').includes('key'));
+  assert(!controlFields('control:catalog:cloudflare').includes('key'));
+  assert.deepEqual(controlFields('control:put:groq'),['view','move','model','reason']);
+  for(const [provider,values] of [['openai',{key:gkey}],['groq',{key}],['cloudflare',{key}],['openai',{}]]){
+    assert.equal((await send('catalog:'+provider,await select(provider),values)).view.status,'unavailable');
   }
-  assert.deepEqual(saved.map(s=>s.sealed?.provider),['openai','openai','cloudflare','cloudflare',undefined]);
-  assert(!JSON.stringify(saved).includes(secret) && !html().includes(a.cipher));
+  assert.equal(requests.length,0);
+  assert.equal((await send('catalog:openai',await select('openai'),{key},{})).view.status,'unavailable');
+  for(const [provider,values,aliases] of [['openai',{key},[nano,openai]],['cloudflare',{},[cloudflare,small]],['groq',{key:gkey},['gpt-oss-20b']]]){
+    const {state,view}=await send('catalog:'+provider,await select(provider),values);
+    assert.deepEqual(view.offer,{provider,aliases,slot:0});
+    const markup=html(view);
+    assert(markup.includes('name="model"')&&!markup.includes('ajeno'));
+    assert.equal(markup.includes('value="'+cloudflare+'" selected'),provider==='cloudflare');
+    for(const alias of aliases)assert(markup.includes('value="'+alias+'"'));
+    assert(!JSON.stringify(state).includes(secret)&&!JSON.stringify(state).includes(gkey));
+    assert(!/cipher|gsk_|sk-/.test(JSON.stringify(view)+markup));
+    const put='put:'+provider, model=aliases[0],before=saved.length;
+    for(const invalid of [{reason},{reason,model:''},{reason,model:modelId},{reason,model:[model,model]},
+      {reason,model:'otro'},{reason,model,key},{reason:key,model},{reason:'',model}]){
+      assert.equal((await send(put,state,invalid)).view.status,'unknown');
+    }
+    const other=provider==='openai'?'cloudflare':'openai';
+    assert.equal((await send('put:'+other,state,{reason,model})).view.status,'unknown');
+    assert.equal((await send(put,{...state,choice:{...state.choice,until:0}},{reason,model})).view.status,'unknown');
+    assert.equal(saved.length,before);
+    for(const model of aliases){
+      const result=await send(put,state,{reason,model});
+      assert.equal(result.view.status,'ok');
+      assert.equal(saved.at(-1).sealed.model,model);
+      assert.equal(saved.at(-1).sealed.provider,provider);
+      assert(!result.state.choice && !result.view.offer);
+    }
+  }
+  assert.equal((await send('rules',opened,{reason,model:nano})).view.status,'unknown');
+  assert.equal((await send('rules',opened,{reason})).view.status,'ok');
+  assert.equal(saved.at(-1).change,'rules');
+  assert(!JSON.stringify(saved).includes(secret) && !JSON.stringify(saved).includes(gkey));
+  assert.equal(requests.length,2);
 });
 
 test('El modelo alternativo se transmite sin cambiar proveedor ni recompilar',async()=>{
@@ -158,7 +192,7 @@ test('El modelo alternativo se transmite sin cambiar proveedor ni recompilar',as
   for(const args of [['openai',nano,secret],['cloudflare',small]]){
     const sealed=vault.seal(...args);
     assert.equal(sealed.model,args[1]);
-    assert.deepEqual(await vault.enrich(sealed,input),answer);
+    assert.deepEqual((await vault.enrich(sealed,input)).answer,answer);
   }
   assert.equal(calls.length,2);
   assert.equal(JSON.parse(calls[0][2].body).model,nano);
@@ -191,7 +225,7 @@ test('Modelo no disponible o respuesta de otro modelo detiene FG2 antes de regis
 
 test('011 el perfil respeta el selector de custodia y solo transmite el literal permitido',async()=>{
   const literal={duration:'4 horas',mode:null};
-  const {vault,calls}=setup(()=>completed(literal),()=>({response:literal}));
+  const {vault,calls}=setup(()=>completed(literal,nano),()=>({response:literal}));
   const recipe='perfil de ensayo',url='https://ensayo.invalid/ficha';
   for(const selected of [vault.seal('openai',nano,secret),vault.seal('cloudflare',small)]){
     let ready=0,records=0;
@@ -207,7 +241,8 @@ test('011 el perfil respeta el selector de custodia y solo transmite el literal 
     assert.equal(ready,2);
     assert.equal(row.fields.duration,literal.duration);
     assert.equal(row.fields.mode,'Virtual');
-    assert.deepEqual(row.inference,{used:true,provider:selected.provider,model:selected.model,duration:true,mode:false});
+    assert.deepEqual(row.inference,{used:true,provider:selected.provider,model:selected.model,duration:true,mode:false,
+      attempts:[{provider:selected.provider,model:selected.model,result:'confirmed'}]});
     assert(!JSON.stringify(row).includes(secret));
   }
   assert.deepEqual(calls.map(c=>c[0]),['openai','cloudflare']);

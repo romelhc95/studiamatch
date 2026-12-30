@@ -97,7 +97,9 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   -- El corte de 010 debe estar intacto. Nunca reclasificar un piloto previo.
   LOCK TABLE catalogo_privado.institutions,catalogo_privado.institution_profiles,
     catalogo_privado.pair_event,catalogo_privado.source_proposal,catalogo_privado.flow_batch,
-    catalogo_privado.intake,catalogo_privado.courses IN SHARE MODE;
+    catalogo_privado.intake,catalogo_privado.courses,catalogo_privado.flow_control IN SHARE MODE;
+  IF EXISTS(SELECT FROM catalogo_privado.flow_control WHERE engine IS NOT NULL)
+    THEN RAISE EXCEPTION 'Elegir Solo reglas antes de instalar 011'; END IF;
   IF EXISTS(SELECT FROM catalogo_privado.pair_event UNION ALL SELECT FROM catalogo_privado.flow_batch
             UNION ALL SELECT FROM catalogo_privado.source_proposal UNION ALL SELECT FROM catalogo_privado.intake
             UNION ALL SELECT FROM catalogo_privado.courses)
@@ -121,6 +123,68 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   ALTER TABLE catalogo_privado.flow_receipt ADD COLUMN issue_url text
     CHECK ((issue_url IS NULL)=(issue IS NULL) AND (issue_url IS NULL OR
       (length(issue_url)<=2048 AND issue_url ~ '^https://[a-z0-9.-]+/[^[:space:]?#]+$')));
+
+  -- El panel solo recibe nombres y revisión. Los sobres permanecen en FG2.
+  definition:=pg_get_functiondef('catalogo_privado.schedule_status()'::regprocedure);
+  original:=$old$'provider',engine->>'provider','model',engine->>'model',$old$;
+  replacement:=$new$'generation',coalesce(extract(epoch FROM configured_at)::text,'0'),
+  'chain',(SELECT coalesce(jsonb_agg(x-ARRAY['iv','tag','cipher'] ORDER BY pos),'[]')
+           FROM jsonb_array_elements(CASE jsonb_typeof(engine) WHEN 'object' THEN jsonb_build_array(engine)
+                ELSE engine END) WITH ORDINALITY AS entry(x,pos)),
+  'provider',coalesce(engine->>'provider',engine#>>'{0,provider}'),
+  'model',coalesce(engine->>'model',engine#>>'{0,model}'),$new$;
+  IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Horario incompatible'; END IF;
+  EXECUTE replace(definition,original,replacement);
+
+  -- Una modificación sobre la versión vista. El cliente nunca recibe las claves para ordenar.
+  CREATE FUNCTION catalogo_privado.engine_order(prior jsonb, args jsonb) RETURNS jsonb
+    LANGUAGE plpgsql IMMUTABLE SET search_path=pg_catalog AS $fn$
+  DECLARE
+    items jsonb:=CASE jsonb_typeof(prior) WHEN 'object' THEN jsonb_build_array(prior) ELSE coalesce(prior,'[]') END;
+    change text:=args->>'change'; provider text:=args->>'provider'; pos int; dest int;
+    item jsonb; seen text[]:='{}';
+  BEGIN
+    IF (args->>'station'='FG2' AND jsonb_typeof(args->'generation')='string' AND
+        args-ARRAY['station','action','change','generation','reason','provider','sealed','slot']='{}'
+        AND (args?'sealed')=(change='put') AND (args?'slot')=(change='put') AND
+        CASE WHEN change='rules' THEN NOT args?'provider'
+          ELSE provider IN ('openai','groq','mistral','google','cloudflare') END) IS NOT TRUE
+      THEN RAISE EXCEPTION 'Configuración no acreditada'; END IF;
+    SELECT n-1 INTO pos FROM jsonb_array_elements(items) WITH ORDINALITY AS p(x,n) WHERE x->>'provider'=provider;
+    IF change='rules' THEN RETURN NULL;
+    ELSIF change='put' AND args#>>'{sealed,provider}'=provider THEN
+      IF (args->'slot' IN ('0','1','2') AND (args->>'slot')::integer<=jsonb_array_length(items)
+          AND (pos IS NULL OR pos=(args->>'slot')::integer)) IS NOT TRUE
+        THEN RAISE EXCEPTION 'Posición o proveedor duplicado'; END IF;
+      items:=jsonb_set(items,ARRAY[args->>'slot'],args->'sealed');
+    ELSIF pos IS NOT NULL AND change='remove' THEN items:=items-pos;
+    ELSIF pos IS NOT NULL AND change IN ('up','down') THEN
+      dest:=pos+CASE change WHEN 'up' THEN -1 ELSE 1 END;
+      IF dest<0 OR dest>=jsonb_array_length(items) THEN RAISE EXCEPTION 'Posición inválida'; END IF;
+      items:=jsonb_set(jsonb_set(items,ARRAY[pos::text],items->dest),ARRAY[dest::text],items->pos);
+    ELSE RAISE EXCEPTION 'Cambio de proveedor inválido'; END IF;
+    FOR item IN SELECT value FROM jsonb_array_elements(items) LOOP
+      IF (length(item->>'model') BETWEEN 1 AND 80 AND NOT (item->>'provider'=ANY(seen)) AND (
+        (item->>'provider'='cloudflare' AND item-ARRAY['provider','model']='{}'
+          AND item->>'model' ~ '^llama-(3[.]3-70b-instruct-fp8-fast|3([.]1)?-8b-instruct)$')
+        OR (item-ARRAY['provider','model','iv','tag','cipher']='{}'
+          AND CASE item->>'provider'
+            WHEN 'openai' THEN item->>'model' ~ '^gpt-(4o(-mini)?|4[.]1(-mini|-nano)?|5([.][0-9]+)?(-mini|-nano)?)(-[0-9]{4}-[0-9]{2}-[0-9]{2})?$'
+            WHEN 'groq' THEN item->>'model' ~ '^(gpt-oss-(20|120)b|llama-3[.]3-70b-versatile|llama-3[.]1-8b-instant)$'
+            WHEN 'google' THEN item->>'model' ~ '^gemini-(2[.]5|3([.][0-9]+)?)-(flash(-lite)?|pro)(-preview(-[0-9]{2}-[0-9]{2})?)?$'
+            WHEN 'mistral' THEN item->>'model' ~ '^(mistral-(small|medium|large)|ministral-(3b|8b|14b))(-[0-9]{1,2})?-(latest|[0-9]{4})$'
+            ELSE false END
+          AND jsonb_typeof(item->'iv')='string' AND item->>'iv' ~ '^[a-f0-9]{24}$'
+          AND jsonb_typeof(item->'tag')='string' AND item->>'tag' ~ '^[a-f0-9]{32}$'
+          AND jsonb_typeof(item->'cipher')='string' AND length(item->>'cipher') BETWEEN 16 AND 4096
+          AND item->>'cipher' ~ '^([a-f0-9]{2})+$'))) IS NOT TRUE
+        THEN RAISE EXCEPTION 'Proveedor inválido'; END IF;
+      seen:=array_append(seen,item->>'provider');
+    END LOOP;
+    -- Mantener la representación de 010 para un solo motor y Solo reglas.
+    RETURN CASE jsonb_array_length(items) WHEN 0 THEN NULL WHEN 1 THEN items->0 ELSE items END;
+  END $fn$;
+  REVOKE ALL ON FUNCTION catalogo_privado.engine_order(jsonb,jsonb) FROM PUBLIC,anon,authenticated,service_role;
 
   CREATE FUNCTION catalogo_privado.quality_gaps(f jsonb) RETURNS text[]
     LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $fn$
@@ -215,7 +279,7 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
 
   definition:=pg_get_functiondef('catalogo_privado.run_station(jsonb)'::regprocedure);
   original:=$old$observed bytea:=decode$old$;
-  replacement:=$new$recipe jsonb; normalized jsonb; enriched jsonb;
+  replacement:=$new$attempts jsonb; attempt jsonb; recipe jsonb; normalized jsonb; enriched jsonb;
   signals jsonb; summary text; pillar text; literal text[]; evidence jsonb:='{}'; inferred jsonb:='{}';
   policy pair_event; first_rev revision; round_key uuid; issue text:=q->>'issue';
   observed bytea:=decode$new$;
@@ -247,10 +311,34 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   END IF;$new$;
   IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Definición incompatible: run_station(jsonb)'; END IF;
   definition:=replace(definition,original,replacement);
+  original:=$old$    SELECT engine INTO STRICT motor FROM flow_control WHERE station='FG2';$old$;
+  replacement:=$new$    SELECT engine INTO STRICT motor FROM flow_control WHERE station='FG2';
+    -- Solo se acepta un prefijo en orden. Un resultado incierto siempre es terminal.
+    IF trace?'provider' OR trace?'attempts' OR trace->'used'='true' THEN
+      IF jsonb_typeof(motor)='object' THEN motor:=jsonb_build_array(motor); END IF;
+      attempts:=trace->'attempts';
+      IF (jsonb_typeof(motor)='array' AND jsonb_typeof(attempts)='array' AND jsonb_array_length(attempts) BETWEEN 1 AND jsonb_array_length(motor))
+        IS NOT TRUE THEN RAISE EXCEPTION 'Procedencia sin intentos'; END IF;
+      FOR i IN 0..jsonb_array_length(attempts)-1 LOOP
+        attempt:=attempts->i;
+        IF (attempt-'result'=(motor->i)-ARRAY['iv','tag','cipher']
+          AND CASE WHEN i<jsonb_array_length(attempts)-1 THEN attempt->>'result' IN ('unavailable','rejected','unusable')
+            WHEN trace->'used'='true' THEN attempt->>'result'='confirmed'
+            ELSE (trace->>'reason'='unconfirmed' AND attempt->>'result'='uncertain') OR
+              (attempt->>'result' IN ('unavailable','rejected','unusable') AND trace->>'reason'=attempt->>'result'
+                AND i=jsonb_array_length(motor)-1) END)
+          IS NOT TRUE THEN RAISE EXCEPTION 'Procedencia fuera de orden'; END IF;
+      END LOOP;
+      motor:=motor->(jsonb_array_length(attempts)-1);
+      trace:=trace-'attempts';
+    END IF;$new$;
+  IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Motores incompatibles'; END IF;
+  definition:=replace(definition,original,replacement);
   original:=$old$IF (trace='{"used":false,"reason":"no_literal"}'::jsonb$old$;
   replacement:=$new$IF (motor IS NOT NULL AND policy.extractor IS NOT NULL AND NOT is_dmc
        AND (trace='{"used":false,"reason":"conflict"}'::jsonb OR
-         trace=(motor-ARRAY['iv','tag','cipher'])||'{"used":false,"reason":"unconfirmed"}'::jsonb)) IS NOT TRUE AND
+         (attempts IS NOT NULL AND trace=(motor-ARRAY['iv','tag','cipher'])||
+           jsonb_build_object('used',false,'reason',trace->>'reason')))) IS NOT TRUE AND
        (trace='{"used":false,"reason":"no_literal"}'::jsonb$new$;
   IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Definición incompatible: run_station(jsonb)'; END IF;
   definition:=replace(definition,original,replacement);
@@ -298,7 +386,7 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
                 inferred:=inferred||jsonb_build_object(pillar,evidence->>pillar);
               END IF;
             END LOOP;
-          ELSIF trace->>'reason' IS DISTINCT FROM 'unconfirmed' THEN RAISE EXCEPTION 'Falta resultado del motor'; END IF;
+          ELSIF attempts IS NULL OR trace->'used' IS DISTINCT FROM 'false' THEN RAISE EXCEPTION 'Falta resultado del motor'; END IF;
         ELSIF motor IS NOT NULL AND trace->>'reason' IS DISTINCT FROM
           (CASE WHEN signals->>'duration'='conflict' OR signals->>'mode'='conflict' THEN 'conflict' ELSE 'no_literal' END)
           THEN RAISE EXCEPTION 'Motivo de omisión incompatible'; END IF;
@@ -325,17 +413,18 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Definición incompatible: run_station(jsonb)'; END IF;
   definition:=replace(definition,original,replacement);
   original:=$old$'origin',url_in,'inference',trace)$old$;
-  replacement:=$new$'origin',url_in,'inference',trace,
+  replacement:=$new$'origin',url_in,'inference',CASE WHEN attempts IS NULL THEN trace
+              ELSE trace||jsonb_build_object('attempts',attempts) END,
             'extractor',CASE WHEN policy.extractor IS NOT NULL THEN 'profile-v1' ELSE 'legacy' END,
             'policy',encode(policy.extractor,'hex'),'job',job,'authorization',policy.order_id,
             'fields',jsonb_build_object('name','capture','institution','pair','url','proposal','slug','order',
               'category','order','start','capture',
               'mode',CASE WHEN signals->>'mode'='conflict' THEN 'conflict'
-                WHEN evidence ? 'mode' AND trace->>'reason'='unconfirmed' THEN 'unconfirmed'
+                WHEN evidence ? 'mode' AND attempts IS NOT NULL AND trace->'used'='false' THEN trace->>'reason'
                 WHEN evidence ? 'mode' AND trace->'used'='true' AND fields->>'mode' IS NULL THEN 'abstained'
                 WHEN fields->>'mode' IS NULL THEN 'missing' WHEN trace->>'mode'='true' THEN 'literal' ELSE 'capture' END,
               'duration',CASE WHEN signals->>'duration'='conflict' THEN 'conflict'
-                WHEN evidence ? 'duration' AND trace->>'reason'='unconfirmed' THEN 'unconfirmed'
+                WHEN evidence ? 'duration' AND attempts IS NOT NULL AND trace->'used'='false' THEN trace->>'reason'
                 WHEN evidence ? 'duration' AND trace->'used'='true' AND fields->>'duration' IS NULL THEN 'abstained'
                 WHEN fields->>'duration' IS NULL THEN 'missing' WHEN trace->>'duration'='true' THEN 'literal' ELSE 'capture' END))$new$;
   IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Definición incompatible: run_station(jsonb)'; END IF;
@@ -367,6 +456,22 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
   EXECUTE definition;
 
   definition:=pg_get_functiondef('catalogo_privado.panel_command(text,text)'::regprocedure);
+  -- Se conserva el mismo bloqueo de admisión y la prohibición de sustituir un motor en vuelo.
+  original:=substring(definition FROM position('      patch:=NULLIF(args->''sealed''' IN definition)
+    FOR position('      UPDATE flow_control SET engine=patch' IN definition)
+        -position('      patch:=NULLIF(args->''sealed''' IN definition));
+  replacement:=$new$      SELECT engine_order(k.engine,args) INTO STRICT patch FROM flow_control k
+        WHERE k.station='FG2' AND coalesce(extract(epoch FROM k.configured_at)::text,'0')=args->>'generation';
+$new$;
+  IF original NOT LIKE '%Proveedor inválido%' THEN RAISE EXCEPTION 'Selección incompatible'; END IF;
+  definition:=replace(definition,original,replacement);
+  original:=$old$coalesce('engine/'||(patch->>'provider')||'/'||(patch->>'model'),'engine/rules')$old$;
+  replacement:=$new$'engine/'||(args->>'change')||coalesce('/'||(args->>'provider'),'')||' → '||
+        coalesce((SELECT string_agg((x->>'provider')||'/'||(x->>'model'),' > ' ORDER BY pos)
+          FROM jsonb_array_elements(CASE jsonb_typeof(patch) WHEN 'object' THEN jsonb_build_array(patch)
+            ELSE patch END) WITH ORDINALITY AS entry(x,pos)),'rules')$new$;
+  IF array_length(string_to_array(definition,original),1)<>2 THEN RAISE EXCEPTION 'Auditoría incompatible'; END IF;
+  definition:=replace(definition,original,replacement);
   original:=$old$'institutions',(SELECT coalesce(jsonb_agg(jsonb_build_object('name',name$old$;
   replacement:=$new$'issues',(SELECT coalesce(jsonb_agg(jsonb_build_object('institution',i.name,'reason',r.issue,'source',r.issue_url)
           ORDER BY r.recorded_at DESC),'[]') FROM flow_receipt r JOIN institutions i ON i.id=r.institution_id
@@ -453,6 +558,6 @@ SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,
    FROM pg_proc p WHERE pronamespace IN (SELECT oid FROM ns) OR pronamespace='public'::regnamespace
 )
 SELECT encode(sha256(convert_to(jsonb_agg(x ORDER BY x::text COLLATE "C")::text,'UTF8')),'hex') FROM items) INTO actual;
-  IF actual IS DISTINCT FROM 'c6483ee3a9d51164f2652a971ba193d5684df285f2efd9b69765f51213bd770b' THEN RAISE EXCEPTION 'Inventario 011 %',actual; END IF;
+  IF actual IS DISTINCT FROM 'b31566ac1f1e60fcd3d3d732dee7560ed6ceb3df42dcdf99acda41352634536b' THEN RAISE EXCEPTION 'Inventario 011 %',actual; END IF;
 END
 $certificacion$;

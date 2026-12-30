@@ -12,7 +12,7 @@ export const pilotVersion = '20261228144341';
 export const transportVersion = '20261229032727';
 export const seedVersion = '20261229192152';
 export const certificationVersion = '20261229214053';
-const layout011 = 'c6483ee3a9d51164f2652a971ba193d5684df285f2efd9b69765f51213bd770b';
+const layout011 = 'b31566ac1f1e60fcd3d3d732dee7560ed6ceb3df42dcdf99acda41352634536b';
 export const typesVersion = '20261229200357';
 const layout010 = 'b064ef0223ecbb4673d0f9e6119f4c93d46c01005a22900d5f6a8a15e63d23e6';
 const layout009 = '1774205611ef40fd90f602f389e7f69497733f33d5ffdf5668ae4c3fdbf3f4cf';
@@ -27,7 +27,7 @@ const pin34 = '38f0c44aef48eb7c5aee82e7bde01a054f454140c0b4327c80df8f41d7932453'
 const pin37 = 'ba1643c83a77460ecc02c80bd3e667d96b752ee1b2747b13ce60de5df4691969';
 const pin38 = '415e75b1189fe9af0e5d6ae0db1345e303fa801cf66410b7f2f1649c87e99ddf';
 const pin39 = '8fdc35d5403da7b9c64c9ec10927c43b00dfc38a6b955e1f25537088791026cd';
-const pin = 'f3f58d14f8fc22e39753f37a119b3012d305ea673f33758d310e96fb58b771c1';
+const pin = 'f311523060ed52c216b72188bca5dadfdb1daddbe77cca5c2c6c706136163ed4';
 const pin35 = '0db95dcc55d74ef1bf5b0c84f71268f4bb5c3d2c248dc47cca94b49a7a96058f';
 const previousPin = '1a8ba01b717e3a35804eea0a78a1d9436fe7cbd5a86e91af690dd025043626b0';
 // Pares ordenados [nombre, format_type] y pg_get_viewdef(oid,false) con search_path pg_catalog.

@@ -82,6 +82,7 @@ export const style = `
     .filters { grid-template-columns: 1.4fr 1fr 1.2fr 1fr; }
   }
   .filters label { min-width: 0; margin: 0; }
+  fieldset { min-width: 0; }
   select { width: 100%; margin-top: .35rem; border: 1px solid #8793ac; padding: .5rem; border-radius: .5rem;
     min-height: 3rem; color: inherit; background: white; font: inherit; }
   nav { display: flex; gap: .5rem; }
@@ -233,7 +234,7 @@ function render(title, label, content, status = 200, script = '') {
   return new Response(page, { status, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store, private',
-    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-5BryNOk5iDia/LpHgb7osjhPqkAEOIDKb194dZ/X6wI='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+    'Content-Security-Policy': "default-src 'none'; style-src 'sha256-7NRJfTY02HWuIqGIMS+wmoob7tL0Gh6RcBdqn3CXXhE='; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
       + (script === checkLogin ? "; script-src 'sha256-+DzncbvuKPqfnLiobCjzS1sxvRUqQxhyvJe6Mq+Om/o='; connect-src 'self'"
         : script === checkTotp ? "; script-src 'sha256-n4FZkqq2KH2W3Lspgn5hODrse1BnKpoerxC/15hAKMQ='" : ""),
     'X-Robots-Tag': 'noindex, nofollow',
