@@ -345,6 +345,8 @@ export function settingsPage({controls,flowsOnly,csrf,status,offer,selected,menu
       <div class="flow-title"><h4 id="title-${station}">${station} · ${title}</h4>
         <span class="${paused?'paused':'available'}">${paused||!time?'Horario apagado':'Horario activo'}</span></div>
       <p>${description}</p>
+      ${station==="FG2"&&row.shortfall>0?"<p role=\"status\">Cuota diaria insuficiente para extraer y vigilar en "+text(String(row.shortfall))+" orígenes. Se reserva la vigilancia.</p>":""}
+      ${station==="FG3"?"<p>La verificación vence a las 24 horas. Un retraso puede ocultar fichas hasta la siguiente comprobación válida.</p>":""}
       ${current && notice?(notice==='queued'?'<p role="status">Solicitud registrada. Consulta el resultado al actualizar.</p>':notice==='ok'?'<p role="status">Horario de '+station+' guardado.</p>':'<p role="alert">'+text(notice)+'</p>'):''}
       <dl><div><dt>Días</dt><dd>${time?weekdays:'Manual'}</dd></div>
         <div><dt>Hora de Lima</dt><dd>${time||'Sin hora'}</dd></div>

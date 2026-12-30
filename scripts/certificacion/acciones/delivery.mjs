@@ -15,6 +15,11 @@ export const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.di
 export const settings=v=>JSON.stringify([v.compatibility_date,v.compatibility_flags,v.migration_tag??null,
   [...v.bindings].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0).map(b=>Object.entries(b).sort(([a],[b])=>a<b?-1:a>b?1:0))]);
 
+export async function policyPin(name,v){
+  const bindings=v.bindings.map(b=>name==='routine-gateway'&&b.name==='COMMIT'?{...b,text:'HEAD'}:b);
+  return digest(settings({...v,bindings}));
+}
+
 export function scope(env,profile){
   exact(profile,['CUT','CUT_SHA256']);
   const p=JSON.parse(profile.CUT);
@@ -47,7 +52,7 @@ function contract(component,env){
 }
 
 export async function metadata(env,send=fetch){
-  check(env.COMPONENT==='database'&&!env.CF_DELIVERY_TOKEN&&!env.CF_STAGE_TOKEN&&hex(env.RELEASE_KEY)&&
+  check(env.COMPONENT==='database'&&!env.EDITOR&&!env.CF_READ_TOKEN&&!env.CF_DELIVERY_TOKEN&&!env.CF_STAGE_TOKEN&&hex(env.RELEASE_KEY)&&
     hex(env.RELEASE_WITNESS)&&env.RELEASE_KEY!==env.RELEASE_WITNESS&&
     await digest(env.CERT_AUTH_PUBLICABLE)===certificationTarget.keyPin);
   const nonce=randomUUID(),version='20261230150016';
@@ -60,7 +65,7 @@ export async function metadata(env,send=fetch){
   check(r.url===url&&!r.redirected&&!r.headers.has('preference-applied'));
   const data=await json(r,512);
   exact(data,['version','nonce','inventory']);
-  check(data.nonce===nonce&&data.version===version&&data.inventory==='749aebd0d5140ebaca8d426e975f7070411d960ef70a5b0554f3de20b6ccb4c7');
+  check(data.nonce===nonce&&data.version===version&&data.inventory==='c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838');
   return {account:env.ACCOUNT,schema:{version,count:16,project:await digest(certificationTarget.project),
     inventory:data.inventory,observation:await digest(JSON.stringify(data))}};
 }
@@ -70,7 +75,7 @@ export function databaseReader(env,send=fetch){
   async function database(p){
     const key=env.CERT_AUTH_PUBLICABLE;
     check(!env.CF_DELIVERY_TOKEN&&typeof key==='string'&&await digest(key)===certificationTarget.keyPin);
-    check(p.schema.version==='20261230150016'&&p.schema.inventory==='749aebd0d5140ebaca8d426e975f7070411d960ef70a5b0554f3de20b6ccb4c7'&&
+    check(p.schema.version==='20261230150016'&&p.schema.inventory==='c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838'&&
       p.schema.project===await digest(certificationTarget.project)&&p.schema.count===16&&hex(p.schema.observation));
     const url='https://'+certificationTarget.project+'.supabase.co/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2';
     for(let i=0;i<2;i++){
@@ -92,13 +97,16 @@ export function databaseReader(env,send=fetch){
 }
 
 export function delivery(component,env,send=fetch){
-  check(component!=='database');
+  const activating=env.ACT==='activate';
+  const token=activating?env.EDITOR:env.CF_READ_TOKEN;
+  check(component!=='database'&&!env.CF_DELIVERY_TOKEN&&!env.CF_STAGE_TOKEN&&
+    (activating?!env.CF_READ_TOKEN:!env.EDITOR&&!env.ACT)&&typeof token==='string'&&token.length>0);
   const profile=contract(component,env);
   async function api(p,path,body){
-    check(typeof env.CF_DELIVERY_TOKEN==='string'&&env.CF_DELIVERY_TOKEN.length>0);
+    check(!body||activating);
     const url='https://api.cloudflare.com/client/v4/accounts/'+p.account+'/workers/'+path;
     const res=await send(url,{method:body?'POST':'GET',redirect:'error',credentials:'omit',cache:'no-store',
-      signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+env.CF_DELIVERY_TOKEN,'Content-Type':'application/json'},
+      signal:AbortSignal.timeout(10000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
       body:body&&JSON.stringify(body)});
     check(res.url===url&&!res.redirected);
     const data=await json(res,6500000);
@@ -122,10 +130,10 @@ export function delivery(component,env,send=fetch){
     const m=v.modules[0];
     check(m.name===v.main_module&&m.content_type==='application/javascript+module'&&
       await digest(Buffer.from(m.content_base64,'base64'))===item.sha256);
-    check(await digest(settings(v))===item.settings);
+    check(await digest(settings(v))===item.settings&&await policyPin(name,v)===JSON.parse(env.POLICIES)[name]);
     const bindings=new Map(v.bindings.map(b=>[b.name,b]));
     check(bindings.size===v.bindings.length&&v.bindings.every(b=>(b.account_id??p.account)===p.account&&
-      !b.name.startsWith('PRO_')&&b.name!=='PRODUCTION'&&b.name!=='CF_DELIVERY_TOKEN'&&
+      !b.name.startsWith('PRO_')&&b.name!=='PRODUCTION'&&!['CF_DELIVERY_TOKEN','CF_STAGE_TOKEN','CF_READ_TOKEN','EDITOR','CHANNEL'].includes(b.name)&&!b.name.startsWith('CHANNEL_')&&
       (b.type!=='secret_text'||(!('text' in b)&&!('value' in b)))));
     const link=(key,service)=>check(bindings.get(key)?.type==='service'&&bindings.get(key).service===service&&
       (bindings.get(key).environment??'production')==='production'&&!bindings.get(key).entrypoint);
@@ -166,13 +174,15 @@ export function delivery(component,env,send=fetch){
     return {...component==='flows'?{gatewaySha:p.sha}:{},component,target:p.target,sha:p.sha,tree:p.tree,cut:env.CUT_SHA256};
   }
   const read={preflight:r=>verify(r,true),effective:()=>verify(undefined,false)};
-  return {...read,async publish(request,pin){
+  if(!activating)return read;
+  return {async publish(request,pin,until){
     check(request!==undefined&&pin===env.CUT_SHA256);
     const p=await profile(request);
     for(const name of groups[component]){
       const item=p.modules[name];
       await current(p,name,item.previous);
       if(item.version===item.previous)continue;
+      check(Date.now()<until);
       const d=await api(p,'scripts/'+script(name)+'/deployments',{
         strategy:'percentage',versions:[{version_id:item.version,percentage:100}]
       });

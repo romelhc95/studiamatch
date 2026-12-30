@@ -31,7 +31,7 @@ export async function production(env,scope,op,args,context){
         item.operation==='settings'&&['run','schedule'].includes(item.args.action)&&stations.includes(item.args.station)));
     headers.Authorization='Bearer '+token;
     packet.session=hash(session);
-  }else check(!context&&args.length===1&&['poll','take','finish','watch'].includes(op)&&stations.includes(args[0].station));
+  }else check(!context&&args.length===1&&['poll','take','finish','watch','park'].includes(op)&&stations.includes(args[0].station));
   const body=JSON.stringify(packet);
   check(Buffer.byteLength(body)<=65536);
   const signature=createHmac('sha256',Buffer.from(key,'hex')).update('sm-https-008-v1\n'+body).digest('hex');

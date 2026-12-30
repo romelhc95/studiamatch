@@ -45,11 +45,11 @@ export async function readGate(request,env){
   }catch{return reply(503);}
 }
 
-export async function resume(storage,env,read=fetch){
+export async function resume(storage,env,read=fetch,grant){
   scope(env);
   return advance(storage,env,()=>currentHead(read),async run=>{
     const cut=await packet(storage,read);
     check(cut);
-    return receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true)},read);
-  });
+    return receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant)},read);
+  },grant);
 }

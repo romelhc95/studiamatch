@@ -71,5 +71,5 @@ export async function perform({step},station,run,read){
   }else await res.body?.cancel();
   const receipt=await step('finish',{station,run,job,data});
   check(receipt?.job===job&&['recorded','hold','qualified','review','retired','current','date_changed'].includes(receipt.state));
-  return {state:receipt.state,wait:spacing};
+  return {state:receipt.state,wait:spacing,...receipt.closed===true?{closed:true}:{}};
 }

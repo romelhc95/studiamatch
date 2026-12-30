@@ -204,10 +204,15 @@ test('Incorporación a FG1 solo consulta cierre y un cierre incierto detiene FG2
         if(end==='lost')throw Error();
         return end;
       }
+      if(op==='park'){
+        assert.equal(end,'joined');assert.equal(reads,30);
+        return {run:a.run,seq:a.seq,parked:true};
+      }
       assert.equal(op,'take');assert.equal(reads,2);takes++;return null;
     }};
     const call=tick(db,assert.fail,async ms=>{assert.equal(ms,5000);sleeps++;});
-    if(end==='closed')await call;
+    if(end==='joined')assert.equal((await call)[0].state,'parked');
+    else if(end==='closed')await call;
     else await assert.rejects(call);
     assert.equal(takes,end==='closed'?1:0);
     assert.equal(reads,end==='joined'?30:2);
@@ -258,11 +263,12 @@ test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fa
     let stale=false;
     for(const {binding,service} of config.services){
       assert.ok(service.startsWith(cert?'sm-cert-':'sm-pro-'));
-      const component=binding.toLowerCase();
+      const component=binding.toLowerCase().replace(/^(stage|activate)_/,'');
       env[binding]={
         observe:()=>({account:'test',schema:{}}),
         inspect:(r,m)=>Object.fromEntries(Object.keys(m).map(n=>[n,{changed:true}])),
-        stage:()=>({}),
+        stage:g=>Object.fromEntries(Object.entries(g.modules).map(([n,m])=>[n,{version:'new',sha256:m.sha256}])),
+        activate(g){return this.publish(g.request);},
         preflight:(r,p)=>({...r,cut:cut=p.CUT_SHA256}),
         publish(r){
           assert.equal(r.target,env.TARGET);
@@ -283,7 +289,7 @@ test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fa
     }};
     const fire=async()=>{
       await scheduledRelease({cron:config.triggers.crons[0],noRetry(){stopped++;}},env);
-      while(alarm){alarm=false;await resume(storage,env,read);}
+      while(alarm){alarm=false;await resume(storage,env,read,(_,value)=>value);}
     };
     const send=async(url,options)=>Object.defineProperty(await readGate(new Request(url,options),env),'url',{value:url});
     if(fault){
@@ -352,4 +358,97 @@ test('Pages dispone de 360 s. Espera tardía, plazo agotado y fase consumida sin
   await resume(db,env,assert.fail);
   assert.equal(db.get('loading'),'services');
   assert.equal(db.has('phase'),false);
+});
+
+test('Horarios informa déficit de FG2 y límite estricto de FG3 sin otro reloj',async()=>{
+  const {settingsPage}=await import('../../admin/cloudflare/management.mjs');
+  const render=shortfall=>settingsPage({flowsOnly:true,controls:{flows:['FG2','FG3'].map(station=>({
+    station,shortfall,paused:false,minute:null,days:[],scheduleRevision:station+':1'
+  }))}},String,(_,label)=>label);
+  assert.match(render(3),/Cuota diaria insuficiente.*3 orígenes/);
+  assert.doesNotMatch(render(0),/Cuota diaria insuficiente/);
+  assert.match(render(0),/vence a las 24 horas/);
+  assert.equal(render(3).match(/Editar horario de FG/g).length,2);
+});
+
+test('Dispatch continúa por ticket confirmado y respeta el coste incluso con enlace adicional',async()=>{
+  const {tick}=await import('../../scripts/certificacion/acciones/dispatch.mjs');
+  for(const cost of [1,2])for(const lost of [false,true]){
+    let claim={run:'202',slot:'admin'},done=0,peak=0,spent,visits=0;
+    const segments=[];
+    const db={cost,async step(op,a){
+      spent+=cost;
+      if(op==='poll'){
+        if(a.station!=='FG3')return null;
+        const cursor=claim;claim=null;return cursor;
+      }
+      assert.equal(a.run,'202');assert.equal(a.seq,done+1);
+      if(op==='park'){
+        claim={run:a.run,slot:a.slot,seq:a.seq,segment:a.segment+1};
+        return {parked:true,run:a.run,seq:a.seq};
+      }
+      if(op==='take')return done===28?null:{origin:'https://lab.invalid',url:'https://lab.invalid/'+a.seq,job:String(a.seq),spacing:2};
+      assert.equal(op,'finish');
+      done++;
+      if(lost&&done===11)throw Error('Acuse incierto');
+      return {state:'hold',job:a.job};
+    }};
+    const read=async url=>{
+      spent+=2;visits++;
+      assert.equal(url,'https://lab.invalid/'+visits);
+      return Object.defineProperty(new Response(null,{status:503}),'url',{value:url});
+    };
+    for(let n=0;n<8;n++){
+      spent=0;const before=done;
+      try{await tick(db,read,async()=>{});}catch(e){assert.ok(lost);assert.equal(e.message,'Acuse incierto');}
+      if(done!==before)segments.push(done-before);
+      peak=Math.max(peak,spent);
+    }
+    assert.ok(peak<=47);assert.equal(visits,lost?11:28);
+    if(!lost&&cost===1)assert.deepEqual(segments,[10,10,8]);
+  }
+});
+
+test('Límite compartido de reloj y Actions, cierre confirmado sin petición 101',async()=>{
+  const {tick,single}=await import('../../scripts/certificacion/acciones/dispatch.mjs');
+  for(const cost of [1,2])for(const n of [99,100,101])for(const slot of [null,'admin','calendar']){
+    let cursor={run:'201',slot},finished=0,closed=false,spent=0;
+    const seen=new Set();
+    const db={cost,async step(op,a){
+      spent+=cost;
+      if(op==='poll'){
+        if(a.station!=='FG3')return null;
+        const claim=cursor;cursor=null;return claim;
+      }
+      assert.ok(!closed&&a.seq<=100&&a.seq===finished+1&&a.slot===slot);
+      if(op==='park'){
+        cursor={...a,segment:a.segment+1};
+        return {...a,parked:true};
+      }
+      if(op==='take'){
+        if(finished===n){closed=true;return null;}
+        return {origin:'https://lab.invalid',url:'https://lab.invalid/'+a.seq,job:String(a.seq),spacing:2};
+      }
+      assert.equal(op,'finish');
+      closed=++finished===100;
+      return {job:a.job,state:'hold',...closed?{closed:true}:{}};
+    }};
+    const read=async url=>{
+      spent+=2;assert.ok(!seen.has(url));seen.add(url);
+      return Object.defineProperty(new Response(null,{status:503}),'url',{value:url});
+    };
+    for(let i=1;i<=100&&!closed;i++){
+      spent=0;
+      if(slot)await tick(db,read,async()=>{});
+      else{
+        const row=await single(db,read,'FG3','201',i);
+        assert.equal(row.closed===true,i===100&&n>=100);
+      }
+      assert.ok(spent<=47);
+    }
+    assert.ok(closed);assert.equal(seen.size,Math.min(n,100));assert.equal(finished,seen.size);
+    if(slot)assert.equal(cursor,null);
+  }
+  const missing={step:async op=>op==='take'?{origin:'https://lab.invalid',url:'https://lab.invalid/x',job:'1',spacing:2}:{state:'hold',job:'1'}};
+  await assert.rejects(single(missing,async url=>Object.defineProperty(new Response(null,{status:503}),'url',{value:url}),'FG3','201',100));
 });

@@ -1,12 +1,9 @@
 import {Buffer} from 'node:buffer';
-import {workerId,groups,digest,settings,script} from './delivery.mjs';
+import {policyPin,workerId,groups,digest,settings,script} from './delivery.mjs';
 import {check,exact,json,revision} from './contrato.mjs';
 
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(x);
-export async function policyPin(name,v){
-  const bindings=v.bindings.map(b=>name==='routine-gateway'&&b.name==='COMMIT'?{...b,text:'HEAD'}:b);
-  return digest(settings({...v,bindings}));
-}
+export {policyPin} from './delivery.mjs';
 function inherit(b,version,sha){
   const {name,type}=b;
   if(type==='secret_text'){
@@ -22,7 +19,7 @@ function inherit(b,version,sha){
   return {name,type,class_name:b.class_name};
 }
 
-export async function inventory(env,order,artifacts,upload=false,read=fetch){
+export async function inventory(env,order,artifacts,upload=false,read=fetch,until){
   const {COMPONENT:component,ACCOUNT:account}=env;
   const names=groups[component],workers=JSON.parse(env.WORKERS),policies=JSON.parse(env.POLICIES);
   check(component!=='database'&&order.target==='certification'&&revision(order.sha)&&revision(order.before)&&
@@ -32,9 +29,11 @@ export async function inventory(env,order,artifacts,upload=false,read=fetch){
   for(const name of names){
     const worker=workers[name],root='https://api.cloudflare.com/client/v4/accounts/'+account+'/workers/';
     check(workerId(worker));
-    const credential=env.CF_STAGE_TOKEN;
+    const credential=upload?env.EDITOR:env.CF_READ_TOKEN;
+    check(!env.CF_STAGE_TOKEN&&!env.CF_DELIVERY_TOKEN&&(upload?env.ACT==='stage'&&!env.CF_READ_TOKEN:!env.EDITOR&&!env.ACT));
     check(typeof credential==='string'&&credential.length>0);
     async function api(path,body){
+      if(body)check(upload&&Date.now()<until);
       const url=root+path;
       const r=await read(url,{method:body?'POST':'GET',credentials:'omit',redirect:'error',cache:'no-store',
         signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+credential,'Content-Type':'application/json'},
@@ -75,7 +74,7 @@ export async function inventory(env,order,artifacts,upload=false,read=fetch){
     const body={main_module:v.main_module,compatibility_date:v.compatibility_date,compatibility_flags:v.compatibility_flags,
       bindings,modules:[{name:v.main_module,content_type:'application/javascript+module',content_base64:bytes.toString('base64')}]};
     records[name]={worker,previous,sha256,oldHash,changed};
-    if(upload)check(upload[name].previous===previous&&upload[name].oldHash===oldHash&&upload[name].sha256===sha256);
+    if(upload)check(upload[name].worker===worker&&upload[name].changed===changed&&upload[name].previous===previous&&upload[name].oldHash===oldHash&&upload[name].sha256===sha256);
     modules[name]=async()=>{
       check(await active()===previous);
       let version=previous,metadata=v;

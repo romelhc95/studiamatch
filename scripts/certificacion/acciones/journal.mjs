@@ -3,7 +3,7 @@ import {check,revision,whole} from './contrato.mjs';
 
 // Un registro por destino. La reserva se confirma antes de llamar al vínculo
 // de publicación. Solo una lectura independiente permite mover la cabecera.
-export function publisher(storage,env,packet,resuming=false){
+export function publisher(storage,env,packet,resuming=false,grant){
   const target=env.TARGET;
   let prepared;
   check(['production','certification'].includes(target)&&revision(env.INITIAL_HEAD));
@@ -21,9 +21,9 @@ export function publisher(storage,env,packet,resuming=false){
         revision(release.tree)&&await prior(storage)===release.before&&!await storage.get('pending'));
       const parts=['database','services','flows','admin'];
       for(const k of parts)check(port(k)&&typeof port(k).preflight==='function'&&
-        typeof port(k).effective==='function'&&(k==='database'||typeof port(k).publish==='function'));
+        typeof port(k).effective==='function'&&(k==='database'||typeof env['ACTIVATE_'+k.toUpperCase()]?.activate==='function'));
       check(whole(run)&&packet?.sha===release.sha&&packet.tree===release.tree&&packet.before===release.before&&
-        typeof env.DATABASE.observe==='function'&&parts.slice(1).every(k=>typeof port(k).inspect==='function'&&typeof port(k).stage==='function'));
+        typeof env.DATABASE.observe==='function'&&parts.slice(1).every(k=>typeof port(k).inspect==='function'&&typeof env['STAGE_'+k.toUpperCase()]?.stage==='function'));
       if(!resuming){
         await storage.transaction(async tx=>{
           check(!await tx.get('staging')&&!await tx.get('pending')&&await prior(tx)===release.before);
@@ -37,7 +37,7 @@ export function publisher(storage,env,packet,resuming=false){
       const stage=await storage.get('staging'),profile=await storage.get('profile');
       check(stage.run===run&&stage.sha===release.sha&&Date.now()<stage.until&&
         profile.CUT_SHA256===await storage.get('checked')&&await storage.get('loading')==='promote');
-      prepared={...release,cut:profile.CUT_SHA256,profile};
+      prepared={...release,until:stage.until,cut:profile.CUT_SHA256,profile};
     },
     async reserve(request){
       const {component,sha,tree}=request;
@@ -61,7 +61,8 @@ export function publisher(storage,env,packet,resuming=false){
       });
       // En Free Git ya aplica la migración. Solo conciliar su lectura.
       if(target==='certification'&&request.component==='database')return;
-      if(target==='certification')await port(request.component).publish(request,prepared.cut,prepared.profile);
+      if(target==='certification')await env['ACTIVATE_'+request.component.toUpperCase()].activate(
+        grant('activate',{request,pin:prepared.cut,profile:prepared.profile,until:prepared.until}));
       else await port(request.component).publish(request);
     },
     async effective(scope,component){

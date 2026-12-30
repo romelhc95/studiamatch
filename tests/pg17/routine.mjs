@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import {servicePage} from "../../scripts/certificacion/routine-site.mjs";
 import {project,version} from "../../scripts/certificacion/services/https.mjs";
 import {createHash,createHmac,randomBytes,randomUUID} from 'node:crypto';
@@ -11,6 +12,17 @@ export async function routineBank(fixture,switchTo,witness,query){
   const q=value=>"'"+value.replaceAll("'","''")+"'";
   const key=randomBytes(32),target=fixture(witness);
   assert.equal(fixture("SELECT current_database()='routine_lab' AND current_setting('listen_addresses')='' AND inet_server_addr() IS NULL"),'t');
+  const boundary=readFileSync(new URL("./limit.sql",import.meta.url),"utf8");
+  for(const n of [99,100,101]){
+    assert.ok(fixture(boundary.replaceAll("@N",String(n))).includes("limit|"+n+"|2"));
+    console.log("016 límite",n,"Admin y Actions cerrados, cobertura completa");
+  }
+  const capacity=readFileSync(new URL('./capacity.sql',import.meta.url),'utf8');
+  for(const [n,quota] of [[3,2],[28,2],[3,1]]){
+    const result=fixture(capacity.replaceAll('@N',String(n)).replaceAll('@Q',String(quota)));
+    assert.ok(result.includes('rotation|'+n+'|'+quota+'|'));
+    console.log('016 capacidad PG17',n,'cuota',quota,'dos vueltas tras cobertura y límites OK');
+  }
   const channel=fixture("SELECT pg_get_functiondef('catalogo_privado.https_channel()'::regprocedure)");
   const socket=channel.replace("db='postgres' AND tls","db='routine_lab' AND inet_server_addr() IS NULL");
   assert.notEqual(socket,channel);
@@ -77,6 +89,7 @@ export async function routineBank(fixture,switchTo,witness,query){
   assert.equal(scheduled.slot,'admin');
   const held=step('take',{station:'FG1',...scheduled});
   assert.ok(held.job);
+  assert.throws(()=>step('park',{station:'FG1',...scheduled,seq:2}));
   const action={station:'FG1',run:'1'};
   assert.deepEqual(step('take',action),{joined:true});
   assert.equal(step('watch',action),'joined');
@@ -87,7 +100,23 @@ export async function routineBank(fixture,switchTo,witness,query){
     institutions:[{name:'Academia de ensayo',slug:'academia-de-ensayo',origin:'https://escuela.invalid'}]}});
   assert.equal(step('watch',action),'joined');
   assert.throws(()=>step('take',{station:'FG2',run:'1'}));
-  assert.equal(step('take',{station:'FG1',...scheduled,seq:2}),null);
+  const handoff={station:'FG1',...scheduled,seq:2};
+  assert.throws(()=>step('park',{...handoff,seq:3}));
+  assert.equal(step('park',handoff).parked,true);
+  assert.throws(()=>step('park',handoff));
+  assert.throws(()=>step('take',handoff));
+  fixture("UPDATE catalogo_privado.routine_execution SET handoff_at=now()-interval '1 second' WHERE station='FG1';"+socket);
+  const resume=()=>new Promise((resolve,reject)=>{
+    const input=request('poll',{station:'FG1'}).replace(socket,'').replace(channel,'SELECT pg_sleep(0.12)');
+    execFile('/usr/lib/postgresql/17/bin/psql',['-X','-w','-qAt','-d','routine_lab','-U','supabase_admin','-v','ON_ERROR_STOP=1'],
+      {encoding:'utf8',timeout:15000},(err,out)=>err?reject(err):resolve(JSON.parse(out.trim()).value)).stdin.end(input);
+  });
+  const resumed=(await Promise.all([resume(),resume()])).filter(Boolean);
+  fixture(channel);
+  assert.deepEqual(resumed,[{...scheduled,seq:2,segment:1}]);
+  assert.throws(()=>step('take',handoff));
+  assert.equal(step('take',{station:'FG1',...resumed[0]}),null);
+  console.log('016 Admin y Actions conservan ticket, dos sondeos PG17 y un solo cursor');
   assert.equal(step('watch',action),'closed');
   assert.equal(Number(count()),Number(before)+1);
   await assert.rejects(run('FG1','1'));
@@ -160,7 +189,7 @@ export async function routineBank(fixture,switchTo,witness,query){
   // Mismo perfil y presupuesto diario de una lectura. Se avanza únicamente
   // la historia de cuota del banco para no esperar entre días.
   const paths=['https://dos.invalid/a','https://dos.invalid/b'];
-  prepare(`UPDATE routine_source SET daily=1,rules=(SELECT jsonb_agg((rules->0)||jsonb_build_object(
+  prepare(`UPDATE routine_source SET daily=1,publish_until=NULL,rules=(SELECT jsonb_agg((rules->0)||jsonb_build_object(
     'url',u,'course',gen_random_uuid(),'slug',right(u,1))) FROM unnest(array['${paths[0]}','${paths[1]}']) u)
     WHERE origin='https://dos.invalid';`);
   const day=()=>fixture("UPDATE catalogo_privado.routine_run SET began=began-interval '1 day',finished=finished-interval '1 day' WHERE address LIKE 'https://dos.invalid/%'");

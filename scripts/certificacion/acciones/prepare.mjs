@@ -25,7 +25,7 @@ export async function prepare(storage,env,release,packet,changes){
 
 // Cada alarma consume su fase antes de la primera llamada. Una respuesta dudosa
 // no crea otra alarma. El siguiente cron tampoco recupera un corte reservado.
-export async function advance(storage,env,readHead,promote){
+export async function advance(storage,env,readHead,promote,grant){
   const phase=await storage.transaction(async tx=>{
     const next=await tx.get('phase');
     if(!next)return;
@@ -51,7 +51,16 @@ export async function advance(storage,env,readHead,promote){
   check(names.includes(phase)&&await readHead()===release.sha);
   const packet=await stored(storage,await storage.get('package'));
   const {prior,schema,account}=await storage.get('returns');
-  const result=await env[phase.toUpperCase()].stage(release,group(packet,phase),prior[phase]);
+  const request={...release,component:phase};
+  const modulesForStage=group(packet,phase);
+  const result=await env['STAGE_'+phase.toUpperCase()].stage(grant('stage',{
+    request,modules:modulesForStage,prior:prior[phase],until,account
+  }));
+  for(const n of groups[phase]){
+    const base=prior[phase][n],item=result[n];
+    check(item.worker===base.worker&&item.previous===base.previous&&item.sha256===modulesForStage[n].sha256&&
+      (item.previous!==item.version)===base.changed);
+  }
   await storage.put('receipt-'+phase,result);
   const next=names[names.indexOf(phase)+1];
   if(next)return queue(storage,next);

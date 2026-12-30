@@ -9,24 +9,27 @@ import {descriptor} from '../../scripts/certificacion/acciones/release-config.mj
 import {repo,repoId} from '../../scripts/certificacion/acciones/contrato.mjs';
 const [dist,pack]=process.argv.slice(2);
 const key='publicable-de-ensayo',pin=await digest(key);
-const stub='data:text/javascript,export class WorkerEntrypoint{constructor(ctx,env){this.ctx=ctx;this.env=env}};export class DurableObject extends WorkerEntrypoint{}';
+const stub='data:text/javascript,export class RpcTarget{};export class WorkerEntrypoint{constructor(ctx,env){this.ctx=ctx;this.env=env}};export class DurableObject extends WorkerEntrypoint{}';
 async function load(name){
   const code=readFileSync(join(dist,name+'.mjs'),'utf8').replaceAll('cloudflare:workers',stub).replaceAll(target.keyPin,pin);
   const m=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
-  assert.equal(m.default,m.Delivery??m.Release);
+  assert.equal(m.default,m.Delivery??m.Release??m.Stage??m.Activate);
   return m;
 }
 const {Release,ReleaseLedger}=await load('release');
-const implementations={};
+const implementations={stage:(await load('stage')).Stage,activate:(await load('activate')).Activate};
+for(const act of ['stage','activate']){
+  assert.deepEqual(Object.getOwnPropertyNames(implementations[act].prototype),['constructor',act]);
+}
 for(const k of Object.keys(groups)){
   const {Delivery}=await load('delivery-'+k);
   assert.equal(typeof Delivery.prototype.fetch,'undefined');
-  assert.equal(typeof Delivery.prototype.publish,k==='database'?'undefined':'function');
+  for(const op of ['stage','activate','publish'])assert.equal(typeof Delivery.prototype[op],'undefined');
   implementations[k]=Delivery;
 }
 const sha='a'.repeat(40),tree='b'.repeat(40),before='c'.repeat(40),account='d'.repeat(32),id=()=>crypto.randomUUID();
 const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:16,version:'20261230150016',
-  inventory:'749aebd0d5140ebaca8d426e975f7070411d960ef70a5b0554f3de20b6ccb4c7',project:await digest(target.project),observation:await digest('prueba')}};
+  inventory:'c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838',project:await digest(target.project),observation:await digest('prueba')}};
 const txt=(name,text)=>({type:'plain_text',name,text}),secret=name=>({name,type:'secret_text'});
 const service=(name,service)=>({name,type:'service',service});
 const versions={},names=Object.values(groups).flat();
@@ -73,7 +76,7 @@ const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
 const artifacts={};
 for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
-for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','panelLate','dbLate','docsLate','readLate','ok']){
+for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate','ok']){
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
     const v=structuredClone(versions[name]);
@@ -92,14 +95,58 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
   storage.put=storage.set;storage.transaction=fn=>fn(storage);
   const ledger=new ReleaseLedger({storage},env);
   env.LEDGER={getByName:n=>{assert.equal(n,'delivery');return ledger;}};
-  for(const {vars,compatibility_flags} of installation({workers,account,policies})){
+  let generation=1;
+  const editors=[],audit=[];
+  // El proveedor concede ambos POST a cada Editor del grupo.
+  // El banco comprueba aparte qué identidad hizo cada operación.
+  function authorize(k,o,op){
+    const token=o.headers.Authorization;
+    if(o.method==='GET'&&token==='Bearer read-'+k)return;
+    const role=['stage','activate'].find(act=>token==='Bearer '+act+'-'+k+'-'+generation);
+    assert.ok(role);
+    if(o.method==='POST')audit.push({role,op});
+    else assert.equal(o.method,'GET');
+  }
+  for(const {name,vars,compatibility_flags} of installation({workers,account,policies})){
     assert.ok(compatibility_flags.includes('fetch_redirect_error'));
     const k=vars.COMPONENT;
+    const binding=descriptor('develop',before,pipelinePin).services.find(s=>s.service===name).binding;
+    if(vars.ACT){
+      const CHANNEL=env['CHANNEL_'+binding]=await digest(id());
+      const options={...vars,CHANNEL,EDITOR:vars.ACT+'-'+k+'-'+generation};
+      const worker=new implementations[vars.ACT]({},options);
+      editors.push(options);
+      env[binding]=worker;
+      continue;
+    }
     if(fault===k.toUpperCase())continue;
     if(fault==='cross'&&k==='admin')vars.ACCOUNT='9'.repeat(32);
     env[k.toUpperCase()]=new implementations[k]({}, {...vars,...k==='database'?{CERT_AUTH_PUBLICABLE:key,RELEASE_KEY:credential,
-      RELEASE_WITNESS:'3'.repeat(64)}:{CF_DELIVERY_TOKEN:'publish-'+k,CF_STAGE_TOKEN:'stage-'+k}});
+      RELEASE_WITNESS:'3'.repeat(64)}:{CF_READ_TOKEN:'read-'+k}});
   }
+  assert.equal(editors.length,6);
+  if(fault==='badChannel')editors[0].CHANNEL=await digest(id());
+  if(fault==='duplicateKey')env.CHANNEL_STAGE_ADMIN=env.CHANNEL_STAGE_FLOWS;
+  if(fault==='ok'){
+    const fake={take:async()=>({body:'{}',mac:'0'.repeat(64)})};
+    await assert.rejects(env.ACTIVATE_ADMIN.activate(fake));
+    await assert.rejects(env.STAGE_SERVICES.stage(fake));
+  }
+  if(fault==='crossStage'||fault==='otherGroup'||fault==='replay'||fault==='reuseMac'){
+    const stage=env.STAGE_SERVICES;
+    env.STAGE_SERVICES={async stage(ticket){
+      if(fault==='crossStage')return env.ACTIVATE_SERVICES.activate(ticket);
+      if(fault==='otherGroup')return env.STAGE_FLOWS.stage(ticket);
+      if(fault==='reuseMac'){
+        let answer;
+        await stage.stage({take:async(...args)=>answer=await ticket.take(...args)});
+        return stage.stage({take:async()=>answer});
+      }
+      await stage.stage(ticket);
+      return stage.stage(ticket);
+    }};
+  }
+  if(fault==='crossActivate')env.ACTIVATE_SERVICES={activate:ticket=>env.STAGE_SERVICES.stage(ticket)};
   const release=new Release({},env);
   let alarm=false,peak=0;
   storage.setAlarm=()=>{alarm=true;};
@@ -138,6 +185,8 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
     const path=url.slice(root.length),ok=result=>reply({result,errors:[],success:true});
     for(const [k,list] of Object.entries(groups))for(const name of list){
       const worker=workers[name],detail='workers/'+worker;
+      if(path===detail||path.startsWith(detail+'/')||path==='scripts/'+script(name)+'/deployments')
+        authorize(k,o,path===detail+'/versions?deploy=false'?'stage':'activate');
       if(path===detail)return ok({id:worker,name:fault==='destination'&&name==='admin'?'otro':script(name),subdomain:{previews_enabled:false}});
       if(path.startsWith(detail+'/versions/')){
         const v=known[path.split('/')[3].split('?')[0]];
@@ -146,7 +195,6 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
         return ok(fault==='wrongWorker'?{...v,worker_id:workers.admin}:v);
       }
       if(path===detail+'/versions?deploy=false'){
-        assert.equal(o.headers.Authorization,'Bearer stage-'+k);
         const payload=JSON.parse(o.body),version=id();
         payload.bindings=payload.bindings.map(b=>{
           if(b.type==='durable_object_namespace')return known[active[name]].bindings.find(x=>x.name===b.name);
@@ -159,7 +207,6 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
       }
       if(path==='scripts/'+script(name)+'/deployments'){
         if(o.method==='GET')return ok({deployments:[{id:fault==='deploymentId'?worker:id(),versions:[{version_id:fault==='versionId'?worker:active[name],percentage:100}]}]});
-        assert.equal(o.headers.Authorization,'Bearer publish-'+k);
         const {versions:[{version_id,percentage}]}=JSON.parse(o.body);
         assert.equal(percentage,100);assert.equal(known[version_id].worker_id,worker);
         writes.push(name);active[name]=version_id;
@@ -171,6 +218,14 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
     assert.fail('Solicitud inesperada');
   };
   for(const [i,[head,root,parent]] of [[sha,tree,before],['4'.repeat(40),'5'.repeat(40),sha]].entries()){
+    const priorGateway=active[gateway];
+    if(i){
+      generation++;
+      for(const e of editors){
+        e.EDITOR=e.ACT+'-'+e.COMPONENT+'-'+generation;
+        e.CHANNEL=env['CHANNEL_'+(e.ACT+'_'+e.COMPONENT).toUpperCase()]=await digest(id());
+      }
+    }
     const run=String(85+i),ci=27+i,raw=packet(run,head,root,parent),hash=await digest(raw);
     github=JSON.parse(JSON.stringify(gh).replaceAll(sha,head).replaceAll(tree,root).replaceAll(before,parent));
     github['actions/runs/'+ci]={...github['actions/runs/27'],id:ci,conclusion:fault==='ci'?'failure':'success'};
@@ -216,12 +271,15 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
       break;
     }
     if(fault!=='ok'&&fault!=='docsLate'){
-      if(['artifact','lost','upload'].includes(fault))await fire();
+      if(['artifact','lost','upload','crossStage','otherGroup','badChannel','duplicateKey','replay','reuseMac','crossActivate'].includes(fault))await fire();
       else await assert.rejects(fire());
       const count=loads.length;
       if(storage.has('staging'))await fire();
       assert.equal(loads.length,count);assert.deepEqual(writes,fault==='lost'?['panel']:[]);
       if(fault==='upload')assert.equal(count,1);
+      if(['crossStage','otherGroup','badChannel','duplicateKey'].includes(fault))assert.equal(count,0);
+      if(fault==='replay'||fault==='reuseMac')assert.equal(count,2);
+      if(fault==='crossActivate')assert.equal(count,6);
       assert.equal(await gate(),425);break;
     }
     await fire();await fire();
@@ -229,7 +287,23 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
     assert.equal(known[active[gateway]].bindings.find(b=>b.name==='COMMIT').text,head);
     console.log('Corte',i?'docs':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
     assert.ok(peak<=40);assert.equal(await gate(),204);
-    if(i){active.panel=versions.panel.id;assert.notEqual(await gate(),204);}
+    if(i){
+      const currentPanel=active.panel;
+      active.panel=versions.panel.id;
+      assert.notEqual(await gate(),204);
+      active.panel=currentPanel;
+      const back=storage.get('returns').prior.flows[gateway].previous;
+      assert.equal(back,priorGateway);
+      assert.equal(known[back].bindings.find(b=>b.name==='COMMIT').text,parent);
+      // El proveedor simula una restauración independiente del único cambio.
+      active[gateway]=back;
+      assert.notEqual(await gate(),204);
+      await fire();
+      assert.equal(writes.length,7);assert.equal(active[gateway],back);
+      console.log('Rotación en segundo corte y retorno externo detectado sin reenvío');
+    }
   }
+  assert.ok(audit.every(x=>x.role===x.op));
+  assert.equal(audit.length,writes.length+loads.length);
   console.log('Entrega privada',fault,'cargas',loads.length,'promociones',writes.length);
 }

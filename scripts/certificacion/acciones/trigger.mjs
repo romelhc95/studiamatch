@@ -27,11 +27,13 @@ try{
     }
     check(['recorded','hold','qualified','review','retired','current','date_changed','idle','outside'].includes(row.state)
       &&Number.isInteger(row.wait)&&row.wait>=0&&row.wait<=86400);
-    const line=station+' · '+n+' · '+row.state;
+    const terminal=n===100&&!['idle','outside'].includes(row.state);
+    check(terminal?row.closed===true:row.closed===undefined);
+    const line=station+' · '+n+' · '+row.state+(terminal?' · cierre por límite confirmado':'');
     console.log(line);
     appendFileSync(e.GITHUB_STEP_SUMMARY,'- '+line+'\n');
-    if(['idle','outside'].includes(row.state))break;
-    if(n===100||row.wait>60)throw Error();
+    if(terminal||['idle','outside'].includes(row.state))break;
+    if(row.wait>60)throw Error();
     await new Promise(done=>setTimeout(done,row.wait*1000));
   }
 }catch{console.error('Flujo detenido. Revisar los recibos privados antes de continuar.');process.exitCode=1;}

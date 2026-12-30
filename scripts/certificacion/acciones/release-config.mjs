@@ -14,7 +14,10 @@ export function descriptor(branch,head,pin){
     compatibility_flags:['nodejs_compat','fetch_redirect_error'],
     durable_objects:{bindings:[{name:'LEDGER',class_name:'ReleaseLedger'}]},
     migrations:[{tag:'release-v1',new_sqlite_classes:['ReleaseLedger']}],
-    services:bindings.map(name=>({binding:name.toUpperCase(),service:prefix+'-delivery-'+name})),
+    services:bindings.flatMap(name=>
+      (!cert||name==='database'?['delivery']:['delivery','stage','activate']).map(act=>({
+        binding:((act==='delivery'?'':act+'_')+name).toUpperCase(),service:prefix+'-'+act+'-'+name
+      }))),
     routes:cert?[{pattern:'release-cert.studiamatch.com',custom_domain:true}]:[]
   };
 }
