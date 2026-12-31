@@ -1,7 +1,7 @@
 // Exclusivo del diario privado. El mandato conserva el plazo y fase vencidos.
 import {check,revision,whole} from './contrato.mjs';
 import {digest,groups} from './delivery.mjs';
-import {stored} from './packet.mjs';
+import {currentHead,stored} from './packet.mjs';
 
 // Única transición heredada de v11. Las entregas siguientes nunca la usan.
 const merge50='6bfc11f9fe5cf3c9854e5714272dd1986b9a63bc';
@@ -42,6 +42,23 @@ export async function sealEvidence(tx,env,s){
     await tx.get('loading')==='seal'&&await tx.get('head')===before&&same(await tx.get('staging'),s);
 }
 
+// v16 no distinguía un 403 sin datos de cuota de una validación fallida.
+// Solo ese corte documentado admite contraste adicional por árbol explícito.
+// En adelante solo admitimos estados HTTP tipados, nunca un veto de contenido.
+function recheck(stop,s,env){
+  if(stop?.phase!=='promote'||stop.retry!==false||!Number.isSafeInteger(stop.at)||
+    stop.at<s.until-135000||stop.at>=s.until||env.RECHECK_TREE!==s.tree)return false;
+  if(stop.format===2&&['github-403','github-429','github-503','github-forbidden'].includes(stop.category)&&Object.hasOwn(stop,'notBefore'))
+    return Number.isSafeInteger(stop.notBefore)&&stop.notBefore>=stop.at+61000&&Date.now()>=stop.notBefore;
+  // Resolución del corte de métricas de v16: un segundo más los 6 s del GET.
+  const start=Date.parse('2026-12-31T18:07:05Z');
+  return stop.at>=start&&stop.at<start+7000&&Object.keys(stop).length===4&&
+    !Object.hasOwn(stop,'format')&&['validation','github-403'].includes(stop.category)&&!Object.hasOwn(stop,'notBefore')&&
+    s.sha==='22cf3f0177edb3baf8f15922968512f195ae8643'&&s.tree==='50d2c831ce5ec084c373813e1b437196b7aa3bce'&&
+    s.parent===s.before&&s.before==='645d08cc40be2e987e74387beb82fe95dcc64f4a'&&
+    s.run==='53012286749'&&s.proof?.run==='53012286738'&&s.proof.event==='push';
+}
+
 async function state(tx,sha,tree,continuing,version,env){
   const s=await tx.get('staging'),meta=await tx.get('package');
   if((s??meta)?.sha!==sha||(s??meta)?.tree!==tree)return 'unknown';
@@ -54,7 +71,12 @@ async function state(tx,sha,tree,continuing,version,env){
   if(await tx.get('pending')!==undefined||await tx.get('closing')!==undefined)return 'reserved';
   if(!s)return 'deposit';
   if(await tx.get('phase')!==undefined||Date.now()<s.until)return 'waiting';
-  if(await tx.get('read-stop:promote:'+sha)!==undefined||await tx.get('normal-wait:'+sha)!==undefined)return 'held';
+  if(await tx.get('normal-wait:'+sha)!==undefined)return 'held';
+  const stop=await tx.get('read-stop:promote:'+sha);
+  if(stop!==undefined||env.RECHECK_TREE!==undefined){
+    if(continuing||await tx.get('loading')!=='promote'||!recheck(stop,s,env)||
+      await tx.get('read-wait:promote:'+sha)!==undefined)return 'held';
+  }
   if(continuing){
     if(typeof version!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(version)||
       (await tx.get('receipt-flows'))?.['routine-gateway']?.version!==version)return 'held';
@@ -76,6 +98,39 @@ async function state(tx,sha,tree,continuing,version,env){
 }
 
 
+// Un GET por turno del reloj. El marcador de lectura no reclama el mandato.
+async function available(storage,sha){
+  const key='probe:'+sha,now=Date.now();
+  const admitted=await storage.transaction(async tx=>{
+    const prior=await tx.get(key);
+    if(prior!==undefined&&(!Number.isSafeInteger(prior)||now<prior))return false;
+    await tx.put(key,now+180000);
+    return true;
+  });
+  if(!admitted)return false;
+  let wait;
+  try{
+    const head=await currentHead(async(url,options)=>{
+      const r=await fetch(url,options);
+      if([403,429,503].includes(r.status)){
+        wait=Math.max(now+180000,Date.now()+Number(r.headers.get('retry-after')??0)*1000,
+          Number(r.headers.get('x-ratelimit-reset')??0)*1000+1000);
+      }
+      return r;
+    });
+    if(head===sha)return true;
+  }catch(error){
+    if(error?.name==='TimeoutError')return false;
+    if(Number.isSafeInteger(wait)){
+      await storage.put(key,wait);
+      return false;
+    }
+  }
+  // Una rama distinta o evidencia inválida requieren conciliación.
+  await storage.put(key,'held');
+  return false;
+}
+
 // Solo si el operador fijó exactamente el SHA. Una única continuación de
 // lecturas tras caducar el intento, sin regresar a ninguna fase de carga.
 export async function reconcile(storage,env){
@@ -86,6 +141,7 @@ export async function reconcile(storage,env){
   const key=mandateKey(env,sha),continuing=env.CONTINUE_SHA!==undefined;
   const phase=await storage.transaction(tx=>state(tx,sha,s.tree,continuing,env.CONTINUE_GATEWAY_VERSION,env));
   if(!['preflight','promote','continue','seal'].includes(phase))return;
+  if(env.RECHECK_TREE!==undefined&&(phase!=='promote'||!await available(storage,sha)))return;
   const {run,until,parent,proof,...release}=s;
   const meta=await storage.get('package'),ready=await storage.get('ready');
   check(whole(run)&&revision(parent)&&revision(s.tree)&&Number.isSafeInteger(until)&&until>0&&until<=Date.now()&&

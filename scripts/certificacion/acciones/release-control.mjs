@@ -46,6 +46,7 @@ export async function readGate(request,env){
   }catch{return reply(503);}
 }
 
+const rereadable=category=>['github-403','github-429','github-503','github-forbidden'].includes(category);
 export async function resume(storage,env,read=fetch,grant){
   scope(env);
   return advance(storage,env,read,async(run,mandate,stage)=>{
@@ -56,6 +57,10 @@ export async function resume(storage,env,read=fetch,grant){
       check((options.method??'GET')==='GET'&&url.startsWith('https://api.github.com/'));
       signal=options.signal;
       const r=await read(url,options);
+      if(r.status===403){
+        category='github-forbidden';
+        delay=Math.max(61000,Number(r.headers.get('retry-after')??0)*1000);
+      }
       if([429,503].includes(r.status)||(r.status===403&&r.headers.get('x-ratelimit-remaining')==='0')){
         category='github-'+r.status;
         const reset=Number(r.headers.get('x-ratelimit-reset')??0)*1000;
@@ -79,9 +84,14 @@ export async function resume(storage,env,read=fetch,grant){
         check(await tx.get('loading')===phase&&(await tx.get('staging'))?.sha===sha);
         const reserved=await tx.get('pending')!==undefined||await tx.get('closing')!==undefined;
         const at=Date.now()+delay;
-        const allowed=!reserved&&Number.isFinite(at)&&at+30000<until&&await tx.get(key)===undefined&&
+        const allowed=!reserved&&category!=='github-forbidden'&&Number.isFinite(at)&&at+30000<until&&await tx.get(key)===undefined&&
           await tx.get('phase')===undefined&&await tx.get('checked')===(await tx.get('profile')).CUT_SHA256;
         const fact={phase,category:reserved?'reserved':category,at:Date.now(),retry:allowed};
+        if(!reserved&&phase==='promote'&&!allowed)fact.format=2;
+        if(!reserved&&phase==='promote'&&!allowed&&rereadable(category)){
+          // El plazo antiguo nunca cambia. No anticipar el reset comunicado.
+          fact.notBefore=Number.isSafeInteger(at)?at:null;
+        }
         await tx.put((allowed?'read-wait:':'read-stop:')+phase+':'+sha,fact);
         if(!allowed)return false;
         await tx.put(key,at);
