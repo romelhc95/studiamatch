@@ -32,8 +32,8 @@ for(const k of Object.keys(groups)){
 }
 import {base45,merge45,base48,merge48,tip48,tree48} from '../../scripts/certificacion/acciones/recovery.mjs';
 const sha='a'.repeat(40),tree='b'.repeat(40),before=base45,account='d'.repeat(32),id=()=>crypto.randomUUID();
-const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:17,version:'20261231010017',
-  inventory:'c57bbd548a38f4d5ed29fd103b2f198416517e0fd9fa25541763f61bd109d402',project:await digest(target.project),observation:await digest('prueba')}};
+const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:18,version:'20270101010018',
+  inventory:'45714305b60fb707441b4b52b1388ad51474e6b6066391d562f9992c13511a31',project:await digest(target.project),observation:await digest('prueba')}};
 const txt=(name,text)=>({type:'plain_text',name,text}),secret=name=>({name,type:'secret_text'});
 const service=(name,service)=>({name,type:'service',service,environment:'production'});
 const versions={},names=Object.values(groups).flat();
@@ -93,7 +93,7 @@ for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sh
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
 const incidentSha='6bfc11f9fe5cf3c9854e5714272dd1986b9a63bc',incidentTree='2c9fd25a1926bf337fabf1a449b5c6473ef25a90';
 const legacy=[base48,merge48,tree48,tip48];
-for(const fault of ['gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+for(const fault of ['gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale017','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
   'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','manual','gap48','lostDeposit','ok']){
   const modern=fault==='gap51';
@@ -263,7 +263,7 @@ for(const fault of ['gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50S
       assert.equal(signature,createHmac('sha256',Buffer.from(credential,'hex')).update('sm-https-008-v1\n'+body).digest('hex'));
       assert.equal(value.op,'ready');assert.equal(value.scope,'release');
       if(fault==='readLate'&&writes.length===6)throw Error('lectura incierta');
-      return reply({version:fault==='stale016'?'20261230150016':plan.schema.version,nonce:value.nonce,inventory:fault==='stale016'?'c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838':fault==='sql'||(fault==='dbLate'&&writes.length===6)?null:plan.schema.inventory});
+      return reply({version:fault==='stale017'?'20261231010017':plan.schema.version,nonce:value.nonce,inventory:fault==='stale017'?'c57bbd548a38f4d5ed29fd103b2f198416517e0fd9fa25541763f61bd109d402':fault==='sql'||(fault==='dbLate'&&writes.length===6)?null:plan.schema.inventory});
     }
     if(url==='https://'+target.project+'.supabase.co/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2'){
       assert.equal(o.method,'GET');assert.equal(o.headers.apikey,key);

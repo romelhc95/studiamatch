@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { guard,inventorySQL } from './perfiles.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const [,,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources]=JSON.parse(read('manifiesto.json')).native.migrations;
+const [,,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources,catalog]=JSON.parse(read('manifiesto.json')).native.migrations;
 const {version,name,sha256}=pilot;
 const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
 const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
@@ -74,7 +74,11 @@ export const guard016 = `(${httpsScope} AND ${inventorySQL}='c54919db0ddb42bf4b3
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
 export const guard017 = `(${httpsScope} AND ${inventorySQL}='c57bbd548a38f4d5ed29fd103b2f198416517e0fd9fa25541763f61bd109d402' AND ${history017}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
-const releaseGuard = `(${guard015} OR ${guard016} OR ${guard017})`;
+const history018=history017.replace("'"+sources.version+"')","'"+sources.version+"','"+catalog.version+"')")
+  .replace(/'\]\s*$/, "', '"+catalog.version+':'+catalog.name+':1:'+catalog.sha256+"']");
+export const guard018 = `(${httpsScope} AND ${inventorySQL}='45714305b60fb707441b4b52b1388ad51474e6b6066391d562f9992c13511a31' AND ${history018}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+const releaseGuard = `(${guard015} OR ${guard016} OR ${guard017} OR ${guard018})`;
 export const nightGuard = `(${guard014} OR ${releaseGuard})`;
 export const orderGuard = `(${guard013} OR ${nightGuard})`;
 export const httpsGuard = `(${guard008} OR ${guard009} OR ${guard010} OR ${guard011} OR ${guard012} OR ${orderGuard})`;
