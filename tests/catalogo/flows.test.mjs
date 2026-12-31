@@ -275,7 +275,7 @@ test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fa
       const bytes=Buffer.alloc(512),modules=Object.fromEntries(Object.values(groups).flat().map(k=>[k,{data:bytes.toString('base64')}]));
       for(const m of Object.values(modules))m.sha256=await digest(bytes);
       const raw=JSON.stringify({run:'28',sha,tree,before:base,modules}),hash=await digest(raw);
-      await deposit(storage,env,{run:'28',sha,tree,before:base,hash},raw);
+      await deposit(storage,env,{run:'28',sha,tree,before:base,hash,event:'push'},raw);
       const path='.github/workflows/entrega-cert.yml',pipeline=readFileSync(path);
       env.PIPELINE_SHA256=await digest(pipeline);
       docs['contents/'+path+'?ref='+sha]={path,encoding:'base64',content:pipeline.toString('base64')};

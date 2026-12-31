@@ -1,3 +1,4 @@
+import {manual} from '../../scripts/certificacion/acciones/regenerate.mjs';
 // Módulos compilados reales. Solo se sustituyen la infraestructura,
 // las respuestas de proveedor y la huella de la clave de ensayo.
 import assert from 'node:assert/strict';
@@ -79,6 +80,8 @@ import {policyPin} from '../../scripts/certificacion/acciones/cut-stage.mjs';
 import {ownerId} from '../../scripts/certificacion/acciones/contrato.mjs';
 const issuer='https://token.actions.githubusercontent.com',workflow='.github/workflows/entrega-cert.yml';
 const pipeline=readFileSync(workflow),pipelinePin=await digest(pipeline);
+assert.match(pipeline.toString(),/workflow_dispatch:\n  push:\n    branches: \[develop\]/);
+assert.doesNotMatch(pipeline.toString(),/inputs:|schedule:|secrets\.|refs\/heads\/main/);
 assert.ok(pipeline.toString().includes('  deposit:\n    name: deposit-${{ needs.build.outputs.hash }}\n    needs: build'));
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
@@ -88,8 +91,8 @@ for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sh
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
 for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
-  'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','gap48','lostDeposit','ok']){
-  const gap=fault==='gap48',before=gap?base48:base45;
+  'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','manual','gap48','lostDeposit','ok']){
+  const gap=['gap48','manual'].includes(fault),before=gap?base48:base45;
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
     const v=structuredClone(versions[name]);
@@ -268,6 +271,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     assert.fail('Solicitud inesperada');
   };
   for(const [i,[head,root,parent]] of [[sha,tree,before],['4'.repeat(40),'5'.repeat(40),sha]].entries()){
+    const regenerate=fault==='manual'&&i===1,event=regenerate?'workflow_dispatch':'push';
     const priorGateway=active[gateway];
     if(i){
       generation++;
@@ -281,7 +285,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     github=JSON.parse(JSON.stringify(gh).replaceAll(sha,head).replaceAll(tree,root).replaceAll(base45,parent));
     github['actions/runs/'+ci]={...github['actions/runs/27'],id:ci,conclusion:fault==='ci'?'failure':'success'};
     github[Object.keys(gh)[0]].workflow_runs[0].id=ci;
-    github['actions/runs/'+run]={...github['actions/runs/27'],id:Number(run),run_attempt:1,path:workflow};
+    github['actions/runs/'+run]={...github['actions/runs/27'],id:Number(run),run_attempt:1,path:workflow,event,run_number:2};
     const jobs=['build','deposit-'+(fault==='provenance'?'wrong':hash)].map((name,j)=>({
       name,id:Number(run)*10+j,run_id:Number(run),head_sha:head,status:'completed',conclusion:'success'}));
     github['actions/runs/'+run+'/attempts/1/jobs?per_page=100']={total_count:2,jobs};
@@ -323,7 +327,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
       const ref='refs/heads/develop',now=Math.floor(Date.now()/1000);
       const claims={ref,ref_type:'branch',workflow_ref:repo+'/'+workflow+'@'+ref,workflow_sha:head,sha:head,
         repository:repo,repository_id:repoId,repository_owner_id:ownerId,repository_owner:'romelhc95',
-        event_name:'push',repository_visibility:'public',runner_environment:'github-hosted',run_id:run,run_attempt:'1',
+        event_name:event,repository_visibility:'public',runner_environment:'github-hosted',run_id:run,run_attempt:'1',
         aud:'urn:studiamatch:delivery:'+hash,iss:issuer,sub:'repo:romelhc95@'+ownerId+'/studiamatch@'+repoId+':ref:'+ref,
         iat:now,nbf:now,exp:now+100,jti:id(),...change};
       const data=encode({kid:'local',alg:'RS256'})+'.'+encode(claims);
@@ -333,7 +337,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     };
     await fire();assert.equal(storage.has('staging'),false);assert.equal(await gate(),425);
     if(fault==='ok'){
-      for(const bad of [{run_attempt:'2'},{ref:'refs/heads/main'},{sha:parent},{run_id:'12'},{workflow_ref:'otro'},{aud:'otro'}])
+      for(const bad of [{event_name:'schedule'},{run_attempt:'2'},{ref:'refs/heads/main'},{sha:parent},{run_id:'12'},{workflow_ref:'otro'},{aud:'otro'}])
         assert.equal(await send(bad),403);
       assert.equal(await send({},raw+' '),403);
     }
@@ -350,11 +354,58 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     }
     const previousGate=async()=> (await release.fetch(new Request('https://release-cert.studiamatch.com/ready/'+parent+'/'+tree))).status;
     if(gap&&i)assert.equal(await previousGate(),204);
+    let precheck;
+    if(regenerate){
+      const current=github['actions/runs/'+run],tip='6'.repeat(40);
+      github['git/commits/'+head].parents.push({sha:tip});
+      github['pulls/45'].head={sha:tip,repo:repository};github['pulls/45'].base.sha=parent;
+      github['pulls/45/reviews?per_page=100'][0].commit_id=tip;
+      const failed={...current,id:83,event:'push',conclusion:'failure',run_number:1};
+      github['actions/workflows/entrega-cert.yml/runs?head_sha='+head+'&per_page=100']={
+        total_count:2,workflow_runs:[failed,current]};
+      const steps=[{number:2,name:'Descargar paquete del intento',conclusion:'failure'},
+        {number:3,name:'Depositar bytes sin ejecutar código del paquete',conclusion:'skipped'}];
+      const earlier=jobs.map((j,k)=>({...j,id:830+k,run_id:83}));
+      Object.assign(earlier[1],{name:'deposit-'+('c'.repeat(64)),steps,conclusion:'failure'});
+      github['actions/runs/83/attempts/1/jobs?per_page=100']={total_count:2,jobs:earlier};
+      github['actions/runs/83/artifacts?per_page=100']={total_count:1,artifacts:[{expired:true}]};
+      const settings={GITHUB_REF:'refs/heads/develop',GITHUB_RUN_ID:run,GITHUB_SHA:head,GITHUB_RUN_ATTEMPT:'1',
+        GITHUB_REF_PROTECTED:'true',GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:event};
+      precheck=(extra={})=>manual({...settings,...extra},parent,tree,root,async(url,opts)=>{
+        if(url.startsWith(base))return fetch(url,opts);
+        assert.equal(url,'https://release-cert.studiamatch.com/ready/'+parent+'/'+tree);
+        return release.fetch(new Request(url,opts));
+      });
+      current.status='in_progress';current.conclusion=null;
+      for(const extra of [{GITHUB_RUN_ATTEMPT:'2'},{GITHUB_REF:'refs/heads/main'},{GITHUB_REF_PROTECTED:'false'}])
+        await assert.rejects(precheck(extra));
+      for(const [obj,key,value] of [[failed,'status','in_progress'],[failed,'conclusion','success'],
+        [failed,'run_attempt',2],[failed,'head_sha',parent],[steps[1],'conclusion','failure'],
+        [steps[1],'conclusion','cancelled'],[github['branches/develop'].commit,'sha',parent],
+        [github['pulls/45/reviews?per_page=100'][0],'state','DISMISSED'],[github['actions/runs/'+ci],'event','workflow_dispatch']]){
+        const old=obj[key];obj[key]=value;await assert.rejects(precheck());obj[key]=old;
+      }
+      await precheck();
+      const history=github['actions/workflows/entrega-cert.yml/runs?head_sha='+head+'&per_page=100'];
+      history.workflow_runs.push({...current,id:87,run_number:3});
+      history.total_count++;
+      await assert.rejects(precheck({GITHUB_RUN_ID:'87'}));
+      await precheck();
+      assert.ok(!storage.has('package')&&!storage.has('staging'));
+      current.status='completed';current.conclusion='success';
+      console.log('Recuperación manual tras descarga fallida y ZIP vencido, CI push y PR acreditados');
+    }
     reads=0;
     assert.equal(await send(),201);assert.equal(reads,0);
     if(gap&&i){
       assert.equal(await previousGate(),425);
       console.log('Último corte 204 → 425 por paquete en cuarentena');
+    }
+    if(regenerate){
+      await assert.rejects(precheck());
+      const prior=github['actions/runs/83/attempts/1/jobs?per_page=100'].jobs[1];
+      prior.steps[1].conclusion='failure';await assert.rejects(fire());prior.steps[1].conclusion='skipped';
+      assert.ok(storage.has('package')&&!storage.has('staging')&&writes.length===1);
     }
     if(fault==='lostDeposit'){
       github['actions/runs/'+run].conclusion='failure';
@@ -434,7 +485,12 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     assert.equal(known[active[gateway]].bindings.find(b=>b.name==='COMMIT').text,head);
     console.log('Corte',i?'docs':gap?'#48':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
     assert.ok(peak<=40);assert.equal(await gate(),204);
-    assert.deepEqual(storage.get('ready').proof,{run,hash,build:jobs[0].id,deposit:jobs[1].id});
+    assert.deepEqual(storage.get('ready').proof,{event,run,hash,build:jobs[0].id,deposit:jobs[1].id});
+    if(regenerate){
+      await assert.rejects(precheck());
+      assert.equal(await send(),403);
+      assert.equal(await gate(),204);
+    }
     if(gap)console.log(i?'Sin ZIP ni metadatos':'ZIP vencido','204 con prueba de ambos trabajos');
     if(i){
       const currentAdmin=known[active.admin];
