@@ -1,3 +1,4 @@
+import {gap51} from './recovery.mjs';
 import {recovery,merge45,tip45,merge48,tip48,base48} from './recovery.mjs';
 import {components,promote} from './promotion.mjs';
 import {check,repo,repoId,whole,revision,json} from './contrato.mjs';
@@ -53,18 +54,21 @@ export async function verified(runId,env,read=fetch,prior){
   const before=commit.parents[0].sha;
   check(revision(commit.tree.sha)&&revision(before)&&sha!==before);
   const current={commit,before,...await reviewed(sha,prs[0].number)};
-  if(target==='certification'&&before===merge48&&prior!==before){
+  if(target==='certification'&&[merge48,gap51.merge].includes(before)&&prior!==before){
+    const modern=before===gap51.merge;
+    const {base,tip,ci:id}=modern?gap51:{base:base48,tip:tip48,ci:52899401500};
+    const number=modern?51:48;
     const {pr}=current;
-    check(prior===base48&&pr.number>48&&pr.head.repo.full_name===repo&&pr.base.sha===merge48&&
+    check(prior===base&&pr.number>number&&pr.head.repo.full_name===repo&&pr.base.sha===before&&
       commit.parents.length===2&&commit.parents[1].sha===pr.head.sha&&r.run_attempt===1);
-    const ci=await get('actions/runs/52899401500');
-    check(ci.id===52899401500&&ci.path===r.path&&ci.conclusion==='success'&&ci.run_attempt===1&&
+    const ci=await get('actions/runs/'+id);
+    check(ci.id===id&&ci.path===r.path&&ci.conclusion==='success'&&ci.run_attempt===1&&
       ci.repository.full_name===repo&&ci.head_repository.full_name===repo&&String(ci.repository.id)===repoId&&
       String(ci.head_repository.id)===repoId&&ci.event==='push'&&ci.head_branch==='develop'&&
-      ci.head_sha===merge48&&ci.status==='completed');
-    const old=await reviewed(merge48,48);
-    check(old.pr.head.sha===tip48&&old.pr.head.repo.full_name===repo&&old.pr.base.sha===base48&&
-      old.files.some(f=>f.filename==='scripts/certificacion/acciones/routine-gateway.mjs'));
+      ci.head_sha===before&&ci.status==='completed');
+    const old=await reviewed(before,number);
+    check(old.pr.head.sha===tip&&old.pr.head.repo.full_name===repo&&old.pr.base.sha===base&&
+      old.files.some(f=>f.filename==='scripts/certificacion/acciones/'+(modern?'prepare':'routine-gateway')+'.mjs'));
     return {target,sha,commit,before:prior,files:old.files.concat(current.files),pr,r,head};
   }
   if(target==='certification'&&before===merge45){

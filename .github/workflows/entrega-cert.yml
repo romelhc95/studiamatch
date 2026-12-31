@@ -77,7 +77,8 @@ jobs:
         with:
           name: cut-${{ needs.build.outputs.hash }}
           path: incoming
-      - name: Depositar bytes sin ejecutar código del paquete
+      - name: Obtener identidad sin enviar
+        id: identity
         env:
           HASH: ${{ needs.build.outputs.hash }}
         run: |
@@ -93,7 +94,34 @@ jobs:
           if not issuer.startswith('https://'): raise SystemExit(1)
           req = http.Request(issuer+'&audience='+url.quote('urn:studiamatch:delivery:'+pin),
               headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
-          with client.open(req,timeout=10) as res: token = json.load(res)['value']
+          import time
+          for attempt in range(2):
+              try:
+                  with client.open(req,timeout=20) as res: token = json.load(res)['value']
+                  break
+              except (TimeoutError, http.URLError) as exc:
+                  if attempt or not isinstance(getattr(exc,'reason',exc),TimeoutError): raise SystemExit(1)
+                  time.sleep(2)
+              except Exception: raise SystemExit(1)
+          if not re.fullmatch(r'[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+){2}',token): raise SystemExit(1)
+          print('::add-mask::'+token,flush=True)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as out: print('jwt='+token,file=out)
+          PY
+      - name: Depositar bytes sin ejecutar código del paquete
+        env:
+          DELIVERY_IDENTITY: ${{ steps.identity.outputs.jwt }}
+          HASH: ${{ needs.build.outputs.hash }}
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, os, pathlib, re, json, urllib.request as http, urllib.parse as url
+          class Direct(http.HTTPRedirectHandler):
+              def redirect_request(self, *args): return None
+          client = http.build_opener(Direct())
+          raw = pathlib.Path("incoming/cut.json").read_bytes()
+          pin = hashlib.sha256(raw).hexdigest()
+          if not 0 < len(raw) <= 6200000 or pin != os.environ["HASH"]: raise SystemExit(1)
+          token = os.environ['DELIVERY_IDENTITY']
+          if not token: raise SystemExit(1)
           req = http.Request('https://release-cert.studiamatch.com/package',data=raw,
               headers={'User-Agent':'StudiaMatch-Actions-Delivery/1.0','Authorization':'Bearer '+token,'X-Content-SHA256':pin,'Content-Type':'application/json'})
           with client.open(req,timeout=35) as res:

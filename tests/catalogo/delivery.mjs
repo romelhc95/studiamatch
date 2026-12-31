@@ -1,3 +1,4 @@
+import {gap51} from '../../scripts/certificacion/acciones/recovery.mjs';
 import {publisher} from '../../scripts/certificacion/acciones/journal.mjs';
 import {manual} from '../../scripts/certificacion/acciones/regenerate.mjs';
 // Módulos compilados reales. Solo se sustituyen la infraestructura,
@@ -91,11 +92,14 @@ const artifacts={};
 for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
 const incidentSha='6bfc11f9fe5cf3c9854e5714272dd1986b9a63bc',incidentTree='2c9fd25a1926bf337fabf1a449b5c6473ef25a90';
-for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+const legacy=[base48,merge48,tree48,tip48];
+for(const fault of ['gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
   'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','manual','gap48','lostDeposit','ok']){
+  const modern=fault==='gap51';
+  const [base48,merge48,tree48,tip48]=modern?[gap51.base,gap51.merge,gap51.tree,gap51.tip]:legacy;
   const incident=fault.startsWith('cut50'),seal=fault.startsWith('cut50Seal');
-  const gap=incident||fault.startsWith('resume')||['gap48','manual'].includes(fault),before=incident?'b94adbfde7cd99354dfc07f8d6d7bc0f09d23df0':gap?base48:base45;
+  const gap=modern||incident||fault.startsWith('resume')||['gap48','manual'].includes(fault),before=incident?'b94adbfde7cd99354dfc07f8d6d7bc0f09d23df0':gap?base48:base45;
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
     const v=structuredClone(versions[name]);
@@ -116,7 +120,7 @@ for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice
     storage.set('head',before);
     storage.set('checked',cut);
     storage.set('profile',{CUT,CUT_SHA256:cut});
-    storage.set('ready',{sha:before,target:'certification',tree:incident?'43b1f70c3a738d21048964e04cbfbebc666cee64':'4075d849200cdf6c5b8979c68331ea43d454cb56',cut});
+    storage.set('ready',{sha:before,target:'certification',tree:modern?gap51.baseTree:incident?'43b1f70c3a738d21048964e04cbfbebc666cee64':'4075d849200cdf6c5b8979c68331ea43d454cb56',cut});
   }
   storage.put=storage.set;storage.transaction=fn=>fn(storage);
   const ledger=new ReleaseLedger({storage},env);
@@ -392,6 +396,22 @@ for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice
         github['pulls/'+number+'/reviews?per_page=100']=[{...review,commit_id:tip}];
       }
     }
+    if(modern&&!i){
+      github['commits/'+head+'/pulls?per_page=100'][0].number=52;
+      for(const n of [48,49]){
+        const pr=github['pulls/'+n];
+        pr.number=n+3;
+        for(const suffix of ['','/reviews?per_page=100','/files?per_page=100'])github['pulls/'+(n+3)+suffix]=github['pulls/'+n+suffix];
+      }
+      github['pulls/51/files?per_page=100'][0].filename='scripts/certificacion/acciones/prepare.mjs';
+      for(const [old,id] of [[52899401500,gap51.ci],[52899401465,gap51.failed]]){
+        github['actions/runs/'+old].id=id;github['actions/runs/'+id]=github['actions/runs/'+old];
+      }
+      const j={head_sha:merge48,run_id:gap51.failed,status:'completed'};
+      github['actions/runs/'+gap51.failed+'/attempts/1/jobs?per_page=100']={total_count:2,jobs:[
+        {...j,name:'build',conclusion:'success'},{...j,name:'deposit-'+hash,id:163892511482,conclusion:'failure',steps:[
+          {name:'Descargar paquete del intento',conclusion:'success'},{name:'Depositar bytes sin ejecutar código del paquete',conclusion:'failure'}]}]};
+    }
     const gate=async()=> (await release.fetch(new Request('https://release-cert.studiamatch.com/ready/'+head+'/'+root))).status;
     const send=async(change={},body=raw)=>{
       const ref='refs/heads/develop',now=Math.floor(Date.now()/1000);
@@ -455,6 +475,10 @@ for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice
         [github['pulls/45/reviews?per_page=100'][0],'state','DISMISSED'],[github['actions/runs/'+ci],'event','workflow_dispatch']]){
         const old=obj[key];obj[key]=value;await assert.rejects(precheck());obj[key]=old;
       }
+      steps[0].name='Obtener identidad sin enviar';
+      await precheck();
+      steps[1].conclusion='failure';await assert.rejects(precheck());steps[1].conclusion='skipped';
+      steps[0].name='Descargar paquete del intento';
       await precheck();
       const history=github['actions/workflows/entrega-cert.yml/runs?head_sha='+head+'&per_page=100'];
       history.workflow_runs.push({...current,id:87,run_number:3});
@@ -465,6 +489,11 @@ for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice
       current.status='completed';current.conclusion='success';
       console.log('Recuperación manual tras descarga fallida y ZIP vencido, CI push y PR acreditados');
     }
+    if(modern&&!i){
+      assert.equal(await send(),403);env.NO_POST_51_SHA256='0'.repeat(64);assert.equal(await send(),403);
+      env.NO_POST_51_SHA256=gap51.evidence;
+      alarm=true;assert.equal(await send(),403);alarm=false;
+    }else if(modern)delete env.NO_POST_51_SHA256;
     reads=0;
     assert.equal(await send(),201);assert.equal(reads,0);
     if(gap&&!incident&&i){
@@ -485,6 +514,13 @@ for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice
     }
     assert.equal(await send(),403);
     if(gap&&!incident&&!i){
+      if(modern){
+        const job=github['actions/runs/'+gap51.failed+'/attempts/1/jobs?per_page=100'].jobs[1];
+        for(const [obj,key,value] of [[job,'id',1],[job.steps[1],'conclusion','success'],[job.steps[0],'conclusion','failure']]){
+          const saved=obj[key];obj[key]=value;await assert.rejects(fire());obj[key]=saved;
+          assert.ok(!storage.has('staging')&&!loads.length);
+        }
+      }
       const prior=github['git/commits/'+merge48],next=github['git/commits/'+head];
       for(const code of [429,503]){
         temporary=code;await assert.rejects(fire());temporary=0;
@@ -504,7 +540,7 @@ for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice
         const saved=o[k];o[k]=v;await assert.rejects(fire());o[k]=saved;
         assert.ok(!storage.has('staging')&&storage.has('package')&&!loads.length&&!writes.length);
       }
-      console.log('Continuidad #48: veto de deriva y propagación antes de reservar');
+      console.log(modern?'Continuidad #51':'Continuidad #48', ' veto de deriva y propagación antes de reservar');
     }
     if(incident&&!i){
       await fire();assert.equal(storage.get('loading'),'promote');
@@ -694,7 +730,7 @@ for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice
     }
     assert.deepEqual(writes,gap?Array(i+1).fill(gateway):i?[...names,gateway]:names);assert.deepEqual(loads,writes);
     assert.equal(known[active[gateway]].bindings.find(b=>b.name==='COMMIT').text,head);
-    console.log('Corte',incident?(i?'ordinario':'#50'):i?(fault.startsWith('resume')?'ordinario':'docs'):gap?'#48':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
+    console.log('Corte',incident?(i?'ordinario':'#50'):i?(fault.startsWith('resume')?'ordinario':'docs'):modern?'#51':gap?'#48':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
     assert.ok(peak<=40);assert.equal(await gate(),204);
     assert.deepEqual(storage.get('ready').proof,{event,run,hash,build:jobs[0].id,deposit:jobs[1].id});
     if(regenerate){

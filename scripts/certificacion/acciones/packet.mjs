@@ -1,3 +1,4 @@
+import {gap51} from './recovery.mjs';
 import {missed} from './regenerate.mjs';
 import {recovery,merge45,tip45,base45,merge48,base48,tree48,tip48} from './recovery.mjs';
 import {Buffer} from 'node:buffer';
@@ -62,17 +63,25 @@ export async function ingress(req,env,jwks=keys){
 
 export async function deposit(storage,env,meta,raw){
   check(env.BRANCH==='develop'&&env.TARGET==='certification'&&await digest(raw)===meta.hash);
+  const prior=meta.before===gap51.merge?await storage.get('profile'):null;
+  if(meta.before===gap51.merge)check(env.NO_POST_51_SHA256===gap51.evidence&&await storage.getAlarm()===null&&
+    prior?.CUT_SHA256===await digest(prior.CUT));
   const chunks=[];for(let i=0;i<raw.length;i+=64000)chunks.push(raw.slice(i,i+64000));
   await storage.transaction(async tx=>{
     const head=await tx.get('head');
-    check(meta.sha!==merge45&&!await tx.get('package')&&!await tx.get('pending')&&!await tx.get('staging'));
+    check(meta.sha!==gap51.merge&&meta.sha!==merge45&&!await tx.get('package')&&!await tx.get('pending')&&!await tx.get('staging'));
     if(meta.event==='workflow_dispatch'){
       const receipt=await tx.get('ready');
       check(head&&head===receipt?.sha&&receipt.target==='certification'&&receipt.cut===await tx.get('checked')&&
         receipt.cut===(await tx.get('profile'))?.CUT_SHA256&&/^[a-f0-9]{64}$/.test(receipt.cut));
       for(const key of ['phase','loading','closing','bytes0'])check(await tx.get(key)===undefined);
     }
-    if(meta.before===merge48){
+    if(meta.before===gap51.merge){
+      const ready=await tx.get('ready'),profile=await tx.get('profile');
+      check(head===gap51.base&&ready?.sha===head&&ready.target==='certification'&&ready.tree===gap51.baseTree&&
+        ready.cut===await tx.get('checked')&&ready.cut===profile.CUT_SHA256&&profile.CUT===prior.CUT);
+      for(const key of ['phase','loading','closing','bytes0','pending','package','staging'])check(await tx.get(key)===undefined);
+    }else if(meta.before===merge48){
       const previous=await tx.get('ready');
       check(head===base48&&previous?.sha===head&&previous.target==='certification'&&
         previous.tree==='4075d849200cdf6c5b8979c68331ea43d454cb56'&&
@@ -101,15 +110,25 @@ export async function provenance(item,pin,read){
     check(previous.sha===merge45&&previous.tree.sha==='7752c99cdb9cd2b596f19cfddf0b5fffd3790793'&&
       previous.parents.length===2&&previous.parents[0].sha===base45&&previous.parents[1].sha===tip45);
   }
-  if(item.before===merge48){
-    const skipped=await get('git/commits/'+merge48);
-    check(skipped.sha===merge48&&skipped.tree.sha===tree48&&skipped.parents.length===2&&
-      skipped.parents[0].sha===base48&&skipped.parents[1].sha===tip48);
-    const failed=await get('actions/runs/52899401465');
-    check(failed.id===52899401465&&failed.path===workflow&&failed.conclusion==='failure'&&
+  if(item.before===merge48||item.before===gap51.merge){
+    const {merge,tree,base,tip,failed:id}=item.before===gap51.merge?gap51:
+      {merge:merge48,tree:tree48,base:base48,tip:tip48,failed:52899401465};
+    const skipped=await get('git/commits/'+merge);
+    check(skipped.sha===merge&&skipped.tree.sha===tree&&skipped.parents.length===2&&
+      skipped.parents[0].sha===base&&skipped.parents[1].sha===tip);
+    const failed=await get('actions/runs/'+id);
+    check(failed.id===id&&failed.path===workflow&&failed.conclusion==='failure'&&
       failed.run_attempt===1&&failed.repository.full_name===repo&&failed.head_repository.full_name===repo&&
       String(failed.repository.id)===repoId&&String(failed.head_repository.id)===repoId&&
-      failed.event==='push'&&failed.head_branch==='develop'&&failed.head_sha===merge48&&failed.status==='completed');
+      failed.event==='push'&&failed.head_branch==='develop'&&failed.head_sha===merge&&failed.status==='completed');
+    if(merge===gap51.merge){
+      const jobs=await get('actions/runs/'+id+'/attempts/1/jobs?per_page=100');
+      const job=jobs.jobs.find(j=>j.id===163892511482);
+      check(jobs.total_count===2&&jobs.jobs.length===2&&jobs.jobs.every(j=>j.run_id===id&&j.head_sha===merge&&j.status==='completed')&&
+        jobs.jobs.some(j=>j.name==='build'&&j.conclusion==='success')&&job?.conclusion==='failure'&&
+        /^deposit-[a-f0-9]{64}$/.test(job.name)&&job.steps.some(x=>x.name==='Descargar paquete del intento'&&x.conclusion==='success')&&
+        job.steps.some(x=>x.name==='Depositar bytes sin ejecutar código del paquete'&&x.conclusion==='failure'));
+    }
   }
 }
 
