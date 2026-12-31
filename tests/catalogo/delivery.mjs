@@ -29,8 +29,8 @@ for(const k of Object.keys(groups)){
 }
 import {base45,merge45} from '../../scripts/certificacion/acciones/recovery.mjs';
 const sha='a'.repeat(40),tree='b'.repeat(40),before=base45,account='d'.repeat(32),id=()=>crypto.randomUUID();
-const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:16,version:'20261230150016',
-  inventory:'c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838',project:await digest(target.project),observation:await digest('prueba')}};
+const plan={sha,tree,before,account,target:'certification',modules:{},schema:{count:17,version:'20261231010017',
+  inventory:'c57bbd548a38f4d5ed29fd103b2f198416517e0fd9fa25541763f61bd109d402',project:await digest(target.project),observation:await digest('prueba')}};
 const txt=(name,text)=>({type:'plain_text',name,text}),secret=name=>({name,type:'secret_text'});
 const service=(name,service)=>({name,type:'service',service,environment:'production'});
 const versions={},names=Object.values(groups).flat();
@@ -85,7 +85,7 @@ const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
 const artifacts={};
 for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
-for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
   'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','ok']){
   const active={},known={},workers={},policies={},gateway='routine-gateway';
@@ -185,7 +185,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','artifact','dest
       assert.equal(signature,createHmac('sha256',Buffer.from(credential,'hex')).update('sm-https-008-v1\n'+body).digest('hex'));
       assert.equal(value.op,'ready');assert.equal(value.scope,'release');
       if(fault==='readLate'&&writes.length===6)throw Error('lectura incierta');
-      return reply({version:plan.schema.version,nonce:value.nonce,inventory:fault==='sql'||(fault==='dbLate'&&writes.length===6)?null:plan.schema.inventory});
+      return reply({version:fault==='stale016'?'20261230150016':plan.schema.version,nonce:value.nonce,inventory:fault==='stale016'?'c54919db0ddb42bf4b33711650d8d9cd40a9bba00ca109edfad3f30639773838':fault==='sql'||(fault==='dbLate'&&writes.length===6)?null:plan.schema.inventory});
     }
     if(url==='https://'+target.project+'.supabase.co/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2'){
       assert.equal(o.method,'GET');assert.equal(o.headers.apikey,key);

@@ -34,6 +34,7 @@ export async function routineBank(fixture,switchTo,witness,query){
     SET LOCAL ROLE sm_catalog_owner; SET LOCAL search_path=catalogo_privado,pg_catalog;
     ${sql}
     SET LOCAL ROLE NONE; REVOKE sm_catalog_owner FROM postgres GRANTED BY postgres; COMMIT;`);
+  execFileSync('/usr/lib/postgresql/17/bin/createdb',['-w','-U','supabase_admin','-T','routine_lab','-O','postgres','sources_lab']);
   prepare(`
     INSERT INTO routine_source(origin,seed,directory,rules,enabled,until_at,daily,spacing)
       VALUES('https://directorio.invalid','https://directorio.invalid/lista',true,'[]',true,now()+interval '1 hour',10,2);
@@ -51,11 +52,11 @@ export async function routineBank(fixture,switchTo,witness,query){
   }};
   const page=()=>servicePage(site,raw,createHash('sha256').update(raw).digest('hex'),0);
   let status=200,startDate='2099-01-01',seq=1,reads=0;
-  const request=(op,a)=>{
-    const body=JSON.stringify({version:'20261229032727',target,scope:'routine',op,args:[{...a,seq:a.seq??seq,slot:a.slot??null}],
+  const request=(op,a,db='routine_lab')=>{
+    const body=JSON.stringify({version:'20261229032727',target:db==='routine_lab'?target:fixture(witness),scope:'routine',op,args:[{...a,seq:a.seq??seq,slot:a.slot??null}],
       nonce:randomUUID(),iat:Math.floor(Date.now()/1000)});
     const signature=createHmac('sha256',key).update('sm-https-008-v1\n'+body).digest('hex');
-    const sql=`BEGIN; ${socket}; SET LOCAL SESSION AUTHORIZATION authenticator; SET LOCAL ROLE anon;
+    const sql=`BEGIN; ${socket.replace("db='routine_lab'", "db='"+db+"'")}; SET LOCAL SESSION AUTHORIZATION authenticator; SET LOCAL ROLE anon;
       SET LOCAL request.method='POST';SET LOCAL request.path='/rpc/sm_routine';
       SET LOCAL request.headers='{}';SET LOCAL request.jwt.claims='{"role":"anon"}';
       SELECT public.sm_routine(${q(body)},${q(signature)});
@@ -68,6 +69,9 @@ export async function routineBank(fixture,switchTo,witness,query){
     assert.throws(()=>fixture(sql));
     return result.value;
   };
+  switchTo('sources_lab');
+  await (await import('./sources.mjs')).sourcesBank(fixture,prepare,(op,a)=>JSON.parse(fixture(request(op,a,'sources_lab'))).value);
+  switchTo('routine_lab');
   const run=(station,id)=>perform({step},station,id,async address=>{
     reads++;
     const item=station==='FG1'?{'@type':'EducationalOrganization',name:'Academia de ensayo',url:'https://escuela.invalid/'}:

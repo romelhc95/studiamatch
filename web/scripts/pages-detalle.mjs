@@ -154,6 +154,19 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
             env.CERT_NUEVA_VERSION !== lease.version) return unavailable();
         const scope=manifest.scope;
         if(manifest.pilot!==env.CERT_NUEVA_PILOTO)return unavailable();
+        if(url.pathname==='/piloto/instituciones.json'){
+          const now=clock();
+          if(url.host!=='certificacion.studiamatch.com'||url.search||request.headers.has('authorization')||
+             request.headers.has('cookie'))return reply(403,null,'text/plain');
+          if(!(lease.from<=now&&now<Math.min(lease.deadline,lease.until))||
+             scope!==env.CERT_NUEVA_EDICIONES_SHA256)return unavailable();
+          const directory={'@context':'https://schema.org','@type':'ItemList',itemListElement:[
+            {'@type':'EducationalOrganization',name:'DMC',url:'https://dmc.pe/'},
+            {'@type':'EducationalOrganization',name:'DataPath',url:'https://www.datapath.ai/'},
+            {'@type':'EducationalOrganization',name:'UTEC',url:'https://posgrado.utec.edu.pe/'}
+          ]};
+          return reply(200,head?null:JSON.stringify(directory),'application/ld+json');
+        }
         if(scope){
           if(url.host!=='certificacion.studiamatch.com' || scope!==env.CERT_NUEVA_EDICIONES_SHA256 ||
             !(lease.from<=clock() && clock()<Math.min(lease.until,lease.deadline)))return unavailable();
