@@ -18,7 +18,7 @@ export class ReleaseLedger extends DurableObject {
         return claimed;
       }catch(error){console.warn('Cierre privado: comprobación fallida');throw error;}
     }
-    if(this.env.BRANCH==='develop'&&(this.env.RECOVER_SHA!==undefined||this.env.CONTINUE_SHA!==undefined||this.env.CONTINUE_GATEWAY_VERSION!==undefined))return reconcile(this.ctx.storage,this.env);
+    if(this.env.BRANCH==='develop'&&(this.env.RECHECK_TREE!==undefined||this.env.RECOVER_SHA!==undefined||this.env.CONTINUE_SHA!==undefined||this.env.CONTINUE_GATEWAY_VERSION!==undefined))return reconcile(this.ctx.storage,this.env);
     return runRelease(this.ctx.storage,this.env);
   }
   async ready(sha,tree){return ready(this.ctx.storage,this.env,sha,tree);}
