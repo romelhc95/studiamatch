@@ -20,8 +20,12 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        id: source
         with:
           persist-credentials: false
           sparse-checkout: scripts/certificacion/acciones
       - name: FG1 · Instituciones
+        env:
+          FG_CHECKOUT: ${{ steps.source.outputs.commit }}
+          FG_BRANCH_TOKEN: ${{ github.ref == 'refs/heads/develop' && github.token || '' }}
         run: node scripts/certificacion/acciones/trigger.mjs FG1

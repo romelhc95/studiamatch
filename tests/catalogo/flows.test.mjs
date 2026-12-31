@@ -475,3 +475,95 @@ test('Límite compartido de reloj y Actions, cierre confirmado sin petición 101
   const missing={step:async op=>op==='take'?{origin:'https://lab.invalid',url:'https://lab.invalid/x',job:'1',spacing:2}:{state:'hold',job:'1'}};
   await assert.rejects(single(missing,async url=>Object.defineProperty(new Response(null,{status:503}),'url',{value:url}),'FG3','201',100));
 });
+
+test('FG1–3 y watch consultan develop antes de OIDC, sin repetir ni compartir el token',async()=>{
+  const {spawnSync}=await import('node:child_process');
+  const script='scripts/certificacion/acciones/trigger.mjs',sha='a'.repeat(40);
+  const env={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:repo,GITHUB_REPOSITORY_ID:repoId,
+    GITHUB_REPOSITORY_OWNER_ID:ownerId,GITHUB_RUN_ATTEMPT:'1',GITHUB_REF:'refs/heads/develop',
+    GITHUB_REF_PROTECTED:'true',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_RUN_ID:'17',
+    GITHUB_SHA:sha,GITHUB_WORKFLOW_SHA:sha,FG_CHECKOUT:sha,FG_BRANCH_TOKEN:'synthetic-branch',
+    ACTIONS_ID_TOKEN_REQUEST_URL:'https://lab.actions.githubusercontent.com/id',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN:'synthetic-identity',GITHUB_STEP_SUMMARY:'/dev/null'};
+  async function fixture(){
+    const e=process.env,station=process.argv[2],fault=e.FAULT,main=fault==='main';
+    let heads=0,posts=0;
+    const expect=v=>{if(!v)process.exit(9);};
+    globalThis.fetch=async(url,o)=>{
+      const u=new URL(url);
+      expect(o.redirect==='error'&&o.signal&&o.credentials==='omit');
+      if(u.hostname==='api.github.com'){
+        console.log('BRANCH');
+        expect(url==='https://api.github.com/repos/romelhc95/studiamatch/branches/develop'&&
+          o.headers.Authorization==='Bearer synthetic-branch'&&!o.body&&!o.method);
+        heads++;
+        if(fault==='timeout')throw new DOMException(e.FG_BRANCH_TOKEN,'TimeoutError');
+        if(fault==='403')return new Response(e.FG_BRANCH_TOKEN,{status:403});
+        if(fault==='invalid')return new Response('{');
+        return Response.json({name:fault==='name'?'main':'develop',protected:fault!=='open',
+          commit:{sha:heads===2&&fault.startsWith('drift')?'b'.repeat(40):e.GITHUB_SHA},
+          extra:fault==='size'?'x'.repeat(131072):''});
+      }
+      expect(!JSON.stringify([url,o]).includes('synthetic-branch'));
+      const n=posts===0?'1':fault==='drift-step'?'2':'watch';
+      if(u.hostname==='lab.actions.githubusercontent.com'){
+        console.log('OIDC');
+        expect(o.headers.Authorization==='Bearer synthetic-identity'&&
+          u.searchParams.get('audience')==='urn:studiamatch:flows:'+(main?'main':'develop:v2')+':'+station+':'+n);
+        return Response.json({value:'synthetic.jwt.test'});
+      }
+      console.log('POST');
+      expect(url==='https://flujos'+(main?'':'-cert')+'.studiamatch.com/'+station+'/'+n&&
+        o.method==='POST'&&!o.body&&o.headers.Authorization==='Bearer synthetic.jwt.test');
+      posts++;
+      if(fault==='lost')throw Error(e.FG_BRANCH_TOKEN);
+      return Response.json({state:posts>1?'closed':fault==='drift-step'?'recorded':'joined',wait:0});
+    };
+    await import('./scripts/certificacion/acciones/trigger.mjs');
+  }
+  for(const station of ['FG1','FG2','FG3']){
+    const yaml=readFileSync('.github/workflows/'+station.toLowerCase()+'.yml','utf8');
+    assert.equal(yaml.match(/github\.token/g)?.length,1);
+    assert.ok(yaml.includes("github.ref == 'refs/heads/develop' && github.token || ''"));
+    assert.match(yaml,/persist-credentials: false[\s\S]+FG_CHECKOUT: \$\{\{ steps.source.outputs.commit \}\}/);
+    for(const fault of station==='FG1'?['','403','invalid','timeout','size','name','open','checkout','workflow','drift','drift-step','lost','main']:['']){
+      const result=spawnSync(process.execPath,['--input-type=module','-e','('+fixture.toString()+')()',script,station],
+        {encoding:'utf8',timeout:8000,env:{...env,FAULT:fault,...fault==='checkout'&&{FG_CHECKOUT:''},
+          ...fault==='workflow'&&{GITHUB_WORKFLOW_SHA:''},...fault==='main'&&{GITHUB_REF:'refs/heads/main',FG_BRANCH_TOKEN:''}}});
+      assert.equal(result.status,fault&&fault!=='main'?1:0,fault);
+      assert.doesNotMatch(result.stdout+result.stderr,/synthetic/);
+      const sequence=result.stdout.match(/BRANCH|OIDC|POST/g)??[],step=['BRANCH','OIDC','POST'];
+      assert.deepEqual(sequence,!fault?[...step,...step]:fault==='main'?['OIDC','POST','OIDC','POST']:
+        fault.startsWith('drift')?[...step,'BRANCH']:fault==='lost'?step:['checkout','workflow'].includes(fault)?[]:['BRANCH'],fault);
+    }
+  }
+});
+
+test('Pasarela develop v2 valida identidad y estación antes del puerto privado sin GET anónimo',async()=>{
+  const req=createRequire(new URL('../../scripts/certificacion/acciones/package.json',import.meta.url));
+  const {SignJWT,createLocalJWKSet,exportJWK}=await import(pathToFileURL(req.resolve('jose')));
+  const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+  const keys=createLocalJWKSet({keys:[{...await exportJWK(publicKey),kid:'lab',alg:'RS256'}]});
+  const ref='refs/heads/develop',sha='a'.repeat(40),iat=Math.floor(Date.now()/1000);
+  for(const station of ['FG1','FG2','FG3'])for(const n of ['1','watch']){
+    const path=repo+'/.github/workflows/'+station.toLowerCase()+'.yml@'+ref;
+    const aud='urn:studiamatch:flows:develop:v2:'+station+':'+n;
+    for(const change of [{},{aud:aud.replace(':v2','')},{aud:aud.replace('develop:v2','main')},
+      {aud:aud.replace(station,station==='FG1'?'FG2':'FG1')},{aud:aud+':2'},{workflow_ref:path.replace(/fg\d/,'flujos')},
+      {job_workflow_ref:'otro'},{sha:'b'.repeat(40)},{workflow_sha:'b'.repeat(40)},{run_attempt:'2'}]){
+      const jwt=await new SignJWT({ref,sha,ref_type:'branch',workflow_ref:path,job_workflow_ref:path,
+        workflow_sha:sha,job_workflow_sha:sha,repository:repo,repository_id:repoId,repository_owner_id:ownerId,
+        repository_owner:'romelhc95',event_name:'workflow_dispatch',repository_visibility:'public',
+        runner_environment:'github-hosted',run_id:'15',run_attempt:'1',actor_id:'4',aud,
+        iss:'https://token.actions.githubusercontent.com',sub:'repo:romelhc95@'+ownerId+'/studiamatch@'+repoId+':ref:'+ref,
+        iat,nbf:iat,exp:iat+100,jti:'ensayo',...change}).setProtectedHeader({kid:'lab',alg:'RS256'}).sign(privateKey);
+      let reads=0,ports=0;
+      // Detectar entrada al cliente privado y detenerse antes de cualquier llamada de BD.
+      const env={BRANCH:'develop',COMMIT:sha,get CERT_HTTPS_KEY(){ports++;throw Error();}};
+      await handle(new Request('https://flujos-cert.studiamatch.com/'+station+'/'+n,
+        {method:'POST',headers:{authorization:'Bearer '+jwt}}),env,keys,async()=>{reads++;throw Error();});
+      assert.equal(reads,0);
+      assert.equal(ports,Object.keys(change).length?0:1);
+    }
+  }
+});
