@@ -48,9 +48,41 @@ export async function readGate(request,env){
 
 export async function resume(storage,env,read=fetch,grant){
   scope(env);
-  return advance(storage,env,()=>currentHead(read),async run=>{
-    const cut=await packet(storage,read);
-    check(cut);
-    return receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant)},read);
+  return advance(storage,env,()=>currentHead(read),async(run,mandate)=>{
+    if(!mandate){
+      const cut=await packet(storage,read);
+      check(cut);
+      return receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant)},read);
+    }
+    // Solo una lectura GET rechazada explícitamente antes de la primera reserva.
+    let delay;
+    const observe=async(url,options)=>{
+      const r=await read(url,options);
+      if((options.method??'GET')==='GET'&&url.startsWith('https://api.github.com/')&&
+        ([429,503].includes(r.status)||(r.status===403&&r.headers.get('x-ratelimit-remaining')==='0'))){
+        const reset=Number(r.headers.get('x-ratelimit-reset')??0)*1000;
+        delay=Math.max(61000,Number(r.headers.get('retry-after')??0)*1000,reset-Date.now()+1000);
+      }
+      return r;
+    };
+    try{
+      const cut=await packet(storage,observe);
+      check(cut&&cut.sha===env.RECOVER_SHA);
+      await provenance(cut,env.PIPELINE_SHA256,observe);
+      return await receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant,mandate)},observe);
+    }catch(error){
+      if(!Number.isFinite(delay))throw error;
+      const key='deferred:'+env.RECOVER_SHA;
+      await storage.transaction(async tx=>{
+        const at=Date.now()+delay;
+        check(at+30000<mandate.until&&await tx.get(key)===undefined&&
+          await tx.get('pending')===undefined&&await tx.get('closing')===undefined&&
+          await tx.get('phase')===undefined&&await tx.get('loading')==='continue'&&
+          (await tx.get('staging'))?.sha===env.RECOVER_SHA&&await tx.get('checked')===mandate.cut);
+        await tx.put(key,at);
+        await tx.put('phase','verify');
+        await tx.setAlarm(at);
+      });
+    }
   },grant);
 }

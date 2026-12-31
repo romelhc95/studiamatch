@@ -29,22 +29,38 @@ export async function advance(storage,env,readHead,promote,grant){
   const phase=await storage.transaction(async tx=>{
     const next=await tx.get('phase');
     if(!next)return;
-    check(Boolean(await tx.get('pending'))===(next==='close'));
+    if(['verify','continue','seal'].includes(next)){
+      const sha=(await tx.get('staging'))?.sha;
+      if(!sha||env.RECOVER_SHA!==sha||Date.now()<(await tx.get('deferred:'+sha)??0))return;
+    }else if(env.BRANCH==='develop'&&env.RECOVER_SHA!==undefined)return;
+    check(Boolean(await tx.get('pending'))===(next==='close'||next==='seal'));
     await tx.delete('phase');
     await tx.put('loading',next);
     return next;
   });
   if(!phase)return;
-  const {run,until,parent,proof,...release}=await storage.get('staging');
+  const stage=await storage.get('staging');
+  const {run,until:originalUntil,parent,proof,...release}=stage;
+  const recovering=['verify','continue','seal'].includes(phase);
+  const mandate=recovering?await storage.get('recovery:'+release.sha):null;
+  if(recovering)check(env.RECOVER_SHA===release.sha&&JSON.stringify(mandate.original)===JSON.stringify(stage)&&
+    mandate.cut===(await storage.get('profile')).CUT_SHA256);
+  const until=recovering?mandate.until:originalUntil;
   check(Date.now()<until&&env.BRANCH==='develop'&&env.TARGET==='certification');
-  if(phase==='close')return close(storage,env,release,readHead);
-  if(phase==='promote')return promote(run);
-  if(phase==='preflight'){
+  if(phase==='close'||phase==='seal')return close(storage,env,release,readHead,phase,until);
+  if(phase==='promote'||phase==='continue')return promote(run,mandate);
+  if(phase==='preflight'||phase==='verify'){
     const profile=await storage.get('profile');
     const parts=['database',...names];
     const cuts=await Promise.all(parts.map(k=>env[k.toUpperCase()].preflight({...release,component:k},profile)));
     check(cuts.every((c,i)=>c.component===parts[i]&&c.target===release.target&&c.sha===release.sha&&
       c.tree===release.tree&&c.cut===profile.CUT_SHA256));
+    if(recovering)return storage.transaction(async tx=>{
+      check(await tx.get('loading')==='verify'&&await tx.get('pending')===undefined&&
+        await tx.get('phase')===undefined&&Date.now()<until);
+      await tx.put('checked',profile.CUT_SHA256);
+      await queue(tx,'continue');
+    });
     await storage.put('checked',profile.CUT_SHA256);
     return queue(storage,'promote');
   }
@@ -82,7 +98,7 @@ export async function consistent(env,receipt,profile){
   return true;
 }
 
-async function close(storage,env,release,readHead){
+async function close(storage,env,release,readHead,phase,until){
   const {sha,tree,before,target}=release;
   const receipt=await storage.get('closing');
   check(receipt.sha===sha&&receipt.tree===tree&&receipt.target===target&&target===env.TARGET&&
@@ -92,9 +108,9 @@ async function close(storage,env,release,readHead){
   await storage.transaction(async tx=>{
     const p=await tx.get('pending'),meta=await tx.get('package'),stage=await tx.get('staging');
     check(((await tx.get('head'))??env.INITIAL_HEAD)===before&&p?.sha===sha&&p.tree===tree&&p.sent===null&&
-      JSON.stringify(p.done)===JSON.stringify(receipt.parts)&&stage.sha===sha&&Date.now()<stage.until&&
+      JSON.stringify(p.done)===JSON.stringify(receipt.parts)&&stage.sha===sha&&Date.now()<until&&
       receipt.proof.run===meta.run&&receipt.proof.hash===meta.hash&&
-      meta.sha===sha&&meta.tree===tree&&meta.before===stage.parent&&await tx.get('loading')==='close'&&
+      meta.sha===sha&&meta.tree===tree&&meta.before===stage.parent&&await tx.get('loading')===phase&&
       (await tx.get('profile')).CUT_SHA256===receipt.cut);
     await tx.put('ready',receipt);
     await tx.put('head',sha);

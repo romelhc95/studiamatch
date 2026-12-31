@@ -1,3 +1,4 @@
+import {reconcile} from './reconcile.mjs';
 import {endpoint,ingress,deposit} from './packet.mjs';
 import {Grant} from './grant.mjs';
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
@@ -9,7 +10,10 @@ export class ReleaseLedger extends DurableObject {
     if(info?.retryCount>0)return;
     try{await resume(this.ctx.storage,this.env,fetch,(act,value)=>new Grant(act,value,this.env));}catch{console.error('Entrega detenida. Conciliar el diario.');}
   }
-  async process(){return runRelease(this.ctx.storage,this.env);}
+  async process(){
+    if(this.env.BRANCH==='develop'&&this.env.RECOVER_SHA!==undefined)return reconcile(this.ctx.storage,this.env);
+    return runRelease(this.ctx.storage,this.env);
+  }
   async ready(sha,tree){return ready(this.ctx.storage,this.env,sha,tree);}
 }
 export class Release extends WorkerEntrypoint {
