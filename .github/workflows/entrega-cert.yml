@@ -1,11 +1,16 @@
 name: Artefacto de certificación
 'on':
+  workflow_dispatch:
   push:
     branches: [develop]
 permissions: {}
 jobs:
   build:
-    if: github.repository_id == '1510608913' && github.ref_protected && !github.event.deleted && github.run_attempt == '1'
+    if: >-
+      github.repository == 'romelhc95/studiamatch' && github.repository_id == '1510608913' &&
+      github.repository_owner_id == '18040405' && github.ref == 'refs/heads/develop' &&
+      github.ref_protected && github.run_attempt == '1' && !github.event.repository.fork &&
+      ((github.event_name == 'push' && !github.event.deleted) || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -20,6 +25,13 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '20.20.2'
+      - name: Comprobar entrega manual antes de reconstruir
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          node --input-type=module - "$(git rev-parse HEAD^1)" "$(git rev-parse HEAD^1^{tree})" "$(git rev-parse HEAD^{tree})" <<'JS'
+          import {manual} from './scripts/certificacion/acciones/regenerate.mjs';
+          await manual(process.env,...process.argv.slice(2));
+          JS
       - name: Instalar versiones fijadas sin scripts
         run: |
           for d in web scripts/certificacion/acciones scripts/certificacion/services; do
@@ -53,13 +65,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   deposit:
+    name: deposit-${{ needs.build.outputs.hash }}
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - name: Descargar paquete del intento
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: cut-${{ needs.build.outputs.hash }}
           path: incoming

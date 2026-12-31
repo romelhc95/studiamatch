@@ -17,7 +17,7 @@ export class Release extends WorkerEntrypoint {
   async fetch(request){
     if(request.url!==endpoint)return readGate(request,this.env);
     try{await ingress(request,this.env);return new Response(null,{status:201});}
-    catch{return new Response(null,{status:403});}
+    catch{console.warn('Depósito sin confirmar. Verificar el diario.');return new Response(null,{status:403});}
   }
 }
 export default Release;

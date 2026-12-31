@@ -1,4 +1,5 @@
-import {recovery,merge45,base45,tip45} from './recovery.mjs';
+import {missed} from './regenerate.mjs';
+import {recovery,merge45,tip45,base45,merge48,base48,tree48,tip48} from './recovery.mjs';
 import {Buffer} from 'node:buffer';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import {check,exact,repo,repoId,ownerId,revision,whole,json} from './contrato.mjs';
@@ -30,11 +31,12 @@ export async function unpack(raw){
 async function github(path,read){
   const url='https://api.github.com/repos/'+repo+'/'+path;
   const r=await read(url,{headers:{'User-Agent':'StudiaMatch-Release'},redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(6000)});
+  if(r.status!==200)console.warn('Lectura de procedencia',r.status);
   check(!r.headers.get('link')?.includes('rel="next"'));
   return json(r,262144);
 }
 
-export async function ingress(req,env,jwks=keys,read=fetch){
+export async function ingress(req,env,jwks=keys){
   check(env.BRANCH==='develop'&&env.TARGET==='certification'&&req.url===endpoint&&req.method==='POST'&&
     req.headers.get('content-type')==='application/json'&&!req.headers.has('cookie')&&!req.headers.has('origin'));
   const auth=req.headers.get('authorization'),hash=req.headers.get('x-content-sha256');
@@ -45,7 +47,7 @@ export async function ingress(req,env,jwks=keys,read=fetch){
   check(h.kid&&!h.jku&&!h.jwk&&!h.x5u&&p.aud===audience&&p.exp-p.iat<=600&&p.iat<=Date.now()/1000&&
     p.repository===repo&&p.repository_id===repoId&&p.repository_owner_id===ownerId&&p.repository_owner==='romelhc95'&&
     p.repository_visibility==='public'&&p.ref_type==='branch'&&p.ref===ref&&p.workflow_ref===repo+'/'+workflow+'@'+ref&&
-    revision(p.sha)&&p.sha===p.workflow_sha&&(!p.job_workflow_ref||p.job_workflow_ref===p.workflow_ref)&&(!p.job_workflow_sha||p.job_workflow_sha===p.sha)&&p.event_name==='push'&&
+    revision(p.sha)&&p.sha===p.workflow_sha&&(!p.job_workflow_ref||p.job_workflow_ref===p.workflow_ref)&&(!p.job_workflow_sha||p.job_workflow_sha===p.sha)&&['push','workflow_dispatch'].includes(p.event_name)&&
     p.runner_environment==='github-hosted'&&p.run_attempt==='1'&&whole(p.run_id));
   const parts=[];let size=0;
   for await(const part of req.body){check((size+=part.length)<=cap);parts.push(part);}
@@ -53,18 +55,9 @@ export async function ingress(req,env,jwks=keys,read=fetch){
   check(await digest(raw)===hash);
   const {run,sha,tree,before}=await unpack(raw);
   check(sha===p.sha&&run===p.run_id);
-  const branch=await github('branches/develop',read);
-  check(branch.protected===true&&branch.name==='develop'&&branch.commit.sha===sha);
-  const commit=await github('git/commits/'+sha,read);
-  check(commit.sha===sha&&commit.tree.sha===tree&&commit.parents[0].sha===before);
-  if(before===merge45){
-    const old=await github('git/commits/'+merge45,read);
-    check(old.sha===merge45&&old.tree.sha==='7752c99cdb9cd2b596f19cfddf0b5fffd3790793'&&
-      old.parents.length===2&&old.parents[0].sha===base45&&old.parents[1].sha===tip45);
-  }
-  const file=await github('contents/'+workflow+'?ref='+sha,read);
-  check(file.path===workflow&&file.encoding==='base64'&&await digest(Buffer.from(file.content,'base64'))===env.PIPELINE_SHA256);
-  await env.LEDGER.getByName('delivery').deposit({run,sha,tree,before,hash},raw);
+  // Cuarentena. La propagación de GitHub no decide el acuse del único POST.
+  check(/^[a-f0-9]{64}$/.test(env.PIPELINE_SHA256));
+  await env.LEDGER.getByName('delivery').deposit({run,sha,tree,before,hash,event:p.event_name},raw);
 }
 
 export async function deposit(storage,env,meta,raw){
@@ -73,7 +66,20 @@ export async function deposit(storage,env,meta,raw){
   await storage.transaction(async tx=>{
     const head=await tx.get('head');
     check(meta.sha!==merge45&&!await tx.get('package')&&!await tx.get('pending')&&!await tx.get('staging'));
-    if(meta.before===merge45){
+    if(meta.event==='workflow_dispatch'){
+      const receipt=await tx.get('ready');
+      check(head&&head===receipt?.sha&&receipt.target==='certification'&&receipt.cut===await tx.get('checked')&&
+        receipt.cut===(await tx.get('profile'))?.CUT_SHA256&&/^[a-f0-9]{64}$/.test(receipt.cut));
+      for(const key of ['phase','loading','closing','bytes0'])check(await tx.get(key)===undefined);
+    }
+    if(meta.before===merge48){
+      const previous=await tx.get('ready');
+      check(head===base48&&previous?.sha===head&&previous.target==='certification'&&
+        previous.tree==='4075d849200cdf6c5b8979c68331ea43d454cb56'&&
+        previous.cut===await tx.get('checked')&&previous.cut===(await tx.get('profile'))?.CUT_SHA256&&
+        /^[a-f0-9]{64}$/.test(previous.cut));
+      for(const key of ['phase','loading','closing','bytes0'])check(await tx.get(key)===undefined);
+    }else if(meta.before===merge45){
       check(head===undefined&&recovery(meta.before,env.INITIAL_HEAD));
       for(const k of ['ready','returns','profile','phase','loading','checked','closing','bytes0',
         'receipt-services','receipt-flows','receipt-admin'])check(await tx.get(k)===undefined);
@@ -83,19 +89,50 @@ export async function deposit(storage,env,meta,raw){
   });
 }
 
+// Comprobar contenido inmutable antes de reservar. La promoción vuelve a
+// contrastar revisiones, CI, HEAD y el paquete con el mismo digest.
+export async function provenance(item,pin,read){
+  const get=path=>github(path,read);
+  const file=await github('contents/'+workflow+'?ref='+item.sha,read);
+  check(file.path===workflow&&file.encoding==='base64'&&await digest(Buffer.from(file.content,'base64'))===pin);
+  if(item.proof.event==='workflow_dispatch')await missed(item,get);
+  if(item.before===merge45){
+    const previous=await get('git/commits/'+merge45);
+    check(previous.sha===merge45&&previous.tree.sha==='7752c99cdb9cd2b596f19cfddf0b5fffd3790793'&&
+      previous.parents.length===2&&previous.parents[0].sha===base45&&previous.parents[1].sha===tip45);
+  }
+  if(item.before===merge48){
+    const skipped=await get('git/commits/'+merge48);
+    check(skipped.sha===merge48&&skipped.tree.sha===tree48&&skipped.parents.length===2&&
+      skipped.parents[0].sha===base48&&skipped.parents[1].sha===tip48);
+    const failed=await get('actions/runs/52899401465');
+    check(failed.id===52899401465&&failed.path===workflow&&failed.conclusion==='failure'&&
+      failed.run_attempt===1&&failed.repository.full_name===repo&&failed.head_repository.full_name===repo&&
+      String(failed.repository.id)===repoId&&String(failed.head_repository.id)===repoId&&
+      failed.event==='push'&&failed.head_branch==='develop'&&failed.head_sha===merge48&&failed.status==='completed');
+  }
+}
+
 export async function packet(storage,read){
   const meta=await storage.get('package');
   if(!meta)return null;
   const run=await github('actions/runs/'+meta.run,read);
-  check(String(run.id)===meta.run&&run.run_attempt===1&&run.event==='push'&&run.head_branch==='develop'&&
+  check(String(run.id)===meta.run&&run.run_attempt===1&&['push','workflow_dispatch'].includes(meta.event)&&run.event===meta.event&&run.head_branch==='develop'&&
     run.head_sha===meta.sha&&run.path===workflow&&String(run.repository.id)===repoId&&String(run.head_repository.id)===repoId);
   if(run.status!=='completed')return null;
   check(run.conclusion==='success');
-  const list=await github('actions/runs/'+meta.run+'/artifacts?per_page=100',read);
-  check(list.total_count===1&&list.artifacts.length===1&&list.artifacts[0].expired===false&&
-    list.artifacts[0].name==='cut-'+meta.hash&&list.artifacts[0].workflow_run?.head_sha===meta.sha&&
-    String(list.artifacts[0].workflow_run.id)===meta.run);
-  return stored(storage,meta);
+  // El nombre del trabajo procede del hash que calculó build en otro runner.
+  // Sigue verificable aunque ya no exista el ZIP de transporte.
+  const list=await github('actions/runs/'+meta.run+'/attempts/1/jobs?per_page=100',read);
+  check(list.total_count===2&&list.jobs.length===2&&list.jobs.every(job=>
+    Number.isSafeInteger(job.id)&&job.id>0&&String(job.run_id)===meta.run&&job.head_sha===meta.sha&&
+    job.status==='completed'&&job.conclusion==='success'));
+  const build=list.jobs.find(job=>job.name==='build');
+  const deposit=list.jobs.find(job=>job.name==='deposit-'+meta.hash);
+  check(build&&deposit&&build.id!==deposit.id);
+  const item=await stored(storage,meta);
+  check(['run','sha','tree','before'].every(k=>item[k]===meta[k]));
+  return {...item,proof:{event:meta.event,run:meta.run,hash:meta.hash,build:build.id,deposit:deposit.id}};
 }
 export async function currentHead(read){
   const b=await github('branches/develop',read);

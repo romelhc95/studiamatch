@@ -1,5 +1,5 @@
 import {advance,consistent} from './prepare.mjs';
-import {packet,currentHead} from './packet.mjs';
+import {packet,currentHead,provenance} from './packet.mjs';
 import {latest,receive} from './receiver.mjs';
 import {publisher} from './journal.mjs';
 import {check,revision} from './contrato.mjs';
@@ -20,6 +20,7 @@ export async function runRelease(storage,env,read=fetch){
   if(await storage.get('pending')||await storage.get('staging'))return; // Solo conciliación independiente.
   const cut=env.BRANCH==='develop'?await packet(storage,read):null;
   if(env.BRANCH==='develop'&&!cut)return;
+  if(cut)await provenance(cut,env.PIPELINE_SHA256,read);
   const ledger=publisher(storage,env,cut);
   return latest({BRANCH:env.BRANCH,PUBLISHER:ledger},read);
 }
@@ -30,9 +31,9 @@ export async function ready(storage,env,sha,tree){
   if(receipt?.sha!==sha||receipt.tree!==tree||receipt.target!==env.TARGET||
     await storage.get('head')!==sha||await storage.get('pending'))return false;
   const profile=await storage.get('profile');
-  if(await storage.get('staging')||profile?.CUT_SHA256!==receipt.cut)return false;
+  if(await storage.get('package')||await storage.get('staging')||profile?.CUT_SHA256!==receipt.cut)return false;
   if(!await consistent(env,receipt,profile))return false;
-  return await storage.get('head')===sha&&!await storage.get('pending')&&!await storage.get('staging');
+  return await storage.get('head')===sha&&!await storage.get('pending')&&!await storage.get('staging')&&!await storage.get('package');
 }
 // Solo consulta. Nunca invoca process ni permite elegir un destino.
 export async function readGate(request,env){
