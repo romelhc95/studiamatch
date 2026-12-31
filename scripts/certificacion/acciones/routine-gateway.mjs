@@ -7,10 +7,18 @@ const answer=(v,status)=>Response.json(v,{status,headers:{'cache-control':'no-st
 export async function handle(req,env,jwks=keys,read=fetch){
   try{
     const m=/^https:\/\/(flujos-cert|flujos)\.studiamatch\.com\/(FG[123])\/([1-9]\d?|100|watch)$/.exec(req.url);
-    check(m&&req.method==='POST'&&!req.body&&!req.headers.has('cookie')&&!req.headers.has('origin'));
+    check(m&&req.method==='POST'&&!req.headers.has('cookie')&&!req.headers.has('origin'));
+    // Node envía Content-Length: 0 y workerd puede entregar un stream vacío.
+    const length=req.headers.get('content-length');
+    check(!req.headers.has('transfer-encoding')&&(length===null||length==='0'));
+    if(req.body){
+      check(length==='0');
+      const reader=req.body.getReader();
+      try{check((await reader.read()).done);}finally{reader.releaseLock();}
+    }
     const [,host,station,seq]=m, main=host==='flujos',branch=main?'main':'develop';
     check(env.BRANCH===branch&&revision(env.COMMIT));
-    const ref='refs/heads/'+branch,path=repo+'/.github/workflows/flujos.yml@'+ref;
+    const ref='refs/heads/'+branch,path=repo+'/.github/workflows/'+station.toLowerCase()+'.yml@'+ref;
     const auth=req.headers.get('authorization');
     check(auth?.startsWith('Bearer ')&&auth.length<12288);
     const audience='urn:studiamatch:flows:'+branch+':'+station+':'+seq;
@@ -20,7 +28,7 @@ export async function handle(req,env,jwks=keys,read=fetch){
     check(h.kid&&!h.jku&&!h.jwk&&!h.x5u&&p.aud===audience&&p.exp-p.iat<=600&&p.iat<=Date.now()/1000&&
       p.repository_visibility==='public'&&p.repository===repo&&p.repository_id===repoId&&p.repository_owner_id===ownerId&&p.repository_owner==='romelhc95'&&
       p.ref===ref&&p.ref_type==='branch'&&p.workflow_ref===path&&p.workflow_sha===env.COMMIT&&p.sha===env.COMMIT&&
-      (!p.job_workflow_ref||p.job_workflow_ref===path)&&(!p.job_workflow_sha||p.job_workflow_sha===env.COMMIT)&&
+      (p.job_workflow_ref===undefined||p.job_workflow_ref===path)&&(p.job_workflow_sha===undefined||p.job_workflow_sha===env.COMMIT)&&
       p.runner_environment==='github-hosted'&&p.run_attempt==='1'&&whole(p.run_id)&&whole(p.actor_id)&&
       p.event_name==='workflow_dispatch');
     const effective=await json(await read('https://api.github.com/repos/'+repo+'/branches/'+branch,{

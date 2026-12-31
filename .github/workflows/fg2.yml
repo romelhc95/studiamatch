@@ -1,9 +1,9 @@
-name: Flujos de catálogo
+name: FG2 · Cursos
 'on':
   workflow_dispatch:
 permissions: {}
 concurrency:
-  group: flujos-${{ github.ref }}
+  group: fg2-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   ejecutar:
@@ -23,9 +23,5 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/certificacion/acciones
-      - name: FG1 · Instituciones
-        run: node scripts/certificacion/acciones/trigger.mjs FG1
       - name: FG2 · Cursos
         run: node scripts/certificacion/acciones/trigger.mjs FG2
-      - name: FG3 · Seguimiento
-        run: node scripts/certificacion/acciones/trigger.mjs FG3
