@@ -4,7 +4,9 @@ La instalación 016 de certificación deja vacías las fuentes y las capturas de
 
 ## Iniciar y revisar
 
-En **Actions → Flujos de catálogo**, elegir develop o main y ejecutar. GitHub debe conocer el archivo en la rama predeterminada. El trabajo valida rama protegida, revisión vigente y primer intento. Ejecuta FG1, FG2 y FG3 en orden con un resumen por paso. Solo acepta inicio manual. No se usa una etiqueta.
+En **Actions**, elegir **FG1 · Instituciones**, **FG2 · Cursos** o **FG3 · Seguimiento**, seleccionar la rama protegida develop o main y ejecutar. Cada estación tiene su propio historial y grupo de concurrencia por rama. Un fallo de FG1 no dispara ni cancela FG2 o FG3. Antes de continuar, consultar los recibos de cualquier operación incierta. Se conservan las reservas y la coordinación de ventanas del servicio.
+
+GitHub registra los tres workflows y ofrece sus botones desde `develop`, la rama predeterminada actual. Para ejecutar una estación en una rama, el archivo correspondiente debe existir en esa rama y su pasarela debe estar desplegada con la revisión vigente. La promoción a `main` es posterior. La pasarela acepta únicamente el flujo manual de la estación elegida (`fg1.yml`, `fg2.yml` o `fg3.yml`), la revisión vigente y el primer intento. El flujo conjunto anterior deja de ser válido. No se añaden relojes en Actions.
 
 En **Administración → Horarios**, elegir **Ejecutar ahora** en la tarjeta de una estación. Requiere sesión vigente, MFA, rol Admin, cuota y una vista vigente de un uso. El aviso confirma la solicitud, no la captura. El despertador recoge la solicitud en su siguiente minuto. Caduca en cinco minutos. Actualizar para consultar las últimas diez ejecuciones de cada estación. Cada una muestra la hora de Lima, motivos de inicio, estado, duración y detalle de capturas. Una ejecución sin fuentes elegibles figura como **Sin capturas** y sustituye el resultado anterior. Un error HTTP conserva su código. La duración de una ejecución abierta corresponde al tiempo transcurrido hasta la consulta.
 

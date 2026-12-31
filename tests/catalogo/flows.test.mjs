@@ -9,12 +9,18 @@ import {due,perform} from '../../scripts/certificacion/acciones/routine.mjs';
 import {repo,repoId,ownerId} from '../../scripts/certificacion/acciones/contrato.mjs';
 
 test('Actions manual en ambos, sin reloj duplicado ni etiquetas',()=>{
-  const wf=readFileSync('.github/workflows/flujos.yml','utf8');
   assert.ok(!existsSync('.github/workflows/piloto-014.yml'));
-  assert.match(wf,/develop.*workflow_dispatch/);
-  assert.match(wf,/main.*workflow_dispatch/);
-  assert.doesNotMatch(wf,/schedule:|secrets\.|environment:|tags:|inputs:|self-hosted/);
-  assert.deepEqual(wf.match(/trigger.mjs FG\d/g),['trigger.mjs FG1','trigger.mjs FG2','trigger.mjs FG3']);
+  assert.ok(!existsSync('.github/workflows/flujos.yml'));
+  for(const station of ['FG1','FG2','FG3']){
+    const file=station.toLowerCase();
+    const wf=readFileSync('.github/workflows/'+file+'.yml','utf8');
+    assert.match(wf,/develop.*workflow_dispatch/);
+    assert.match(wf,/main.*workflow_dispatch/);
+    assert.match(wf,/'on':\n  workflow_dispatch:\npermissions: {}/);
+    assert.ok(wf.includes('group: '+file+'-${{ github.ref }}'));
+    assert.doesNotMatch(wf,/schedule:|secrets\.|environment:|tags:|inputs:|self-hosted/);
+    assert.deepEqual(wf.match(/trigger\.mjs FG\d/g),['trigger.mjs '+station]);
+  }
 });
 test('Hora de Lima, domingo final, año bisiesto, cambios de mes, pausa y calendario editado',()=>{
   const slot=(t,k='FG1',row)=>due(new Date(t+'Z'),k,row);
@@ -47,21 +53,34 @@ test('OIDC sintético de main aislado, rama y SHA exactos, sin segunda ejecució
   const env={BRANCH:'main',COMMIT:sha,PUBLIC_ORIGINS:'["https://escuela.invalid"]',PUBLIC_SOURCE:{},PRODUCTION:{
     step({project,nonce,op,args}){assert.equal(op,'take');assert.equal(args.slot,null);calls++;return {project,nonce,value:null};}
   }};
-  async function send(change={},other={}){
-    const token=await new SignJWT({ref,sha,ref_type:'branch',workflow_ref:repo+'/.github/workflows/flujos.yml@'+ref,
+  async function send(change={},other={},headers={},body){
+    const token=await new SignJWT({ref,sha,ref_type:'branch',workflow_ref:repo+'/.github/workflows/fg2.yml@'+ref,
       workflow_sha:sha,repository:repo,repository_id:repoId,repository_owner_id:ownerId,repository_owner:'romelhc95',
       event_name:'workflow_dispatch',repository_visibility:'public',runner_environment:'github-hosted',run_id:'15',run_attempt:'1',actor_id:'4',
       aud:'urn:studiamatch:flows:main:FG2:1',iss:'https://token.actions.githubusercontent.com',
       sub:'repo:romelhc95@'+ownerId+'/studiamatch@'+repoId+':ref:'+ref,iat:now,nbf:now,exp:now+100,jti:'ensayo',...change})
       .setProtectedHeader({kid:'prueba',alg:'RS256'}).sign(privateKey);
-    return handle(new Request('https://flujos.studiamatch.com/FG2/1',{method:'POST',headers:{authorization:'Bearer '+token}}),
+    return handle(new Request('https://flujos.studiamatch.com/FG2/1',{method:'POST',headers:{authorization:'Bearer '+token,...headers},body}),
       {...env,...other},jwks,async()=>Response.json({name:'main',protected:true,commit:{sha}}));
   }
   assert.equal((await send()).status,200);
+  const zero={'content-length':'0'};
+  assert.equal((await send({},{},zero,'')).status,200);
+  for(const [headers,body] of [[zero,'x'],[{},'x'],[{'content-length':'1'}],
+    [{...zero,'transfer-encoding':'chunked'},''],[{...zero,origin:'null'},''],[{...zero,cookie:'a=b'},'']])
+    assert.equal((await send({},{},headers,body)).status,403);
+  assert.equal((await send({sha:'b'.repeat(40)},{},zero,'')).status,403);
   for(const bad of [{event_name:'schedule'},{run_attempt:'2'},{ref:'refs/heads/develop'},{sha:'b'.repeat(40)},{repository_id:'9'}])
     assert.equal((await send(bad)).status,403);
   assert.equal((await send({},{CERT_SERVICE:'routine'})).status,403);
-  assert.equal(calls,1);
+  const workflow=name=>repo+'/.github/workflows/'+name+'.yml@'+ref;
+  assert.equal((await send({job_workflow_ref:workflow('fg2'),job_workflow_sha:sha})).status,200);
+  for(const name of ['fg1','fg3','flujos','FG2']){
+    assert.equal((await send({workflow_ref:workflow(name)})).status,403);
+    assert.equal((await send({job_workflow_ref:workflow(name)})).status,403);
+  }
+  assert.equal((await send({job_workflow_ref:''})).status,403);
+  assert.equal(calls,3);
 });
 
 test('Promoción por cambio tras merge revisado. Sin efectos cruzados ni repetición ante corte',async()=>{
