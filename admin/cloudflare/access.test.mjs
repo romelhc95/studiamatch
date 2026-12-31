@@ -662,3 +662,37 @@ test('un puerto mal configurado no habilita el almacenamiento local de respaldo'
   check(await get(f.server({ sessionPort: {} })), 503);
   assert.equal(f.rows.size, 0);
 });
+
+test('018 · la vista privada usa la ficha completa sin ofrecer publicación ni pasar el motivo al renderer', async () => {
+  const {formPage}=await import('./access-forms.mjs');
+  const description_long='Descripción '.repeat(80)+'fin';
+  const display={description_long,institution_name:'Institución',name:'Análisis',mode:'Virtual',
+    duration:'4 horas',category:'Datos',start_date:'2080-01-01',price_pen:null,price_status:'consultar'};
+  const capture={display,fields:display,institution:display.institution_name,category:'Datos',
+    source:'https://ejemplo.invalid/ficha',start:display.start_date,author:'Editor',reason:'Comprobación interna',preview:true};
+  const result=await formPage('logout','logout','admin','Ensayo',undefined,false,
+    {memberRole:'admin',capture,csrf:'vista'},false,(data,controls)=>{
+      assert.equal(data.description_long,description_long);
+      assert.equal(data.reason,undefined);
+      assert.match(controls,/Fuente original/);
+      assert.match(controls,/Comprobación interna/);
+      assert.doesNotMatch(controls,/value="(?:publish|withdraw|capture-save)"/);
+      return new Response(controls);
+    });
+  assert.ok((await result.text()).includes(description_long));
+});
+
+test('018 · en solo lectura el historial separa la captura nueva de sus correcciones',async()=>{
+  const {formPage}=await import('./access-forms.mjs');
+  const source='https://ejemplo.invalid/curso';
+  const capture={preview:true,changed:true,institution:'Ejemplo',fields:{name:'Captura reciente'},source,
+    history:[2,1].map(version=>({version,edition:'2',start:'2080-01-01',source,author:'Editor de prueba',
+      date:'2026-12-31',role:'admin',reason:'Revisión '+version,changes:{name:{before:'A & B',after:'Corrección '+version}}}))};
+  const html=await formPage('logout','csrf','admin','Ensayo',undefined,false,{memberRole:'admin',capture,csrf:'vista'}).text();
+  assert.match(html,/Revisa la nueva evidencia/);
+  assert.match(html,/Historial de correcciones[\s\S]*Revisión 2[\s\S]*Después · Corrección 2[\s\S]*Versión 1/);
+  assert.match(html,/Editor de prueba · admin · 2026-12-31/);
+  assert.match(html,/Antes · A &amp; B/);
+  assert.match(html,/Nombre<\/strong> · Captura reciente/);
+  assert.doesNotMatch(html,/value="(?:publish|capture-save)"/);
+});

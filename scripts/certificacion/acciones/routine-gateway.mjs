@@ -21,7 +21,7 @@ export async function handle(req,env,jwks=keys,read=fetch){
     const ref='refs/heads/'+branch,path=repo+'/.github/workflows/'+station.toLowerCase()+'.yml@'+ref;
     const auth=req.headers.get('authorization');
     check(auth?.startsWith('Bearer ')&&auth.length<12288);
-    const audience='urn:studiamatch:flows:'+branch+':'+station+':'+seq;
+    const audience='urn:studiamatch:flows:'+(main?'main':'develop:v2')+':'+station+':'+seq;
     const {payload:p,protectedHeader:h}=await jwtVerify(auth.slice(7),jwks,{issuer,audience,
       subject:'repo:romelhc95@'+ownerId+'/studiamatch@'+repoId+':ref:'+ref,algorithms:['RS256'],
       requiredClaims:['exp','nbf','iat','jti'],maxTokenAge:60});
@@ -31,9 +31,11 @@ export async function handle(req,env,jwks=keys,read=fetch){
       (p.job_workflow_ref===undefined||p.job_workflow_ref===path)&&(p.job_workflow_sha===undefined||p.job_workflow_sha===env.COMMIT)&&
       p.runner_environment==='github-hosted'&&p.run_attempt==='1'&&whole(p.run_id)&&whole(p.actor_id)&&
       p.event_name==='workflow_dispatch');
-    const effective=await json(await read('https://api.github.com/repos/'+repo+'/branches/'+branch,{
-      headers:{'User-Agent':'StudiaMatch-flows'},redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(4000)}),131072);
-    check(effective.name===branch&&effective.protected===true&&effective.commit?.sha===env.COMMIT);
+    if(main){
+      const effective=await json(await read('https://api.github.com/repos/'+repo+'/branches/'+branch,{
+        headers:{'User-Agent':'StudiaMatch-flows'},redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.timeout(4000)}),131072);
+      check(effective.name===branch&&effective.protected===true&&effective.commit?.sha===env.COMMIT);
+    }
     const db=store(env);
     if(seq==='watch'){
       const state=await db.step('watch',{station,run:p.run_id,slot:null});

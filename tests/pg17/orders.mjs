@@ -30,12 +30,62 @@ export async function testOrders(sha,actor,witness){
   query(`BEGIN; SET LOCAL sm.expected_target='${query(witness)}';
     SET LOCAL sm.owner_request='${JSON.stringify({subject:actor,workName:'Perfil Sintético'})}';
     ${identifyOwnerSQL} COMMIT;`);
-  const {signed}=signedPanel(fixture,sha,()=>({actor,verified:Math.floor(Date.now()/1000),expected:'admin'}));
+  let expectedRole='admin';
+  const {signed}=signedPanel(fixture,sha,()=>({actor,verified:Math.floor(Date.now()/1000),expected:expectedRole}));
   const panel=(args,level)=>{
     const [body,signature]=signed('manage',args,level);
     return JSON.parse(rpc('panel','SELECT catalogo_privado.panel_command('+literal(body)+','+literal(signature)+');'));
   };
   const serviceStep=await (await import("./routine.mjs")).routineBank(fixture,name=>{database=name;},witness,query);
+  // El canal se limita al socket de la copia desechable. Ambas firmas y el control MFA son reales.
+  database='sources_lab';
+  {
+    const {panelPort}=await import('../../scripts/certificacion/ports.mjs');
+    const {project,version}=await import('../../scripts/certificacion/services/https.mjs');
+    const {panelResult}=await import('../../admin/cloudflare/panel.mjs');
+    const {readQueue}=await import('../compiled/queue.js');
+    const {createHmac}=await import('node:crypto');
+    const channel=fixture("SELECT pg_get_functiondef('catalogo_privado.https_channel()'::regprocedure)");
+    const socket=channel.replace("db='postgres' AND tls","db='sources_lab' AND inet_server_addr() IS NULL");
+    assert.notEqual(channel,socket);
+    const session=uuid(),sessionProof=sha(session),target=fixture(witness),key=randomBytes(32);
+    const port=panelPort({project,version,query(statement,args){
+      assert.equal(statement,'SELECT catalogo_privado.panel_command($1,$2) AS value');
+      const iat=Math.floor(Date.now()/1000);
+      const claims={role:'authenticated',sub:actor,session_id:session,aal:'aal2',aud:'authenticated',
+        iss:'https://'+project+'.supabase.co/auth/v1',exp:iat+60,amr:[{method:'totp',timestamp:iat}]};
+      const body=JSON.stringify({version,scope:'panel',op:'panel_command',args,nonce:uuid(),target,iat,session:sessionProof});
+      const signature=createHmac('sha256',key).update('sm-https-008-v1\n'+body).digest('hex');
+      const value=JSON.parse(fixture(`BEGIN; ${socket};
+        UPDATE admin_privado.https_keys SET k=decode('${key.toString('hex')}','hex') WHERE scope='panel';
+        SET LOCAL SESSION AUTHORIZATION authenticator; SET LOCAL ROLE authenticated;
+        SET LOCAL request.method='POST'; SET LOCAL request.path='/rpc/sm_panel';
+        SET LOCAL request.headers='{}';SET LOCAL request.jwt.claims='${JSON.stringify(claims)}';
+        SELECT public.sm_panel(${literal(body)},${literal(signature)}); ROLLBACK;`)).value;
+      return {rows:[{value}]};
+    }});
+    const read=async(op,args)=>panelResult(op,args,await port.command(...signed(op,args,'aal2',sessionProof)));
+    const page=await readQueue(read,{});
+    assert.equal(page.view.total,3);
+    assert.equal(page.view.readings,3);
+    assert.ok(page.view.items.every(x=>x.capture.private&&!x.capture.editable));
+    const pending=await readQueue(read,{previous:page.state,form:new URLSearchParams({
+      move:'filter',institution:'',quality:'',editorial:'pending_review'})});
+    assert.equal(pending.view.total,1);
+    const capture=page.state.pages[0].ids[0];
+    const prior=signed('admin_get_course_queue_facets',{capture},'aal2',sessionProof);
+    // Solo en el clon descartable de fuentes, después de probar la lectura Admin.
+    fixture("UPDATE admin_privado.memberships SET active=false WHERE user_id="+literal(actor));
+    await assert.rejects(port.command(...prior));
+    fixture("UPDATE admin_privado.memberships SET role='user',active=true,generation=gen_random_uuid() WHERE user_id="+literal(actor));
+    expectedRole='user';
+    assert.equal((await read('admin_get_course_queue_facets',{capture}))[0].analysis,null);
+    assert.equal((await readQueue(read,{})).view.total,0);
+    await assert.rejects(read('admin_update_course',{p_course_id:capture,p_manual_overrides:{capture,name:'Ensayo'},p_version:0,p_reason:'Cambio privado'}));
+    expectedRole='admin';
+    console.log('018 suspensión y aislamiento de capturas privadas frente a user');
+    console.log('018 Panel y sm_panel PG17, tres capturas privadas y una pendiente');
+  }
   // Calendario con MFA sintética en la copia independiente del servicio.
   database='routine_lab';
   const schedule=()=>panel({action:'overview'}).flows.find(x=>x.station==='FG1');

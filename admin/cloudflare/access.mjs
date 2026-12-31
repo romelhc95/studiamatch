@@ -74,6 +74,11 @@ async function parseForm(request, expected, missingCookie = false, panel = false
   }
   const form = new URLSearchParams(text + decoder.decode());
   if(panel)expected=controlFields(form.get('move'),form)??expected;
+  if (panel && ['capture-older','capture-newer'].includes(form.get('move'))) expected=['view','move'];
+  if (panel && ['capture-save','capture-preview','capture-back'].includes(form.get('move'))) {
+    expected=['view','move'];
+    if(form.get('move')!=='capture-back'||form.has('reason'))expected.push('reason','name','mode','duration','description_long');
+  }
   if (panel && form.get('move') === 'save') expected = ['view', 'move', 'reason', ...draftKeys];
   if (panel && ['publish','withdraw'].includes(form.get('move'))) expected = ['view', 'move', 'reason'];
   if (missingCookie && expected === fields.login && form.has('deadline')) expected = [...expected, 'deadline'];
@@ -405,7 +410,7 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
         if (queue === null && form && ['publish','withdraw'].includes(form.get('move'))) {
           return formPage('logout', await hash('logout:' + session), role, label, undefined, false, null, 'decision');
         }
-        if (queue === null && form?.get('move') === 'save') {
+        if (queue === null && ['save','capture-save'].includes(form?.get('move'))) {
           return formPage('logout', await hash('logout:' + session), role, label, undefined, false, null, true);
         }
         return formPage('logout', await hash('logout:' + session), role, label, undefined, false, queue, false, privateDetail);

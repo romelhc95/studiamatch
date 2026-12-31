@@ -317,7 +317,10 @@ async function concurrent(left,right) {
     assert.ok(firstPid>0 && secondPid>0 && firstPid!==secondPid);
     x.pg.stdin.write(operation(left)+"\nSELECT 'preparada';\n");
     assert.equal(await x.line(),'preparada');
+    // Esperar el vaciado del contrato completo antes de sondear con execFileSync.
+    const flushed=once(y.pg.stdin,'finish');
     y.pg.stdin.end(operation(right)+'COMMIT;\n');
+    await flushed;
     const start=performance.now();
     while (fixture(`SELECT ${firstPid}=ANY(pg_blocking_pids(${secondPid}))`)!=='t') {
       assert.ok(performance.now()-start<1500,'Sin contención verificable');

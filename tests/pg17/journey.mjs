@@ -89,8 +89,8 @@ export function signedPanel(fixture,sha,session){
       SELECT coalesce(public.admin_signed_rpc('admin_current_user_role','{}','{}'),'null');COMMIT;`),aal==='aal2'?expected:'null');
     return sha(message);
   }
-  const signed=(operation,args,level)=>{
-    const body=JSON.stringify({project,actor:session().actor,keyId:'lab',id:randomUUID(),roleProof:authorize(level),operation,args});
+  const signed=(operation,args,level,sessionProof)=>{
+    const body=JSON.stringify({project,sessionProof,actor:session().actor,keyId:'lab',id:randomUUID(),roleProof:authorize(level),operation,args});
     return [body,sign('studiamatch-panel-v1\n'+body)];
   };
   return {authorize,signed};

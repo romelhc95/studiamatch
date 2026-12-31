@@ -86,7 +86,8 @@ jobs:
           test "$(grep -Fxc '016 PG17 transición exacta y rollback' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '017 PG17 desde 016 sin altas y con retorno' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '017 FG1 3 conocidas y 1 sintética, FG2 tres turnos, FG3 privado dos, sin publicación' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
-          test "$(grep -Fxc '017 metadatos firmados, inventario exacto, sin uso de negocio ni escritura' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '018 metadatos firmados, inventario exacto, sin uso de negocio ni escritura' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '018 Panel y sm_panel PG17, tres capturas privadas y una pendiente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 servicio sin órdenes, descubrimiento, calidad, fecha, gracia, retirada y pausa' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 botón manual durante pausa, reserva única y calendario independiente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '016 condición de baja 259199 f, 259200 f, 259201 t' "$RUNNER_TEMP/catalogo-pg17.log")" = 1

@@ -12,6 +12,9 @@ type Page = { ids: string[]; end: Cursor; more: boolean };
 type Filters = { editorial: string; quality: string; institution: string };
 type Navigation = {
   institutions: Institution[];
+  catalog?: boolean;
+  captures?: string[];
+  editingCapture?: { job:string; version:number; before?:number };
   issues?: {label:string;source:string}[];
   filters: Filters;
   pages: Page[];
@@ -126,9 +129,63 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
   let recovered = false;
   let expected: number | undefined;
   let institutions = previous?.institutions;
+
   if (form) {
     check(previous);
     const action = form.get('move')!;
+    if(action==='capture-back') {
+      check(previous.editingCapture);
+      filters=previous.filters;
+      pages=previous.pages.slice(0,-1);
+      expected=previous.total;
+      recovered=previous.recovered;
+    } else {
+    if(/^capture:(0|[1-9][0-9]?)$/.test(action)||['capture-save','capture-preview','capture-older','capture-newer'].includes(action)){
+      const open=action.startsWith('capture:');
+      const job=open?previous.captures?.[Number(action.slice(8))]:previous.editingCapture?.job;
+      check(job && save);
+      const prior=previous.editingCapture;
+      const older=action==='capture-older',newer=action==='capture-newer';
+      const before=older ? (prior?.before??((prior?.version??0)+1))-5 :
+        newer ? (prior?.before??0)+5 : undefined;
+      if(before!==undefined)check(prior && before>1 && before<=prior.version+1 && (!newer||prior.before));
+      const load=async()=>{
+        const rows=row(await read('admin_get_course_queue_facets',{capture:job,before})).analysis;
+        check(Array.isArray(rows));
+        const item=rows.find(x=>x.job===job);
+        check(typeof item?.editable==='boolean'&&text(item.course)&&count(item.version));
+        return item;
+      };
+      let item=await load();
+      check(open||item.version===previous.editingCapture?.version);
+      let message='';
+      if(action==='capture-save'){
+        check(item.editable);
+        const changes:Record<string,string>={capture:job};
+        for(const key of ['name','mode','duration','description_long']){
+          const value=form.get(key)?.trim()??'';
+          if(value!==(item.fields[key]??'').trim())changes[key]=value;
+        }
+        const reason=form.get('reason')?.trim()??'';
+        if(reason.length<8||reason.length>500||Object.keys(changes).length===1||
+          Object.entries(changes).some(([k,v])=>!v.trim()||v.length>(k==='description_long'?10000:500)||/[<>@\x00-\x1f]/.test(v))){
+          message='Cambia un campo sin dejarlo vacío e indica un motivo de 8 a 500 caracteres.';
+        }else{
+          const reply=await save({p_course_id:item.course,p_version:item.version,p_manual_overrides:changes,p_reason:reason});
+          check(Array.isArray(reply)&&reply[0]?.committed===true&&reply[0].version===item.version+1);
+          item=await load();check(item.version===reply[0].version);
+          message='Borrador privado guardado.';
+        }
+      }
+      const {fields,institution,source,category,start,author,reason,editable}=item;
+      const display={...fields,institution_name:institution,category,start_date:start,
+        price_pen:item.price_pen,price_status:item.price_status,course_type:'course',
+        seniority_level:null,brochure_url:null};
+      return {state:{...previous,editingCapture:{job,version:item.version,before}},
+        view:{capture:{fields,institution,source,category,start,author,reason,message,display,
+        history:item.history,changed:item.changed,older:item.history.at(-1)?.version>1,
+        newer:before!==undefined && before<=item.version,preview:older||newer||!editable||action==='capture-preview'}}};
+    }
     if (previous.choices && action !== 'list') {
       check(save && decisions && /^edition:(0|[1-9][0-9]?)$/.test(action));
       const decision = previous.choices[Number(action.slice(8))];
@@ -185,7 +242,7 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       if (!changed && action !== 'filter') {
         if (action.includes(':')) {
           const course = previous.pages.at(-1)?.ids[Number(action.split(':')[1])];
-          check(course);
+          check(course && !previous.captures?.[Number(action.split(':')[1])]);
           if (action.startsWith('history:')) return auditPage(read, previous, course, []);
           check(save);
           if (action.startsWith('retire:')) {
@@ -202,10 +259,15 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       }
     }
   }
+
+  }
   let issues=previous?.issues;
+  let catalog=previous?.catalog;
   if (!institutions) {
     const result=await read('admin_get_course_queue_facets', {});
-    institutions=facets(result);
+    institutions ??= facets(result);
+    catalog=Array.isArray(row(result).analysis);
+    if(catalog && !previous) filters.editorial='';
     const reasons=new Map([['identity','identidad de la ficha'],['date','fecha de inicio'],['schedule','horario'],
       ['classification','categoría'],['evidence','evidencia de origen'],['mode','modalidad']]);
     const entries=row(result).issues ?? [];
@@ -218,6 +280,7 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       return {label:title+' · Revisa '+reasons.get(item.reason),source:item.source};
     });
   }
+  check(institutions);
   const args = {
     p_editorial_status: filters.editorial || null, p_quality_status: filters.quality || null,
     p_institution_slug: filters.institution ? institutions[Number(filters.institution)].slug : null,
@@ -228,17 +291,22 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       p_first: size, p_after_cursor: last ? JSON.stringify({ id: last.id, updated_at: last.time }) : null, ...args,
     });
     const page = validatePage(data, pages, false);
+    const captures:string[]=[];
     const items = page.items.map(item => {
+      const c=item.capture;
+      if(c!=null) check(catalog && count(c.readings) && c.readings>0 && typeof c.source==='string' && c.source.length<=2048 &&
+        Array.isArray(c.gaps) && c.gaps.every(text) && typeof c.editable==='boolean' && typeof c.private==='boolean');
+      captures.push(c ? item.course_id : '');
       check(text(item.course_name) && text(item.institution_name) && editorial.includes(item.editorial_status)
         && quality.includes(item.quality_status) && (!args.p_editorial_status || item.editorial_status === args.p_editorial_status)
         && (!args.p_quality_status || item.quality_status === args.p_quality_status)
         && (!args.p_institution_slug || item.institution_slug === args.p_institution_slug)
         && institutions.some(i => i.slug === item.institution_slug && i.name === item.institution_name));
-      return { name: item.course_name, institution: item.institution_name,
+      return { ...(c ? {capture:c} : {}), name: item.course_name, institution: item.institution_name,
         editorial: item.editorial_status, quality: item.quality_status };
     });
-    const { total } = row(await read('admin_count_course_queue_filtered', args));
-    check(count(total));
+    const { total,readings } = row(await read('admin_count_course_queue_filtered', args));
+    check(count(total) && (!catalog || count(readings)));
     const offset = pages.length * size;
     const more = page.pages.at(-1)?.more ?? false;
     if ((expected !== undefined && expected !== total) || (last && !items.length)
@@ -252,8 +320,8 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       continue;
     }
     return {
-      state: { institutions, issues, filters, pages: page.pages, total, recovered },
-      view: { items, issues, filters, notice, canDraft: !!save, canDecide: !!save && !!decisions, institutions: institutions.map(i => i.name), total, more,
+      state: { institutions, issues, ...(catalog ? {catalog,captures} : {}), filters, pages: page.pages, total, recovered },
+      view: { items, issues, ...(catalog ? {catalog,readings} : {}), filters, notice, canDraft: !!save, canDecide: !!save && !!decisions, institutions: institutions.map(i => i.name), total, more,
         number: pages.length + 1, restarted: recovered && expected === undefined },
     };
   }
