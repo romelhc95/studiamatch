@@ -1,3 +1,4 @@
+import {gap51} from './recovery.mjs';
 import {check,json,repo,repoId,revision,whole} from './contrato.mjs';
 import {merge48,base48} from './recovery.mjs';
 import {verified} from './receiver.mjs';
@@ -33,7 +34,7 @@ export async function missed({sha,run},get){
     check(build.conclusion==='success'&&deposit.conclusion==='failure');
     const post=deposit.steps.filter(s=>s.name===step);
     check(post.length===1&&post[0].conclusion==='skipped'&&
-      deposit.steps.some(s=>s.name==='Descargar paquete del intento'&&s.conclusion==='failure'&&s.number<post[0].number));
+      deposit.steps.some(s=>['Descargar paquete del intento','Obtener identidad sin enviar'].includes(s.name)&&s.conclusion==='failure'&&s.number<post[0].number));
   }
 }
 
@@ -52,8 +53,8 @@ export async function manual(env,parent,parentTree,tree,read=fetch){
   };
   await missed({sha,run},get);
   const ci=await get('actions/workflows/catalogo.yml/runs?event=push&status=success&per_page=1&branch=develop');
-  const prior=parent===merge48?base48:parent;
-  const priorTree=parent===merge48?'4075d849200cdf6c5b8979c68331ea43d454cb56':parentTree;
+  const prior=parent===gap51.merge?gap51.base:parent===merge48?base48:parent;
+  const priorTree=parent===gap51.merge?gap51.baseTree:parent===merge48?'4075d849200cdf6c5b8979c68331ea43d454cb56':parentTree;
   const cut=await verified(String(ci.workflow_runs[0].id),{BRANCH:'develop'},read,prior);
   check(cut.sha===sha&&cut.commit.tree.sha===tree&&cut.commit.parents[0].sha===parent&&cut.before===prior&&
     cut.commit.parents.length===2&&cut.commit.parents[1].sha===cut.pr.head.sha&&
