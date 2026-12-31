@@ -35,7 +35,7 @@ export async function advance(storage,env,readHead,promote,grant){
     return next;
   });
   if(!phase)return;
-  const {run,until,parent,...release}=await storage.get('staging');
+  const {run,until,parent,proof,...release}=await storage.get('staging');
   check(Date.now()<until&&env.BRANCH==='develop'&&env.TARGET==='certification');
   if(phase==='close')return close(storage,env,release,readHead);
   if(phase==='promote')return promote(run);
@@ -93,6 +93,7 @@ async function close(storage,env,release,readHead){
     const p=await tx.get('pending'),meta=await tx.get('package'),stage=await tx.get('staging');
     check(((await tx.get('head'))??env.INITIAL_HEAD)===before&&p?.sha===sha&&p.tree===tree&&p.sent===null&&
       JSON.stringify(p.done)===JSON.stringify(receipt.parts)&&stage.sha===sha&&Date.now()<stage.until&&
+      receipt.proof.run===meta.run&&receipt.proof.hash===meta.hash&&
       meta.sha===sha&&meta.tree===tree&&meta.before===stage.parent&&await tx.get('loading')==='close'&&
       (await tx.get('profile')).CUT_SHA256===receipt.cut);
     await tx.put('ready',receipt);

@@ -28,7 +28,7 @@ export function publisher(storage,env,packet,resuming=false,grant){
       if(!resuming){
         await storage.transaction(async tx=>{
           check(!await tx.get('staging')&&!await tx.get('pending')&&await prior(tx)===release.before);
-          await tx.put('staging',{...release,run,parent,until:Date.now()+135000});
+          await tx.put('staging',{...release,run,parent,proof:packet.proof,until:Date.now()+135000});
           await tx.delete('checked');
           for(const k of parts.slice(1))await tx.delete('receipt-'+k);
         });
@@ -36,7 +36,8 @@ export function publisher(storage,env,packet,resuming=false,grant){
         return false;
       }
       const stage=await storage.get('staging'),profile=await storage.get('profile');
-      check(stage.run===run&&stage.parent===parent&&stage.sha===release.sha&&Date.now()<stage.until&&
+      check(packet.proof&&JSON.stringify(stage.proof)===JSON.stringify(packet.proof)&&
+        stage.run===run&&stage.parent===parent&&stage.sha===release.sha&&Date.now()<stage.until&&
         profile.CUT_SHA256===await storage.get('checked')&&await storage.get('loading')==='promote');
       prepared={...release,until:stage.until,cut:profile.CUT_SHA256,profile};
     },
@@ -82,7 +83,7 @@ export function publisher(storage,env,packet,resuming=false,grant){
       check(revision(before)&&revision(sha)&&revision(tree)&&Array.isArray(parts));
       if(target==='certification'){
         check(prepared?.sha===sha&&prepared.tree===tree&&prepared.before===before&&parts.includes('flows'));
-        await storage.put('closing',{sha,tree,target,parts,cut:prepared.cut});
+        await storage.put('closing',{sha,tree,target,parts,proof:packet.proof,cut:prepared.cut});
         return queue(storage,'close');
       }
       await storage.transaction(async tx=>{

@@ -1,4 +1,4 @@
-import {recovery,merge45,tip45} from './recovery.mjs';
+import {recovery,merge45,tip45,merge48,tip48,base48} from './recovery.mjs';
 import {components,promote} from './promotion.mjs';
 import {check,repo,repoId,whole,revision,json} from './contrato.mjs';
 
@@ -13,17 +13,19 @@ export async function verified(runId,env,read=fetch,prior){
       headers:{'User-Agent':'StudiaMatch-Release',Accept:'application/vnd.github+json'},
       signal:AbortSignal.timeout(6000),redirect:'error',credentials:'omit',cache:'no-store'});
     check(!res.headers.get('link')?.includes('rel="next"'));
+    if(res.status!==200)console.warn('Lectura de revisión',res.status);
     return json(res,2097152);
   }
-  async function head(branch){
+  async function head(branch,shaExpected){
     const r=await get('branches/'+branch);
+    if(shaExpected&&r.commit?.sha!==undefined&&r.commit.sha!==shaExpected)console.warn("HEAD distinto del corte");
     check(r.protected===true&&r.name===env.BRANCH&&revision(r.commit.sha));
     return r.commit.sha;
   }
   const r=await get('actions/runs/'+runId);
   check(String(r.id)===runId&&String(r.repository.id)===repoId&&r.repository.full_name===repo&&
     r.head_repository.full_name===repo&&r.path==='.github/workflows/catalogo.yml'&&r.head_branch===env.BRANCH&&
-    r.status==='completed'&&r.conclusion==='success'&&r.event==='push'&&r.head_sha===await head(env.BRANCH));
+    r.status==='completed'&&r.conclusion==='success'&&r.event==='push'&&r.head_sha===await head(env.BRANCH,r.head_sha));
   const sha=r.head_sha;
   async function reviewed(sha,number){
     const pr=await get('pulls/'+number);
@@ -51,6 +53,20 @@ export async function verified(runId,env,read=fetch,prior){
   const before=commit.parents[0].sha;
   check(revision(commit.tree.sha)&&revision(before)&&sha!==before);
   const current={commit,before,...await reviewed(sha,prs[0].number)};
+  if(target==='certification'&&before===merge48&&prior!==before){
+    const {pr}=current;
+    check(prior===base48&&pr.number>48&&pr.head.repo.full_name===repo&&pr.base.sha===merge48&&
+      commit.parents.length===2&&commit.parents[1].sha===pr.head.sha&&r.run_attempt===1);
+    const ci=await get('actions/runs/52899401500');
+    check(ci.id===52899401500&&ci.path===r.path&&ci.conclusion==='success'&&ci.run_attempt===1&&
+      ci.repository.full_name===repo&&ci.head_repository.full_name===repo&&String(ci.repository.id)===repoId&&
+      String(ci.head_repository.id)===repoId&&ci.event==='push'&&ci.head_branch==='develop'&&
+      ci.head_sha===merge48&&ci.status==='completed');
+    const old=await reviewed(merge48,48);
+    check(old.pr.head.sha===tip48&&old.pr.head.repo.full_name===repo&&old.pr.base.sha===base48&&
+      old.files.some(f=>f.filename==='scripts/certificacion/acciones/routine-gateway.mjs'));
+    return {target,sha,commit,before:prior,files:old.files.concat(current.files),pr,r,head};
+  }
   if(target==='certification'&&before===merge45){
     const {commit,pr}=current;
     check(recovery(before,prior)&&pr.number>45&&commit.parents.length===2&&

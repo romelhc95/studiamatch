@@ -276,8 +276,12 @@ test('Release automático tras CI, Free y Pages nativas, barrera por árbol y fa
       for(const m of Object.values(modules))m.sha256=await digest(bytes);
       const raw=JSON.stringify({run:'28',sha,tree,before:base,modules}),hash=await digest(raw);
       await deposit(storage,env,{run:'28',sha,tree,before:base,hash},raw);
+      const path='.github/workflows/entrega-cert.yml',pipeline=readFileSync(path);
+      env.PIPELINE_SHA256=await digest(pipeline);
+      docs['contents/'+path+'?ref='+sha]={path,encoding:'base64',content:pipeline.toString('base64')};
       docs['actions/runs/28']={...run,id:28,run_attempt:1,path:'.github/workflows/entrega-cert.yml',conclusion:'success'};
-      docs['actions/runs/28/artifacts?per_page=100']={total_count:1,artifacts:[{expired:false,name:'cut-'+hash,workflow_run:{head_sha:sha,id:28}}]};
+      docs['actions/runs/28/attempts/1/jobs?per_page=100']={total_count:2,jobs:['build','deposit-'+hash].map(
+        (name,i)=>({name,id:i+1,run_id:28,head_sha:sha,status:'completed',conclusion:'success'}))};
     }
     let stale=false;
     for(const {binding,service} of config.services){
