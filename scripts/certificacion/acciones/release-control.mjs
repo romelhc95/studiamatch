@@ -1,5 +1,5 @@
 import {advance,consistent} from './prepare.mjs';
-import {packet,currentHead,provenance} from './packet.mjs';
+import {packet,provenance} from './packet.mjs';
 import {latest,receive} from './receiver.mjs';
 import {publisher} from './journal.mjs';
 import {check,revision} from './contrato.mjs';
@@ -48,7 +48,7 @@ export async function readGate(request,env){
 
 export async function resume(storage,env,read=fetch,grant){
   scope(env);
-  return advance(storage,env,()=>currentHead(read),async(run,mandate,stage)=>{
+  return advance(storage,env,read,async(run,mandate,stage)=>{
     const {sha}=stage,phase=mandate?'continue':'promote',until=mandate?.until??stage.until;
     const key=(mandate?'deferred:':'normal-wait:')+sha;
     let delay,category='validation',signal;

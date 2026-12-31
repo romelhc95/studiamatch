@@ -91,10 +91,10 @@ const artifacts={};
 for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
 const incidentSha='6bfc11f9fe5cf3c9854e5714272dd1986b9a63bc',incidentTree='2c9fd25a1926bf337fabf1a449b5c6473ef25a90';
-for(const fault of ['cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+for(const fault of ['cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
   'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','manual','gap48','lostDeposit','ok']){
-  const incident=fault.startsWith('cut50');
+  const incident=fault.startsWith('cut50'),seal=fault.startsWith('cut50Seal');
   const gap=incident||fault.startsWith('resume')||['gap48','manual'].includes(fault),before=incident?'b94adbfde7cd99354dfc07f8d6d7bc0f09d23df0':gap?base48:base45;
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
@@ -193,6 +193,19 @@ for(const fault of ['cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice'
         (incident&&phase==='continue'&&!env.CONTINUE_SHA)){
         storage.delete('phase');storage.set('loading',phase);continue;
       }
+      if(seal&&phase==='seal'){
+        // Alarma final ya consumida en v12.
+        storage.delete('phase');storage.set('loading','seal');continue;
+      }
+      if(seal&&['confirm','close'].includes(phase)){
+        const waiting=storage.get('final-wait:'+storage.get('staging').sha);
+        if(waiting){
+          await ledger.alarm({retryCount:0});assert.equal(storage.get('phase'),phase);
+          Date.now=()=>waiting+1;
+        }
+        if(phase==='confirm'&&((fault==='cut50Seal'&&!waiting)||fault==='cut50SealTwice'))temporary=429;
+        if(phase==='close'&&!waiting)temporary='timeout';
+      }
       if(fault==='cut50'&&phase==='continue'&&!faultOnce){temporary='timeout';faultOnce=true;}
       if(fault==='cut50'&&phase==='promote'&&generation===2&&!storage.has('normal-wait:'+'4'.repeat(40)))temporary='timeout';
       if(incident&&['verify','preflight'].includes(phase)){
@@ -234,6 +247,11 @@ for(const fault of ['cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice'
         });
       }
       if(temporary&&url.endsWith('branches/develop'))return new Response(null,{status:temporary,headers:fault==='resume403'?{'x-ratelimit-remaining':'0'}:{}});
+      if(seal&&env.SEAL_SHA&&url.endsWith('branches/develop')&&fault==='cut50SealTx'&&!faultOnce){
+        faultOnce=true;
+        const tx=storage.transaction;
+        storage.transaction=fn=>{storage.transaction=tx;throw Error('transacción fallida');};
+      }
       return reply(github[url.slice(base.length)]);
     }
     if(url==='https://'+target.project+'.supabase.co/rest/v1/rpc/sm_release'){
@@ -525,16 +543,48 @@ for(const fault of ['cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice'
         assert.deepEqual(storage.get('recovery:'+head),old);
         assert.equal(storage.get('continuation:'+head).phase,'continue');
         assert.deepEqual(loads,[gateway]);
-        if(fault!=='cut50'){
+        if(seal){
+          assert.deepEqual(writes,[gateway]);assert.equal(await gate(),425);
+          const original=structuredClone(storage.get('continuation:'+head));
+          env.SEAL_SHA=head;await fire();assert.ok(!alarm&&!storage.has('confirmation:'+head));
+          Date.now=()=>clock()+430000;
+          const p=storage.get('pending'),c=storage.get('closing');
+          for(const [key,bad] of [['pending',{...p,sent:'uncertain'}],['pending',{...p,sent:'reserved'}],
+            ['pending',{...p,done:[]}],['pending',{...p,done:['flows','flows']}],['closing',undefined],
+            ['closing',{...c,cut:'other'}],['closing',{...c,parts:[]}],['loading','continue'],['phase','seal']]){
+            const prior=storage.get(key);storage.set(key,bad);await ledger.process();
+            assert.ok(!alarm&&!storage.has('confirmation:'+head));
+            if(prior===undefined)storage.delete(key);else storage.set(key,prior);
+          }
+          const version=env.CONTINUE_GATEWAY_VERSION;
+          env.CONTINUE_GATEWAY_VERSION=id();await ledger.process();assert.ok(!alarm);
+          env.CONTINUE_GATEWAY_VERSION=version;
+          if(fault==='cut50SealHead')github['branches/develop'].commit.sha=parent;
+          if(fault==='cut50SealDrift')active.panel=id();
+          await fire();await fire();await ledger.alarm({retryCount:1});
+          assert.deepEqual(storage.get('continuation:'+head),original);
+          assert.deepEqual(storage.get('recovery:'+head),old);
+          assert.deepEqual(loads,[gateway]);assert.deepEqual(writes,[gateway]);
+          assert.ok(storage.has('confirmation:'+head)&&!alarm);
+          if(fault!=='cut50Seal'){
+            const failed=storage.get('final-stop:'+head);
+            assert.equal(failed.step,({cut50SealHead:'chain',cut50SealDrift:'effective',cut50SealTwice:'chain',cut50SealTx:'transaction'})[fault]);
+            assert.equal(await gate(),425);assert.deepEqual(storage.get('pending'),p);assert.deepEqual(storage.get('closing'),c);
+            break;
+          }
+          assert.equal(storage.get('final-read:'+head).reason,'github-429');
+          delete env.SEAL_SHA;
+          console.log('Cierre de v12 tras 429 sin carga ni activación adicional');
+        }else if(fault!=='cut50'){
           assert.equal(await gate(),425);assert.equal(storage.get('head'),parent);
           assert.deepEqual(writes,fault==='cut50Lost'?[gateway]:[]);
           if(fault==='cut50Lost')assert.equal(storage.get('pending').sent,'uncertain');
           if(fault==='cut50Review')assert.equal(storage.get('read-stop:continue:'+head).category,'validation');
           break;
         }
-        assert.equal(storage.get('read-wait:continue:'+head).category,'github-timeout');
+        if(!seal)assert.equal(storage.get('read-wait:continue:'+head).category,'github-timeout');
         assert.equal(await gate(),204);assert.deepEqual(writes,[gateway]);
-        console.log('Continuación #50 única, tiempo agotado antes de reserve, 204 sin recarga');
+        if(!seal)console.log('Continuación #50 única, tiempo agotado antes de reserve, 204 sin recarga');
       }finally{Date.now=clock;delete env.CONTINUE_SHA;delete env.RECOVER_SHA;delete env.CONTINUE_GATEWAY_VERSION;}
     }
     if(fault.startsWith('resume')&&!i){
@@ -637,7 +687,8 @@ for(const fault of ['cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice'
     }
     if(!fault.startsWith('resume')||i){await fire();await fire();}
     if(incident&&i){
-      assert.equal(storage.get('read-wait:promote:'+head).category,'github-timeout');
+      if(seal)assert.equal(storage.get('final-read:'+head).reason,'github-timeout');
+      else assert.equal(storage.get('read-wait:promote:'+head).category,'github-timeout');
       console.log('Siguiente corte automático con timeout y sin reenvío');
       Date.now=clock;
     }

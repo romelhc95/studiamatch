@@ -11,6 +11,13 @@ export class ReleaseLedger extends DurableObject {
     try{await resume(this.ctx.storage,this.env,fetch,(act,value)=>new Grant(act,value,this.env));}catch{console.error('Entrega detenida. Conciliar el diario.');}
   }
   async process(){
+    if(this.env.SEAL_SHA!==undefined){
+      try{
+        const claimed=await reconcile(this.ctx.storage,this.env);
+        console.info('Cierre privado',claimed?'programado':'sin reclamación');
+        return claimed;
+      }catch(error){console.warn('Cierre privado: comprobación fallida');throw error;}
+    }
     if(this.env.BRANCH==='develop'&&(this.env.RECOVER_SHA!==undefined||this.env.CONTINUE_SHA!==undefined||this.env.CONTINUE_GATEWAY_VERSION!==undefined))return reconcile(this.ctx.storage,this.env);
     return runRelease(this.ctx.storage,this.env);
   }
