@@ -1,3 +1,4 @@
+import {mandateKey} from './reconcile.mjs';
 import {check} from './contrato.mjs';
 import {groups,digest} from './delivery.mjs';
 import {stored} from './packet.mjs';
@@ -31,8 +32,13 @@ export async function advance(storage,env,readHead,promote,grant){
     if(!next)return;
     if(['verify','continue','seal'].includes(next)){
       const sha=(await tx.get('staging'))?.sha;
-      if(!sha||env.RECOVER_SHA!==sha||Date.now()<(await tx.get('deferred:'+sha)??0))return;
-    }else if(env.BRANCH==='develop'&&env.RECOVER_SHA!==undefined)return;
+      if(!sha||env.RECOVER_SHA!==sha||!await tx.get(mandateKey(env,sha))||
+        Date.now()<(await tx.get('deferred:'+sha)??0))return;
+    }else if(env.BRANCH==='develop'){
+      if(env.RECOVER_SHA!==undefined||env.CONTINUE_SHA!==undefined)return;
+      const sha=(await tx.get('staging'))?.sha;
+      if(Date.now()<(await tx.get('normal-wait:'+sha)??0))return;
+    }
     check(Boolean(await tx.get('pending'))===(next==='close'||next==='seal'));
     await tx.delete('phase');
     await tx.put('loading',next);
@@ -42,13 +48,13 @@ export async function advance(storage,env,readHead,promote,grant){
   const stage=await storage.get('staging');
   const {run,until:originalUntil,parent,proof,...release}=stage;
   const recovering=['verify','continue','seal'].includes(phase);
-  const mandate=recovering?await storage.get('recovery:'+release.sha):null;
+  const mandate=recovering?await storage.get(mandateKey(env,release.sha)):null;
   if(recovering)check(env.RECOVER_SHA===release.sha&&JSON.stringify(mandate.original)===JSON.stringify(stage)&&
     mandate.cut===(await storage.get('profile')).CUT_SHA256);
   const until=recovering?mandate.until:originalUntil;
   check(Date.now()<until&&env.BRANCH==='develop'&&env.TARGET==='certification');
   if(phase==='close'||phase==='seal')return close(storage,env,release,readHead,phase,until);
-  if(phase==='promote'||phase==='continue')return promote(run,mandate);
+  if(phase==='promote'||phase==='continue')return promote(run,mandate,stage);
   if(phase==='preflight'||phase==='verify'){
     const profile=await storage.get('profile');
     const parts=['database',...names];

@@ -48,18 +48,16 @@ export async function readGate(request,env){
 
 export async function resume(storage,env,read=fetch,grant){
   scope(env);
-  return advance(storage,env,()=>currentHead(read),async(run,mandate)=>{
-    if(!mandate){
-      const cut=await packet(storage,read);
-      check(cut);
-      return receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant)},read);
-    }
-    // Solo una lectura GET rechazada explícitamente antes de la primera reserva.
-    let delay;
+  return advance(storage,env,()=>currentHead(read),async(run,mandate,stage)=>{
+    const {sha}=stage,phase=mandate?'continue':'promote',until=mandate?.until??stage.until;
+    const key=(mandate?'deferred:':'normal-wait:')+sha;
+    let delay,category='validation',signal;
     const observe=async(url,options)=>{
+      check((options.method??'GET')==='GET'&&url.startsWith('https://api.github.com/'));
+      signal=options.signal;
       const r=await read(url,options);
-      if((options.method??'GET')==='GET'&&url.startsWith('https://api.github.com/')&&
-        ([429,503].includes(r.status)||(r.status===403&&r.headers.get('x-ratelimit-remaining')==='0'))){
+      if([429,503].includes(r.status)||(r.status===403&&r.headers.get('x-ratelimit-remaining')==='0')){
+        category='github-'+r.status;
         const reset=Number(r.headers.get('x-ratelimit-reset')??0)*1000;
         delay=Math.max(61000,Number(r.headers.get('retry-after')??0)*1000,reset-Date.now()+1000);
       }
@@ -67,22 +65,31 @@ export async function resume(storage,env,read=fetch,grant){
     };
     try{
       const cut=await packet(storage,observe);
-      check(cut&&cut.sha===env.RECOVER_SHA);
-      await provenance(cut,env.PIPELINE_SHA256,observe);
+      check(cut&&cut.sha===sha);
+      if(mandate)await provenance(cut,env.PIPELINE_SHA256,observe);
       return await receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant,mandate)},observe);
     }catch(error){
-      if(!Number.isFinite(delay))throw error;
-      const key='deferred:'+env.RECOVER_SHA;
-      await storage.transaction(async tx=>{
+      if(error?.name==='TimeoutError'&&signal?.aborted&&signal.reason?.name==='TimeoutError'&&delay===undefined){
+        category='github-timeout';
+        delay=5000;
+      }
+      // Solo lecturas de procedencia y revisión. Una reserva, incluso sin acuse,
+      // excluye toda continuación. Nunca se vuelve a la carga de versiones.
+      const retry=await storage.transaction(async tx=>{
+        check(await tx.get('loading')===phase&&(await tx.get('staging'))?.sha===sha);
+        const reserved=await tx.get('pending')!==undefined||await tx.get('closing')!==undefined;
         const at=Date.now()+delay;
-        check(at+30000<mandate.until&&await tx.get(key)===undefined&&
-          await tx.get('pending')===undefined&&await tx.get('closing')===undefined&&
-          await tx.get('phase')===undefined&&await tx.get('loading')==='continue'&&
-          (await tx.get('staging'))?.sha===env.RECOVER_SHA&&await tx.get('checked')===mandate.cut);
+        const allowed=!reserved&&Number.isFinite(at)&&at+30000<until&&await tx.get(key)===undefined&&
+          await tx.get('phase')===undefined&&await tx.get('checked')===(await tx.get('profile')).CUT_SHA256;
+        const fact={phase,category:reserved?'reserved':category,at:Date.now(),retry:allowed};
+        await tx.put((allowed?'read-wait:':'read-stop:')+phase+':'+sha,fact);
+        if(!allowed)return false;
         await tx.put(key,at);
-        await tx.put('phase','verify');
+        await tx.put('phase',mandate?'verify':'preflight');
         await tx.setAlarm(at);
+        return true;
       });
+      if(!retry)throw error;
     }
   },grant);
 }

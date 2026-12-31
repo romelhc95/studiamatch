@@ -3,19 +3,43 @@ import {check,revision,whole} from './contrato.mjs';
 import {digest,groups} from './delivery.mjs';
 import {stored} from './packet.mjs';
 
-async function state(tx,sha,tree){
+// Única transición heredada de v11. Las entregas siguientes nunca la usan.
+const merge50='6bfc11f9fe5cf3c9854e5714272dd1986b9a63bc';
+const tree50='2c9fd25a1926bf337fabf1a449b5c6473ef25a90';
+const merge49='b94adbfde7cd99354dfc07f8d6d7bc0f09d23df0';
+export function mandateKey(env,sha){
+  if(env.CONTINUE_SHA===undefined)return 'recovery:'+sha;
+  check(sha===merge50&&env.CONTINUE_SHA===sha&&env.RECOVER_SHA===sha);
+  return 'continuation:'+sha;
+}
+
+async function state(tx,sha,tree,continuing,version){
   const s=await tx.get('staging'),meta=await tx.get('package');
   if((s??meta)?.sha!==sha||(s??meta)?.tree!==tree)return 'unknown';
   if(await tx.get('pending')!==undefined||await tx.get('closing')!==undefined)return 'reserved';
   if(!s)return 'deposit';
   if(await tx.get('phase')!==undefined||Date.now()<s.until)return 'waiting';
+  if(await tx.get('read-stop:promote:'+sha)!==undefined||await tx.get('normal-wait:'+sha)!==undefined)return 'held';
+  if(continuing){
+    if(typeof version!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(version)||
+      (await tx.get('receipt-flows'))?.['routine-gateway']?.version!==version)return 'held';
+    const old=await tx.get('recovery:'+sha);
+    if(!old||sha!==merge50||tree!==tree50||s.before!==merge49||s.parent!==merge49||
+      s.run!=='52914475926'||s.proof?.run!=='52914476092'||s.proof.event!=='push'||
+      JSON.stringify(old.original)!==JSON.stringify(s)||!['preflight','promote'].includes(old.phase)||
+      !Number.isSafeInteger(old.claimed)||old.claimed<s.until||old.until!==old.claimed+135000||
+      Date.now()<=old.until||await tx.get('loading')!=='continue'||await tx.get('checked')!==old.cut||
+      await tx.get('continuation:'+sha)!==undefined||await tx.get('deferred:'+sha)!==undefined||
+      await tx.get('read-stop:continue:'+sha)!==undefined)return 'held';
+    return 'continue';
+  }
   if(await tx.get('recovery:'+sha)!==undefined)return 'held';
   const loading=await tx.get('loading');
   if(!['preflight','promote'].includes(loading))return 'incomplete';
   for(const k of Object.keys(groups).filter(k=>groups[k].length))if(!await tx.get('receipt-'+k))return 'incomplete';
   return loading;
 }
-const status=(storage,sha,tree)=>storage.transaction(tx=>state(tx,sha,tree));
+
 
 // Solo si el operador fijó exactamente el SHA. Una única continuación de
 // lecturas tras caducar el intento, sin regresar a ninguna fase de carga.
@@ -24,8 +48,9 @@ export async function reconcile(storage,env){
   check(env.BRANCH==='develop'&&env.TARGET==='certification'&&revision(sha));
   const s=await storage.get('staging');
   if(s?.sha!==sha||await storage.getAlarm()!==null)return;
-  const phase=await status(storage,sha,s.tree);
-  if(!['preflight','promote'].includes(phase))return;
+  const key=mandateKey(env,sha),continuing=env.CONTINUE_SHA!==undefined;
+  const phase=await storage.transaction(tx=>state(tx,sha,s.tree,continuing,env.CONTINUE_GATEWAY_VERSION));
+  if(!['preflight','promote','continue'].includes(phase))return;
   const {run,until,parent,proof,...release}=s;
   const meta=await storage.get('package'),ready=await storage.get('ready');
   check(whole(run)&&revision(parent)&&revision(s.tree)&&Number.isSafeInteger(until)&&until>0&&until<=Date.now()&&
@@ -47,14 +72,18 @@ export async function reconcile(storage,env){
     }
   }
   const raw=JSON.stringify({...release,account,schema,modules}),cut=await digest(raw);
+  if(continuing){
+    check(modules['routine-gateway'].version===env.CONTINUE_GATEWAY_VERSION&&ready.tree==='43b1f70c3a738d21048964e04cbfbebc666cee64'&&
+      Object.entries(modules).every(([name,m])=>(m.previous!==m.version)===(name==='routine-gateway')));
+  }
   return storage.transaction(async tx=>{
     const profile=await tx.get('profile');
-    if(await state(tx,sha,s.tree)!==phase)return;
+    if(await state(tx,sha,s.tree,continuing,env.CONTINUE_GATEWAY_VERSION)!==phase)return;
     check(await tx.get('head')===s.before&&JSON.stringify(await tx.get('staging'))===JSON.stringify(s)&&
       profile.CUT===raw&&profile.CUT_SHA256===cut&&
-      (phase==='promote'?await tx.get('checked')===cut:await tx.get('checked')===undefined));
+      (phase!=='preflight'?await tx.get('checked')===cut:await tx.get('checked')===undefined));
     const claimed=Date.now();
-    await tx.put('recovery:'+sha,{original:s,phase,cut,claimed,until:claimed+135000});
+    await tx.put(key,{original:s,phase,cut,claimed,until:claimed+135000});
     await tx.put('phase','verify');
     await tx.setAlarm(claimed+1000);
     return true;
