@@ -4,9 +4,10 @@ import {check,revision,whole} from './contrato.mjs';
 
 // Un registro por destino. La reserva se confirma antes de llamar al vínculo
 // de publicación. Solo una lectura independiente permite mover la cabecera.
-export function publisher(storage,env,packet,resuming=false,grant){
+export function publisher(storage,env,packet,resuming=false,grant,mandate){
   const target=env.TARGET;
   let prepared;
+  const phase=mandate?'continue':'promote';
   check(['production','certification'].includes(target)&&revision(env.INITIAL_HEAD));
   const prior=async s=>(await s.get('head'))??env.INITIAL_HEAD;
   const port=component=>{
@@ -36,16 +37,26 @@ export function publisher(storage,env,packet,resuming=false,grant){
         return false;
       }
       const stage=await storage.get('staging'),profile=await storage.get('profile');
+      const until=mandate?.until??stage.until;
+      if(mandate)check(env.RECOVER_SHA===release.sha&&mandate.cut===profile.CUT_SHA256&&
+        JSON.stringify(mandate.original)===JSON.stringify(stage));
       check(packet.proof&&JSON.stringify(stage.proof)===JSON.stringify(packet.proof)&&
-        stage.run===run&&stage.parent===parent&&stage.sha===release.sha&&Date.now()<stage.until&&
-        profile.CUT_SHA256===await storage.get('checked')&&await storage.get('loading')==='promote');
-      prepared={...release,until:stage.until,cut:profile.CUT_SHA256,profile};
+        stage.run===run&&stage.parent===parent&&stage.sha===release.sha&&Date.now()<until&&
+        profile.CUT_SHA256===await storage.get('checked')&&await storage.get('loading')===phase);
+      prepared={...release,until,cut:profile.CUT_SHA256,profile};
     },
     async reserve(request){
       const {component,sha,tree}=request;
       check(request.target===target&&revision(sha)&&revision(tree)&&port(component));
-      if(target==='certification')check(Date.now()<(await storage.get('staging')).until&&prepared?.sha===sha&&prepared.tree===tree&&prepared.before===request.before);
+      if(target==='certification')check(prepared?.sha===sha&&prepared.tree===tree&&prepared.before===request.before);
       return storage.transaction(async tx=>{
+        if(target==='certification'){
+          const stage=await tx.get('staging');
+          check(stage?.sha===sha&&stage.tree===tree&&stage.before===request.before&&
+            (mandate?(await tx.get('recovery:'+sha))?.until:stage.until)===prepared.until&&
+            Date.now()<prepared.until&&await tx.get('loading')===phase&&
+            await tx.get('checked')===prepared.cut);
+        }
         const pending=await tx.get('pending');
         if(pending&&(pending.sha!==sha||pending.tree!==tree||pending.sent||pending.done.includes(component)))return false;
         const current=await prior(tx);
@@ -84,7 +95,7 @@ export function publisher(storage,env,packet,resuming=false,grant){
       if(target==='certification'){
         check(prepared?.sha===sha&&prepared.tree===tree&&prepared.before===before&&parts.includes('flows'));
         await storage.put('closing',{sha,tree,target,parts,proof:packet.proof,cut:prepared.cut});
-        return queue(storage,'close');
+        return queue(storage,mandate?'seal':'close');
       }
       await storage.transaction(async tx=>{
         const p=await tx.get('pending');

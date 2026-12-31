@@ -1,3 +1,4 @@
+import {publisher} from '../../scripts/certificacion/acciones/journal.mjs';
 import {manual} from '../../scripts/certificacion/acciones/regenerate.mjs';
 // Módulos compilados reales. Solo se sustituyen la infraestructura,
 // las respuestas de proveedor y la huella de la clave de ensayo.
@@ -89,10 +90,10 @@ const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
 const artifacts={};
 for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sha256:plan.modules[n].sha256};
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
-for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+for(const fault of ['resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
   'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','manual','gap48','lostDeposit','ok']){
-  const gap=['gap48','manual'].includes(fault),before=gap?base48:base45;
+  const gap=fault.startsWith('resume')||['gap48','manual'].includes(fault),before=gap?base48:base45;
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
     const v=structuredClone(versions[name]);
@@ -171,7 +172,9 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
   }
   if(fault==='crossActivate')env.ACTIVATE_SERVICES={activate:ticket=>env.STAGE_SERVICES.stage(ticket)};
   const release=new Release({},env);
-  let alarm=false,peak=0;
+  let alarm=false,peak=0,rejected=0,stale;
+  const clock=Date.now;
+  storage.getAlarm=()=>alarm?1:null;
   storage.setAlarm=()=>{alarm=true;};
   const fire=async()=>{
     let start=requests;
@@ -181,7 +184,20 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     while(alarm){
       start=requests;alarm=false;
       const phase=storage.get('phase');
+      if(fault.startsWith('resume')&&phase==='promote'&&!storage.has('recovery:'+sha))temporary=429;
+      if(stale&&phase==='continue'){
+        await assert.rejects(stale.reserve({component:'flows',target:'certification',sha,tree,before}));
+        assert.equal(storage.has('pending'),false);stale=null;
+      }
+      if(phase==='continue'&&['resume403','resume503','resume429','resumeForbidden','resumeTwice'].includes(fault)&&
+        rejected++<(fault==='resumeTwice'?2:1))temporary=fault==='resume503'?503:['resume403','resumeForbidden'].includes(fault)?403:429;
+      if(phase==='verify'&&storage.has('deferred:'+sha)){
+        await ledger.alarm({retryCount:0});
+        assert.equal(storage.get('phase'),'verify');
+        Date.now=()=>storage.get('deferred:'+sha)+1;
+      }
       await ledger.alarm({retryCount:0});
+      temporary=0;
       if(fault==='ok')console.log('Fase',phase,requests-start);
       peak=Math.max(peak,requests-start);
     }
@@ -194,7 +210,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     if(url.startsWith(base)){
       assert.ok(!url.includes('/artifacts'));
       reads++;
-      if(temporary&&url.endsWith('branches/develop'))return new Response(null,{status:temporary});
+      if(temporary&&url.endsWith('branches/develop'))return new Response(null,{status:temporary,headers:fault==='resume403'?{'x-ratelimit-remaining':'0'}:{}});
       return reply(github[url.slice(base.length)]);
     }
     if(url==='https://'+target.project+'.supabase.co/rest/v1/rpc/sm_release'){
@@ -215,6 +231,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
       const worker=workers[name],detail='workers/'+worker;
       if(path===detail||path.startsWith(detail+'/')||path==='scripts/'+script(name)+'/deployments')
         authorize(k,o,path===detail+'/versions?deploy=false'?'stage':'activate');
+      if(fault==='resumePreflight'&&storage.get('loading')==='preflight'&&!storage.has('recovery:'+sha)&&path===detail&&name==='panel')return new Response(null,{status:503});
       if(path===detail)return ok({id:worker,name:fault==='destination'&&name==='admin'?'otro':script(name),subdomain:{previews_enabled:false}});
       if(path.startsWith(detail+'/versions/')){
         const v=known[path.split('/')[3].split('?')[0]];
@@ -264,7 +281,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
           if(fault==='linkLate')live.bindings.find(b=>b.name==='CERT_ENROL').service='otro';
         }
         if((fault==='panelLate'&&writes.length===6)||(fault==='docsLate'&&writes.length===7))active.panel=versions.panel.id;
-        if(fault==='lost'||(fault==='lostAdminLate'&&name==='admin'))throw Error('sin acuse');
+        if(fault==='resumeLost'||fault==='lost'||(fault==='lostAdminLate'&&name==='admin'))throw Error('sin acuse');
         return ok({id:id()});
       }
     }
@@ -291,7 +308,10 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
     github['actions/runs/'+run+'/attempts/1/jobs?per_page=100']={total_count:2,jobs};
     if(gap&&!i)github['actions/runs/'+run+'/artifacts?per_page=100']={total_count:1,artifacts:[{expired:true}]};
     github['contents/'+workflow+'?ref='+head]={path:workflow,encoding:'base64',content:pipeline.toString('base64')};
-    if(i){github['pulls/45'].changed_files=1;github['pulls/45/files?per_page=100']=[{filename:'docs/a.md'}];}
+    if(i){
+      const names=fault.startsWith('resume')?['scripts/certificacion/acciones/reconcile.mjs','docs/flujos-016.md','tests/catalogo/delivery.mjs']:['docs/a.md'];
+      github['pulls/45'].changed_files=names.length;github['pulls/45/files?per_page=100']=names.map(filename=>({filename}));
+    }
     if(bridge){
       const tip='e921a2b6fd125d7e0277b4380a3bc561e822a77a';
       github['actions/runs/52861277938']={...github['actions/runs/27'],id:52861277938,run_attempt:1,head_sha:merge45};
@@ -436,6 +456,60 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
       }
       console.log('Continuidad #48: veto de deriva y propagación antes de reservar');
     }
+    if(fault.startsWith('resume')&&!i){
+      const originalKey='recovery:'+head;
+      const privateOnly=async()=>{
+        const response=await release.fetch(new Request('https://release-cert.studiamatch.com/ready/'+head+'/'+root));
+        assert.equal(response.status,425);assert.equal(await response.text(),'');
+        assert.deepEqual([...response.headers],[['cache-control','no-store']]);
+      };
+      await fire();
+      const halted=fault==='resumePreflight'?'preflight':'promote';
+      assert.equal(storage.get('loading'),halted);assert.equal(alarm,false);
+      await privateOnly();
+      const original=structuredClone(storage.get('staging'));
+      if(halted==='promote'){
+        stale=publisher(storage,env,{sha:head,tree:root,before:merge48,proof:original.proof},true);
+        await stale.preflight({target:'certification',sha:head,tree:root,before:parent},original.run,['flows'],merge48);
+      }
+      env.RECOVER_SHA=head;await ledger.process();assert.ok(!alarm);delete env.RECOVER_SHA;
+      Date.now=()=>clock()+136000;
+      try{
+        await fire();assert.equal(storage.get('loading'),halted);
+        assert.equal(await gate(),425);assert.deepEqual(loads,[gateway]);assert.deepEqual(writes,[]);
+        env.RECOVER_SHA=tree;await fire();assert.ok(!alarm&&!writes.length);
+        env.RECOVER_SHA=head;
+        for(const [key,value] of [['pending',{sent:'reserved'}],['closing',{}],['phase','preflight'],['receipt-admin',undefined],['loading','admin']]){
+          const old=storage.get(key);
+          if(value===undefined)storage.delete(key);else storage.set(key,value);
+          await ledger.process();assert.ok(!alarm&&!storage.has(originalKey));
+          if(key==='phase'){await ledger.alarm({retryCount:0});assert.equal(storage.get(key),value);}
+          if(old===undefined)storage.delete(key);else storage.set(key,old);
+        }
+        const old=storage.get('bytes0');storage.set('bytes0','bad');
+        await assert.rejects(ledger.process());storage.set('bytes0',old);
+        if(fault==='resumeDrift')active.panel=id();
+        if(fault==='resumeReview')github['pulls/48/reviews?per_page=100'][0].state='DISMISSED';
+        const priorReads=reads;
+        await fire();
+        const record=storage.get(originalKey);
+        assert.deepEqual(record.original,original);assert.equal(record.phase,halted);
+        assert.equal(record.until-record.claimed,135000);assert.ok(record.claimed>original.until);
+        assert.equal(storage.has('deferred:'+head),['resume403','resume429','resume503','resumeTwice'].includes(fault));
+        console.log('Reanudación',fault,'lecturas GitHub',reads-priorReads,'máximo por fase',peak);
+        if(['resumeLost','resumeDrift','resumeReview','resumeTwice','resumeForbidden'].includes(fault)){
+          Date.now=()=>clock()+300000;
+          await privateOnly();assert.equal(storage.has('pending'),fault==='resumeLost');
+          await fire();await ledger.alarm({retryCount:1});
+          assert.equal(await gate(),425);assert.deepEqual(loads,[gateway]);
+          assert.deepEqual(writes,fault==='resumeLost'?[gateway]:[]);
+          assert.equal(storage.get('head'),parent);break;
+        }
+        assert.equal(await gate(),204);assert.deepEqual(writes,[gateway]);
+        await fire();assert.deepEqual(writes,[gateway]);assert.deepEqual(storage.get(originalKey),record);
+        console.log('Continuación sin recarga, mismo diario',fault);
+      }finally{Date.now=clock;delete env.RECOVER_SHA;}
+    }
     if(bridge&&fault==='ok'){
       const old=github['git/commits/'+merge45];
       for(const o of [old.tree,...old.parents]){
@@ -452,7 +526,7 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
       }
       console.log('Continuidad #45: rechazos previos sin reserva');
     }
-    requests=0;
+    if(!fault.startsWith('resume')||i)requests=0;
     if(fault.endsWith('Late')&&(fault!=='docsLate'||i)){
       await fire();
       const count=writes.length;
@@ -480,10 +554,10 @@ for(const fault of ['DATABASE','SERVICES','FLOWS','ADMIN','sql','stale016','arti
       if(fault==='crossActivate')assert.equal(count,6);
       assert.equal(await gate(),425);break;
     }
-    await fire();await fire();
+    if(!fault.startsWith('resume')||i){await fire();await fire();}
     assert.deepEqual(writes,gap?Array(i+1).fill(gateway):i?[...names,gateway]:names);assert.deepEqual(loads,writes);
     assert.equal(known[active[gateway]].bindings.find(b=>b.name==='COMMIT').text,head);
-    console.log('Corte',i?'docs':gap?'#48':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
+    console.log('Corte',i?(fault.startsWith('resume')?'ordinario':'docs'):gap?'#48':'mixto',raw.length,'bytes, solicitudes agregadas',requests,'máximo por invocación',peak);
     assert.ok(peak<=40);assert.equal(await gate(),204);
     assert.deepEqual(storage.get('ready').proof,{event,run,hash,build:jobs[0].id,deposit:jobs[1].id});
     if(regenerate){
