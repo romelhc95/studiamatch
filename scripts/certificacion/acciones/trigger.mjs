@@ -13,7 +13,7 @@ try{
   async function send(n){
     const jwt=await identity(e,'urn:studiamatch:flows:'+branch+':'+station+':'+n,fetch);
     return json(await fetch('https://'+host+'.studiamatch.com/'+station+'/'+n,{
-      method:'POST',headers:{Authorization:'Bearer '+jwt},redirect:'error',credentials:'omit',cache:'no-store',
+      method:'POST',headers:{'User-Agent':'StudiaMatch-Actions-Flows/1.0',Authorization:'Bearer '+jwt},redirect:'error',credentials:'omit',cache:'no-store',
       signal:AbortSignal.timeout(25000)}),256);
   }
   for(let n=1;n<=100;n++){

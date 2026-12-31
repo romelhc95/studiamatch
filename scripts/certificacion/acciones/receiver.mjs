@@ -1,9 +1,10 @@
+import {recovery,merge45,tip45} from './recovery.mjs';
 import {components,promote} from './promotion.mjs';
 import {check,repo,repoId,whole,revision,json} from './contrato.mjs';
 
 // El evento solo proporciona el ID. Los elementos de Git se vuelven a leer
 // del repositorio fijado. El publicador por entorno recibe únicamente componentes.
-export async function verified(runId,env,read=fetch){
+export async function verified(runId,env,read=fetch,prior){
   check(whole(runId)&&['develop','main'].includes(env.BRANCH));
   const target=env.BRANCH==='main'?'production':'certification';
 
@@ -24,37 +25,55 @@ export async function verified(runId,env,read=fetch){
     r.head_repository.full_name===repo&&r.path==='.github/workflows/catalogo.yml'&&r.head_branch===env.BRANCH&&
     r.status==='completed'&&r.conclusion==='success'&&r.event==='push'&&r.head_sha===await head(env.BRANCH));
   const sha=r.head_sha;
+  async function reviewed(sha,number){
+    const pr=await get('pulls/'+number);
+    check(pr.number===number&&pr.merged===true&&pr.merge_commit_sha===sha&&
+      pr.base.ref===env.BRANCH&&pr.base.repo.full_name===repo&&pr.merged_at);
+    const reviews=await get('pulls/'+pr.number+'/reviews?per_page=100');
+    const latest=new Map();
+    for(const review of reviews){
+      if(['APPROVED','DISMISSED','CHANGES_REQUESTED'].includes(review.state))
+        latest.set(review.user.id,review);
+    }
+    const valid=[...latest.values()];
+    check(!valid.some(x=>x.state==='CHANGES_REQUESTED')&&valid.some(x=>x.state==='APPROVED'&&
+      x.commit_id===pr.head.sha&&revision(x.commit_id)&&x.user.id!==pr.user.id&&
+      ['MEMBER','OWNER','COLLABORATOR'].includes(x.author_association)&&Date.parse(x.submitted_at)<=Date.parse(pr.merged_at)));
+    const files=await get('pulls/'+pr.number+'/files?per_page=100');
+    check(files.length>0&&files.length===pr.changed_files);
+    return {files,pr};
+  }
   const refs=await get('commits/'+sha+'/pulls?per_page=100');
   const prs=refs.filter(p=>p.merge_commit_sha===sha&&p.merged_at&&p.base.ref===env.BRANCH&&p.base.repo.full_name===repo);
   check(prs.length===1&&Number.isSafeInteger(prs[0].number));
-  const pr=await get('pulls/'+prs[0].number);
-  check(pr.number===prs[0].number&&pr.merged===true&&pr.merge_commit_sha===sha&&
-    pr.base.ref===env.BRANCH&&pr.base.repo.full_name===repo&&pr.merged_at);
-  const reviews=await get('pulls/'+pr.number+'/reviews?per_page=100');
-  const latest=new Map();
-  for(const review of reviews){
-    if(['APPROVED','DISMISSED','CHANGES_REQUESTED'].includes(review.state))
-      latest.set(review.user.id,review);
-  }
-  const valid=[...latest.values()];
-  check(!valid.some(x=>x.state==='CHANGES_REQUESTED')&&valid.some(x=>x.state==='APPROVED'&&
-    x.commit_id===pr.head.sha&&revision(x.commit_id)&&x.user.id!==pr.user.id&&
-    ['MEMBER','OWNER','COLLABORATOR'].includes(x.author_association)&&Date.parse(x.submitted_at)<=Date.parse(pr.merged_at)));
   const commit=await get('git/commits/'+sha);
   check(commit.sha===sha&&[1,2].includes(commit.parents.length));
   const before=commit.parents[0].sha;
-
-  const files=await get('pulls/'+pr.number+'/files?per_page=100');
-  check(files.length>0&&files.length===pr.changed_files);
   check(revision(commit.tree.sha)&&revision(before)&&sha!==before);
-  return {target,sha,commit,before,files,pr,r,head};
+  const current={commit,before,...await reviewed(sha,prs[0].number)};
+  if(target==='certification'&&before===merge45){
+    const {commit,pr}=current;
+    check(recovery(before,prior)&&pr.number>45&&commit.parents.length===2&&
+      commit.parents[1].sha===pr.head.sha&&pr.head.repo.full_name===repo&&pr.base.sha===merge45);
+    const ci=await get('actions/runs/52861277938');
+    check(ci.id===52861277938&&ci.run_attempt===1&&ci.repository.full_name===repo&&
+      ci.head_repository.full_name===repo&&String(ci.repository.id)===repoId&&
+      ci.path===r.path&&ci.event==='push'&&ci.head_branch==='develop'&&ci.head_sha===merge45&&
+      ci.status==='completed'&&ci.conclusion==='success');
+    const old=await reviewed(merge45,45);
+    check(old.pr.head.sha===tip45&&old.pr.head.repo.full_name===repo&&
+      old.files.length===80&&components('develop',old.files.map(f=>f.filename)).join(',')==='database,services,flows,admin,pages');
+    return {target,sha,commit,before:prior,files:old.files.concat(current.files),pr,r,head};
+  }
+  return {target,sha,...current,r,head};
 }
 export async function receive(runId,env,read=fetch){
-  const {target,sha,commit,before,files,pr,r,head}=await verified(runId,env,read);
   const publisher=env.PUBLISHER;
+  const prior=await publisher.previous(await publisher.target());
+  const {target,sha,commit,before,files,pr,r,head}=await verified(runId,env,read,prior);
   check(await publisher.target()===target&&await publisher.previous(target)===before);
   if(target==='certification'){
-    if(await publisher.preflight({target,sha,tree:commit.tree.sha,before},runId,components(env.BRANCH,files.flatMap(f=>f.previous_filename?[f.previous_filename,f.filename]:[f.filename])))===false)return [];
+    if(await publisher.preflight({target,sha,tree:commit.tree.sha,before},runId,components(env.BRANCH,files.flatMap(f=>f.previous_filename?[f.previous_filename,f.filename]:[f.filename])),commit.parents[0].sha)===false)return [];
   }
   const published=await promote(runId,{
     target,head,completed:()=>({id:runId,repository:repo,repositoryId:repoId,event:r.event,workflow:r.path,
