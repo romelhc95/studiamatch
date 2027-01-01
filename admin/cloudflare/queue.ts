@@ -179,7 +179,7 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       }
       const {fields,institution,source,category,start,author,reason,editable}=item;
       const display={...fields,institution_name:institution,category,start_date:start,
-        price_pen:item.price_pen,price_status:item.price_status,course_type:'course',
+        price_pen:item.price_pen,price_status:item.price_status,course_type:Object.hasOwn(fields,'course_type')?fields.course_type:'course',
         seniority_level:null,brochure_url:null};
       return {state:{...previous,editingCapture:{job,version:item.version,before}},
         view:{capture:{fields,institution,source,category,start,author,reason,message,display,

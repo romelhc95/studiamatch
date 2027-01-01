@@ -42,7 +42,8 @@ export interface PublicCourse {
   target_audience?: string;
   requirements?: string;
   syllabus?: string;
-  course_type?: string;
+  course_type?: string | null;
+  start_date?: string | null;
   brochure_url?: string;
   brochure_text?: string;
   is_active?: boolean;
@@ -108,6 +109,24 @@ function isValidUrl(value: string | undefined) {
   } catch {
     return false;
   }
+}
+
+function typeLabel(value: PublicCourse["course_type"]) {
+  const label = value?.trim() ?? "";
+  if (/^(course|curso)$/i.test(label)) return "Curso";
+  return /^(diplomado|especialización|maestría|taller|seminario|certificación|programa de especialización)$/i.test(label)
+    ? label : "Programa";
+}
+
+function startLabel(course: PublicCourse) {
+  if (course.start_date_text?.trim()) return course.start_date_text;
+  const day = course.start_date;
+  if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    const date = new Date(day + "T00:00:00Z");
+    if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day)
+      return day.split("-").reverse().join("/");
+  }
+  return "Sin confirmar";
 }
 
 function formatPrice(course: PublicCourse) {
@@ -305,7 +324,7 @@ export default function CoursePublicRenderer({
                 <div className="flex items-center gap-2">
                   <span className="rounded bg-brand-blue/5 px-2 py-1 text-[10px] font-black uppercase tracking-[0.2em] text-brand-blue">{course.institution_name}</span>
                   <span className="size-1 rounded-full bg-slate-300" />
-                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">{course.course_type || "Programa"}</span>
+                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400">{typeLabel(course.course_type)}</span>
                 </div>
 
                 <ImpactBlock field="name" activeField={activeField}>
@@ -337,7 +356,7 @@ export default function CoursePublicRenderer({
               )}
 
               <div className="grid grid-cols-2 gap-8 border-y border-brand-gray/50 py-8 md:grid-cols-4">
-                <ImpactBlock field="start_date_text" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inicio</p><p className="mt-1 text-xs font-black uppercase text-brand-blue">{course.start_date_text || "Sin confirmar"}</p></ImpactBlock>
+                <ImpactBlock field="start_date_text" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inicio</p><p className="mt-1 text-xs font-black uppercase text-brand-blue">{startLabel(course)}</p></ImpactBlock>
                 <ImpactBlock field="price_pen" activeField={activeField} activeFields={["price_status"]} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Inversión</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{formatPrice(course)}</p></ImpactBlock>
                 <ImpactBlock field="duration" activeField={activeField} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Duración</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{course.duration || "N/A"}</p></ImpactBlock>
                 <ImpactBlock field="mode" activeField={activeField} anchor={false} className="rounded-none"><p className="text-[9px] font-black uppercase tracking-widest text-slate-400">Modalidad</p><p className="mt-1 text-xs font-black uppercase text-brand-slate">{course.mode || "Consultar"}</p></ImpactBlock>

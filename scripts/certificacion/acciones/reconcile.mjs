@@ -59,6 +59,42 @@ function recheck(stop,s,env){
     s.run==='53012286749'&&s.proof?.run==='53012286738'&&s.proof.event==='push';
 }
 
+// El mandato inicial permanece inmutable. Solo se abre una ventana de
+// lectura tras acreditar la parada previa, nunca desde una reserva.
+export async function activeMandate(tx,env,sha){
+  const original=await tx.get(mandateKey(env,sha));
+  const round=await tx.get('round:'+sha);
+  if(round===undefined)return original;
+  check(original&&Number.isInteger(round)&&round>=1&&round<=3&&env.RECHECK_TREE===original.original.tree);
+  const window=await tx.get('window:'+sha+':'+round);
+  check(window?.round===round&&window.cut===original.cut&&same(window.original,original.original));
+  return window;
+}
+
+async function nextWindow(tx,s,env){
+  const {sha}=s,m=await activeMandate(tx,env,sha),round=m?.round??0;
+  if(!m||round>=3||m.phase!=='promote'||!same(m.original,s)||m.cut!==await tx.get('checked')||
+    !Number.isSafeInteger(m.claimed)||m.claimed<s.until||m.until!==m.claimed+135000||Date.now()<=m.until||
+    await tx.get('deferred:'+sha)!==undefined||await tx.get('read-wait:continue:'+sha)!==undefined||
+    await tx.get('continuation:'+sha)!==undefined||await tx.get('confirmation:'+sha)!==undefined)return;
+  const stop=await tx.get('read-stop:continue:'+sha+(round?':'+round:''));
+  if(stop?.phase!=='continue'||stop.retry!==false||!Number.isSafeInteger(stop.at)||
+    stop.at<m.claimed||stop.at>=m.until||!['github-forbidden','github-403','github-429','github-503'].includes(stop.category))return;
+  if(stop.format===3){
+    if(stop.cut!==m.cut||stop.round!==round||!Number.isSafeInteger(stop.notBefore)||
+      stop.notBefore<stop.at+180000||Date.now()<stop.notBefore)return;
+  }else{
+    // v19 acredita fase y HTTP, no la URI. No generalizar esa evidencia.
+    const start=Date.parse('2027-01-01T01:27:37Z');
+    if(round||Object.keys(stop).length!==4||!['github-forbidden','github-403'].includes(stop.category)||
+      sha!=='d03048a5c515b2dab5832f9082e42d4c14424f3a'||s.tree!=='2a6d7822b92c620e1a6fa81aae8a188a03dcd04a'||
+      s.before!=='22cf3f0177edb3baf8f15922968512f195ae8643'||s.parent!==s.before||
+      m.claimed<start||m.claimed>=start+5000||stop.at<start+5000||stop.at>=start+12000||
+      Date.now()<stop.at+180000)return;
+  }
+  return round+1;
+}
+
 async function state(tx,sha,tree,continuing,version,env){
   const s=await tx.get('staging'),meta=await tx.get('package');
   if((s??meta)?.sha!==sha||(s??meta)?.tree!==tree)return 'unknown';
@@ -74,8 +110,11 @@ async function state(tx,sha,tree,continuing,version,env){
   if(await tx.get('normal-wait:'+sha)!==undefined)return 'held';
   const stop=await tx.get('read-stop:promote:'+sha);
   if(stop!==undefined||env.RECHECK_TREE!==undefined){
-    if(continuing||await tx.get('loading')!=='promote'||!recheck(stop,s,env)||
+    if(continuing||!recheck(stop,s,env)||
       await tx.get('read-wait:promote:'+sha)!==undefined)return 'held';
+    const loading=await tx.get('loading');
+    if(loading==='continue')return await nextWindow(tx,s,env)?'reread':'held';
+    if(loading!=='promote')return 'held';
   }
   if(continuing){
     if(typeof version!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(version)||
@@ -140,8 +179,8 @@ export async function reconcile(storage,env){
   if(s?.sha!==sha||await storage.getAlarm()!==null)return;
   const key=mandateKey(env,sha),continuing=env.CONTINUE_SHA!==undefined;
   const phase=await storage.transaction(tx=>state(tx,sha,s.tree,continuing,env.CONTINUE_GATEWAY_VERSION,env));
-  if(!['preflight','promote','continue','seal'].includes(phase))return;
-  if(env.RECHECK_TREE!==undefined&&(phase!=='promote'||!await available(storage,sha)))return;
+  if(!['preflight','promote','continue','seal','reread'].includes(phase))return;
+  if(env.RECHECK_TREE!==undefined&&(!['promote','reread'].includes(phase)||!await available(storage,sha)))return;
   const {run,until,parent,proof,...release}=s;
   const meta=await storage.get('package'),ready=await storage.get('ready');
   check(whole(run)&&revision(parent)&&revision(s.tree)&&Number.isSafeInteger(until)&&until>0&&until<=Date.now()&&
@@ -181,7 +220,12 @@ export async function reconcile(storage,env){
       await tx.setAlarm(claimed+1000);
       return true;
     }
-    await tx.put(key,{original:s,phase,cut,claimed,until:claimed+135000});
+    if(phase==='reread'){
+      const round=await nextWindow(tx,s,env);
+      check(round&&await tx.get('window:'+sha+':'+round)===undefined);
+      await tx.put('window:'+sha+':'+round,{original:s,phase:'promote',cut,claimed,round,until:claimed+135000});
+      await tx.put('round:'+sha,round);
+    }else await tx.put(key,{original:s,phase,cut,claimed,until:claimed+135000});
     await tx.put('phase','verify');
     await tx.setAlarm(claimed+1000);
     return true;
