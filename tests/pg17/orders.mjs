@@ -198,13 +198,13 @@ export async function testOrders(sha,actor,witness){
       if(statement.includes('engine_for(')){assert.equal(result,'');engineReads++;}
       return {rows:[{value:result?JSON.parse(result):null}]};
     }});
-  const now=Math.floor(Date.now()/1000),until=now+86400;
   let reads=0, approvals=0;
   const vectors=JSON.parse(readFileSync('profiles011.json'));
   await (await import('./night.mjs')).testNight({sha,witness,approver,operator,keys,panel,signed,query,fixture,vectors,Flow,Approve,Origin,
     switchTo:value=>{database=value;}});
   database='weekly_lab';engineReads=0;
   for(const [index,v] of vectors.entries()){
+    const now=Math.floor(Date.now()/1000),until=now+86400;
     const rule=JSON.parse(v.recipe)[1];
     rule.category_name=['Programación','Ingeniería de datos','Inteligencia artificial'][index];
     rule.zone='America/Lima';rule.category=uuid();

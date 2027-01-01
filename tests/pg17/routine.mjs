@@ -76,7 +76,9 @@ export async function routineBank(fixture,switchTo,witness,query){
     reads++;
     const item=station==='FG1'?{'@type':'EducationalOrganization',name:'Academia de ensayo',url:'https://escuela.invalid/'}:
       {'@type':'Course',url,name:'Datos de prueba',about:'Datos',courseMode:'Virtual',timeRequired:'4 horas',startDate};
-    const response=Response.json(address===url?item:{'@type':'ItemList',itemListElement:[item]},{status});
+    const doc=JSON.stringify(address===url?item:{'@type':'ItemList',itemListElement:[item]});
+    const stamp=station==='FG3'?'2027-01-02T00:00:00Z':'2027-01-01T00:00:00Z';
+    const response=new Response(address===url?'<!doctype html><html><head><meta name="build-timestamp" content="'+stamp+'"></head><script type="application/ld+json">'+doc+'</script></html>'+(station==='FG3'?'\n':''):doc,{status});
     return Object.defineProperty(response,'url',{value:address});
   });
   const elapsed=()=>fixture("UPDATE catalogo_privado.routine_run SET began=began-interval '3 seconds'");
@@ -136,6 +138,14 @@ export async function routineBank(fixture,switchTo,witness,query){
   assert.equal((await run('FG3','1')).state,'current');
   assert.equal(step('take',{station:'FG3',run:'1',seq:2}),null);
   const catalog=await page();assert.equal(catalog.total,1);assert.equal(JSON.parse(catalog.rows[0]).proof,null);
+  // El mismo curso, bytes distintos. Una incidencia material conserva la ausencia.
+  assert.equal(fixture("SELECT count(distinct result->>'hash'),count(distinct result->>'document') FROM catalogo_privado.routine_run WHERE result?'document'"),'2|1');
+  for(const [id,http,expected] of [['31',404,'hold'],['32',503,'hold'],['33',410,'hold'],['34',200,'current']]){
+    elapsed();status=http;
+    assert.equal((await run('FG3',id)).state,expected);
+    assert.equal(step('take',{station:'FG3',run:id,seq:2}),null);
+    assert.equal(fixture("SELECT result->>'since' IS NULL FROM catalogo_privado.routine_run WHERE station='FG3' AND execution='"+id+"'"),http===200?'t':'f');
+  }
   elapsed();startDate='2099-02-01';
   assert.equal((await run('FG3','2')).state,'date_changed');
   assert.equal(step('take',{station:'FG3',run:'2',seq:2}),null);

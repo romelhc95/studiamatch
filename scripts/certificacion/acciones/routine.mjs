@@ -39,9 +39,31 @@ function candidates(bytes){
   return [...unique.values()];
 }
 
+// v1 conserva contenido, scripts y atributos salvo la marca UTC de
+// compilación como primer elemento de head. Sin búsqueda dentro de scripts.
+// Cambiar la versión junto con cualquier cambio semántico del lector.
+function documentProof(bytes,raw){
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+  if(!text.startsWith('<'))return 'v1:'+raw;
+  let buildStamp=false;
+  const stable=text.replace(/\r\n?/g,'\n')
+    .replace(/^<!doctype html>/i,'<!doctype html>')
+    // Solo el prólogo exacto. No recorrer etiquetas del cuerpo ni tocar valores.
+    .replace(/^(<!doctype html>[ \t\n]*<html)(?:[ \t\n]+lang[ \t\n]*=[ \t\n]*"([a-zA-Z-]+)")?[ \t\n]*>([ \t\n]*<head)[ \t\n]*>/,
+      (_,root,lang,head)=>root+(lang?' lang="'+lang+'"':'')+'>'+head+'>')
+    .replace(/^(<!doctype html>\s*<html(?: lang="[a-zA-Z-]+")?>\s*<head>\s*<meta name="build-timestamp" content=")(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)">/,
+      (all,prefix,stamp)=>{
+        if(!Number.isFinite(Date.parse(stamp)) || new Date(stamp).toISOString()!==stamp.replace('Z','.000Z'))return all;
+        buildStamp=true;
+        return prefix+'UTC">';
+      })
+    .replace(/<\/html>[ \t\n]*$/i,'</html>');
+  return 'v1:'+createHash('sha256').update(buildStamp?'stamp:':'html:').update(stable).digest('hex');
+}
+
 // Solo se lee la dirección concedida por PG. Una URL descubierta no otorga
 // autoridad de salida. El despliegue debe limitar la salida a destinos públicos.
-export async function perform({step},station,run,read){
+export async function perform({step,monitor019=true},station,run,read){
   check(stations.includes(station)&&whole(run));
   const task=await step('take',{station,run});
   if(task===null)return {state:'idle',wait:0};
@@ -65,6 +87,7 @@ export async function perform({step},station,run,read){
         check(rule.url===url);
         const reader=courseReader(rule);
         const normalized=await reader.normalized(bytes,profile,url);
+        if(monitor019)data.document=documentProof(bytes,data.hash);
         data.fields=reader.classified(reader.enriched(normalized));
       }
     }catch{data.issue='evidence';}

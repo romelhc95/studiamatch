@@ -35,6 +35,19 @@ async function verify(){
         (nativeTabs?'018':'016')+' esperaba '+date+' y '+type);
     }
   }
+  for(const value of [undefined,null,'  ','\n\nContenido acreditado']){
+    const fields={...item.fields,description_long:value};
+    const draft=await preview(fields);
+    for(const [nativeTabs,row] of [[false,publicCourse],[true,draft]]){
+      const course=Object.freeze({...row,description_long:value,requirements:value,target_audience:'Profesionales'});
+      for(const activeTab of ['info','requisitos']){
+        const html=renderToStaticMarkup(createElement(Renderer,{course,nativeTabs,activeTab,hideContact:true}));
+        assert.ok(html.includes('>15/02/2027</p>') && html.includes('>Curso</span>'));
+        assert.doesNotMatch(html,/No existen prerrequisitos|oportunidad estratégica/);
+        assert.equal(html.split(value?.trim() || 'Información por confirmar').length-1,nativeTabs?2:1);
+      }
+    }
+  }
   assert.equal(privateCourse.course_type,'course');
   console.log('016 pública y 018 privada, 14 comprobaciones de fecha y tipo');
 }
