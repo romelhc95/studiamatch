@@ -139,7 +139,7 @@ async function inspect(e,{nonce,digest,raw,institution,purpose,night}){
       ['FG1','origin','FG2','FG3'].includes(missing[0].action)&&
       p.history.some(x=>x.action==='enable'&&x.ref===doc.previous&&x.institution===institution&&x.recorded===true);
     const second=doc.action?Number(doc.since):doc.since/1000;
-    check(JSON.stringify(cut.challenge)===JSON.stringify(args)&&cut.schema==='20270101010018'&&
+    check(JSON.stringify(cut.challenge)===JSON.stringify(args)&&cut.schema==='20270101020019'&&
       p.mode==='now'&&p.digest===night&&p.target===e.CERT_ORDER_TARGET&&q.institution===institution&&q.pair===cut.pair&&
       new Set([p.operator,p.verifier,p.human]).size===3&&(missing.length===0||closureOnly)&&
       Number.isSafeInteger(second)&&Math.abs(Date.now()-second*1000)<30000&&Date.now()-began<15000&&

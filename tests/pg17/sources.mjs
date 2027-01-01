@@ -54,6 +54,10 @@ export async function sourcesBank(sql,prepare,step){
       assert.equal(profile.seed_urls.filter(u=>u===(url===dmc?idx:url)).length,1);
       assert.ok(!profile.seed_urls.includes(idx+'/'));
       const data={status:200,hash:'a'.repeat(64)};
+      if(url===dp){
+        data.document='v1:'+'c'.repeat(64);
+        if(station==='FG3')data.hash='b'.repeat(64);
+      }
       if(url===idx)data.links=[dmc];
       else data.fields={...rule,name:'Ensayo',mode:url===dmc?null:'Virtual',duration:'4 horas',start:'2080-01-01',price_status:'consultar'};
       const receipt=step('finish',{...a,job,data});
@@ -68,7 +72,20 @@ export async function sourcesBank(sql,prepare,step){
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.flow_control WHERE last_slot IS NOT NULL'),'0');
   assert.equal(sql("SELECT count(*) FROM catalogo_privado.routine_source WHERE publish_until IS NOT NULL"),'0');
   assert.equal(sql("SELECT count(*) FROM catalogo_privado.routine_source x JOIN catalogo_privado.institution_profiles p ON p.institution_id=x.institution JOIN catalogo_privado.institutions i ON i.id=p.institution_id WHERE x.origin='https://dmc.pe' AND catalogo_privado.routine_seeds(x,i.slug,p.site_type,p.seed_urls||p.seed_urls) ? x.seed"),'0');
+  assert.equal(sql(`SELECT editable FROM catalogo_privado.routine_catalog WHERE address='${dp}'`),'t');
+  assert.equal(sql(`WITH sample AS (
+    SELECT b.result x,m.result y FROM catalogo_privado.routine_run b JOIN catalogo_privado.routine_run m USING(source,address)
+    WHERE b.address='${dp}' AND b.station='FG2' AND m.station='FG3')
+    SELECT x->>'hash'<>y->>'hash' AND catalogo_privado.routine_match(x,y)
+      AND NOT catalogo_privado.routine_match(x-'document',y)
+      AND NOT catalogo_privado.routine_match(x,y-'document')
+      AND NOT catalogo_privado.routine_match(x,y||'{"document":"v2:otro"}')
+      AND NOT catalogo_privado.routine_match(x,jsonb_set(y,'{fields,edition}','"2"'))
+      AND NOT catalogo_privado.routine_match(x,y||'{"issue":"evidence"}')
+      AND NOT catalogo_privado.routine_match(x-'document',y-'document') FROM sample`),'t');
   prepare('UPDATE routine_source SET enabled=false;');
+  assert.equal(sql(`SELECT editable FROM catalogo_privado.routine_catalog WHERE address='${dp}'`),'f');
+  console.log('019 DataPath equivalente, históricos, edición, cierre y aislamiento');
   assert.equal(step('take',{station:'FG2',run:'204'}),null);
   assert.equal(check(),before);
   console.log('017 FG1 3 conocidas y 1 sintética, FG2 tres turnos, FG3 privado dos, sin publicación');

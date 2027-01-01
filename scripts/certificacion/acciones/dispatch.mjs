@@ -1,5 +1,5 @@
 import {defaults} from './production-port.mjs';
-import {database} from '../services/https.mjs';
+import {database,project} from '../services/https.mjs';
 import {productionTarget} from '../../../admin/cloudflare/targets.mjs';
 import {check,whole} from './contrato.mjs';
 import {perform,stations} from './routine.mjs';
@@ -31,7 +31,7 @@ export function source(env){
   };
 }
 export function single(db,read,station,run,seq,slot=null,segment=0){
-  return perform({step:async(op,a)=>{
+  return perform({monitor019:db.project===project,step:async(op,a)=>{
     const receipt=await db.step(op,{...a,seq,slot,...segment?{segment}:{}});
     if(op==='finish')check(seq===100?receipt?.closed===true:receipt?.closed===undefined);
     return receipt;

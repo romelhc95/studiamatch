@@ -567,3 +567,33 @@ test('Pasarela develop v2 valida identidad y estación antes del puerto privado 
     }
   }
 });
+
+test('019 solo certificación añade prueba del documento y conserva cambios fuera de los campos',async()=>{
+  const {single}=await import('../../scripts/certificacion/acciones/dispatch.mjs');
+  const {project}=await import('../../scripts/certificacion/services/https.mjs');
+  const origin='https://curso.invalid',url=origin+'/datos';
+  const json=JSON.stringify({'@type':'Course',url,about:'Datos',name:'Prueba',startDate:'2099-01-01',courseMode:'Virtual',timeRequired:'4 horas'});
+  const rule={url,institution:'i',slug:'datos',edition:'1',topic:'Datos',category_name:'Datos',zone:'America/Lima',authority:'Prueba'};
+  const body='<!doctype html><html>\n<script type="application/ld+json">'+json+'</script></html>';
+  async function read(target,html){
+    let result;
+    await single({project:target,step(op,args){
+      if(op==='take')return {job:'uno',url,origin,spacing:2,profile:{institution_id:'i'},rule};
+      result=args.data;
+      return {job:'uno',state:'recorded'};
+    }},async()=>Object.defineProperty(new Response(html),'url',{value:url}),'FG3','1',1);
+    return result;
+  }
+  const first=await read(project,body);
+  assert.match(first.document,/^v1:[0-9a-f]{64}$/);
+  for(const content of [body+'\n',body.replace('\n','\r\n').replace('doctype','DOCTYPE')]){
+    const next=await read(project,content);
+    assert.notEqual(next.hash,first.hash);
+    assert.equal(next.document,first.document);
+  }
+  const changed=await read(project,body.replace('</html>','Inscripción cerrada</html>'));
+  assert.deepEqual(changed.fields,first.fields);
+  assert.notEqual(changed.document,first.document);
+  const {document,...legacy}=first;
+  assert.deepEqual(await read('otro',body),legacy);
+});

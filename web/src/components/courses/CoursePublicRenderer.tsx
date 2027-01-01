@@ -290,12 +290,12 @@ export default function CoursePublicRenderer({
   onToggleCompare,
   relatedCourses = [],
 }: CoursePublicRendererProps) {
-  const overview = useMemo(() => course.description_long?.split("\n\n")[0], [course.description_long]);
+  const overview = useMemo(() => course.description_long?.trim().split("\n\n")[0], [course.description_long]);
   const showBenefits = isPreview || Boolean(course.benefits);
   const showObjectives = isPreview || Boolean(course.objectives);
   const showSyllabus = isPreview || Boolean(course.syllabus);
   const showTargetAudience = isPreview || Boolean(course.target_audience);
-  const showRequirements = isPreview || Boolean(course.requirements);
+  const pending = "Información por confirmar";
 
   return (
     <div className={cn(
@@ -383,7 +383,7 @@ export default function CoursePublicRenderer({
               <div className="min-h-[200px] animate-in fade-in slide-in-from-bottom-2 duration-500">
                 {(nativeTabs || activeTab === "info") && (
                   <div className="space-y-12" data-panel="info">
-                    <ImpactBlock field="description_long" activeField={activeField} className="space-y-4"><h2 className="flex items-center gap-2 text-2xl font-bold"><ShieldCheck className="size-6 text-brand-blue" /> Visión del Programa</h2><div className="prose max-w-none leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(overview || (isPreview ? undefined : "Este programa representa una oportunidad estratégica de especialización."))}</div></ImpactBlock>
+                    <ImpactBlock field="description_long" activeField={activeField} className="space-y-4"><h2 className="flex items-center gap-2 text-2xl font-bold"><ShieldCheck className="size-6 text-brand-blue" /> Visión del Programa</h2><div className="prose max-w-none leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(overview, pending)}</div></ImpactBlock>
                     {showBenefits && <ImpactBlock field="benefits" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><ShieldCheck className="size-6 text-brand-blue" /> Qué Incluye</h2><div className="prose max-w-none leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.benefits)}</div></ImpactBlock>}
                     {showObjectives && <ImpactBlock field="objectives" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><GraduationCap className="size-6 text-brand-blue" /> Qué Aprenderás (Objetivos)</h2><div className="prose max-w-none leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.objectives)}</div></ImpactBlock>}
                     {showSyllabus && <ImpactBlock field="syllabus" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><MapPin className="size-6 text-brand-blue" /> Temario Detallado</h2><div className="prose max-w-none rounded-3xl border border-dashed border-slate-200 bg-slate-50 p-8 leading-relaxed text-slate-600 dark:prose-invert dark:border-white/10 dark:bg-white/5 dark:text-slate-400">{renderPublicText(course.syllabus)}</div></ImpactBlock>}
@@ -393,8 +393,7 @@ export default function CoursePublicRenderer({
                 {(nativeTabs || activeTab === "requisitos") && (
                   <div className="space-y-12" data-panel="requisitos">
                     {showTargetAudience && <ImpactBlock field="target_audience" activeField={activeField} className="space-y-4"><h2 className="flex items-center gap-2 text-2xl font-bold"><CheckCircle className="size-6 text-brand-blue" /> Perfil del Estudiante</h2><h4 className="text-xs font-black uppercase tracking-widest text-brand-blue">Dirigido a:</h4><div className="prose max-w-none text-lg italic leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.target_audience)}</div></ImpactBlock>}
-                    {showRequirements && <ImpactBlock field="requirements" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><CheckCircle className="size-6 text-brand-blue" /> Requisitos Previos (Obligatorios)</h2><div className="prose max-w-none text-lg leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.requirements, "No existen prerrequisitos técnicos estrictos reportados para este programa.")}</div></ImpactBlock>}
-                    {!isPreview && !course.target_audience && !course.requirements && <div className="py-10 italic text-slate-400">No existen prerrequisitos técnicos estrictos reportados para este programa.</div>}
+                    <ImpactBlock field="requirements" activeField={activeField} className="space-y-4 border-t border-brand-gray/30 pt-6"><h2 className="flex items-center gap-2 text-2xl font-bold"><CheckCircle className="size-6 text-brand-blue" /> {course.requirements?.trim() ? "Requisitos Previos (Obligatorios)" : "Requisitos"}</h2><div className="prose max-w-none text-lg leading-relaxed text-slate-600 dark:prose-invert dark:text-slate-400">{renderPublicText(course.requirements, pending)}</div></ImpactBlock>
                   </div>
                 )}
               </div>

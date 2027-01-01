@@ -1,3 +1,4 @@
+import {perform} from '../../../scripts/certificacion/acciones/routine.mjs';
 import vectors from '../../pg17/profiles011.json';
 import {dmc} from '../../../scripts/certificacion/dmc.mjs';
 import {courseReader,discover,extractorPin} from '../../../scripts/certificacion/course.mjs';
@@ -33,6 +34,44 @@ export async function profileCases(ok,deny,base,index,product){
     rule.slug='ensayo-'+n;
     const origin=new URL(url).origin;
     const profile={seed_urls:[seed],site_type:type,max_courses_per_run:1,institution_id:who};
+    const observe=async(station,html)=>{
+      let data;
+      const step=async(op,args)=>{
+        if(op==='take')return {job:'demo',origin,url,rule,profile,spacing:2};
+        data=args.data;
+        return {job:'demo',state:'recorded'};
+      };
+      await perform({step},station,'1',async()=>Object.defineProperty(new Response(html),'url',{value:url}));
+      return data;
+    };
+    const baseDoc=await observe('FG2',body),sameDoc=await observe('FG3',body);
+    ok(baseDoc.document && baseDoc.document===sameDoc.document && sameDoc.hash===baseDoc.hash,'019 lectura idéntica '+format);
+    if(format==='course-faq'){
+      for(const html of [body+'\n',body.replaceAll('\n','\r\n').replace('<!doctype html>','<!DOCTYPE HTML>')]){
+        const after=await observe('FG3',html);
+        ok(after.hash!==baseDoc.hash && after.document===baseDoc.document &&
+          JSON.stringify(after.fields)===JSON.stringify(baseDoc.fields),'019 presentación equivalente');
+      }
+      const spacing=body.replace('<html lang="es"><head>','<html   lang = "es"  ><head >');
+      const spaced=await observe('FG3',spacing);
+      ok(spaced.hash!==baseDoc.hash && spaced.document===baseDoc.document &&
+        JSON.stringify(spaced.fields)===JSON.stringify(baseDoc.fields),'019 espacios sintácticos del prólogo');
+      for(const material of [spacing.replace('"es"','"en"'),spacing.replace('</head>','<script>let aviso="baja"</script></head>')]){
+        const changed=await observe('FG3',material);
+        ok(changed.document!==baseDoc.document && JSON.stringify(changed.fields)===JSON.stringify(baseDoc.fields),'019 conserva idioma y scripts');
+      }
+      const stamped=stamp=>body.replace('<head>','<head><meta name="build-timestamp" content="'+stamp+'">');
+      const a=await observe('FG2',stamped('2026-12-20T01:00:00Z'));
+      const b=await observe('FG3',stamped('2026-12-21T01:00:00Z'));
+      ok(a.document && a.hash!==b.hash && a.document===b.document,'019 metadato técnico');
+      ok(a.document!==(await observe('FG3',stamped('UTC'))).document,'019 marca no acreditada');
+      for(const change of ['Inscripciones cerradas','Oferta modificada','Nueva actividad los sábados']){
+        const after=await observe('FG3',body.replace('</main>','<p>'+change+'</p></main>'));
+        ok(after.document!==baseDoc.document && JSON.stringify(after.fields)===JSON.stringify(baseDoc.fields),'019 cambio fuera de campos');
+      }
+      ok((await observe('FG3',body.replace('16 de enero','17 de enero'))).issue==='evidence','019 contradicción');
+      ok((await observe('FG3',body.replaceAll('16 de enero','17 de enero').replaceAll('01-16','01-17'))).fields.start==='2027-01-17','019 cambio de fecha');
+    }
     const ctx={profile,origin,pair:'a'.repeat(64),seeds:[seed]};
     const port={context:async()=>ctx,engine:async()=>null,ready:async()=>true,
       record:async q=>q.issue?{job:q.job,blocked:q.issue,status:q.status}:q};
