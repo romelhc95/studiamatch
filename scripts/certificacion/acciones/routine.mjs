@@ -1,3 +1,4 @@
+import {flight} from './flight.mjs';
 import {createHash} from 'node:crypto';
 import {discover,courseReader} from '../course.mjs';
 import {check,whole} from './contrato.mjs';
@@ -39,10 +40,9 @@ function candidates(bytes){
   return [...unique.values()];
 }
 
-// v1 conserva contenido, scripts y atributos salvo la marca UTC de
-// compilación como primer elemento de head. Sin búsqueda dentro de scripts.
-// Cambiar la versión junto con cualquier cambio semántico del lector.
-function documentProof(bytes,raw){
+// Contrato 019 v1. Separar el dominio interno al cambiar la equivalencia
+// del documento. Cambiar el contrato si cambia la semántica de los campos.
+async function documentProof(bytes,raw){
   const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
   if(!text.startsWith('<'))return 'v1:'+raw;
   let buildStamp=false;
@@ -58,6 +58,8 @@ function documentProof(bytes,raw){
         return prefix+'UTC">';
       })
     .replace(/<\/html>[ \t\n]*$/i,'</html>');
+  const stream=await flight(stable);
+  if(stream)return 'v1:'+createHash('sha256').update(buildStamp?'flight2:stamp:':'flight2:html:').update(stream).digest('hex');
   return 'v1:'+createHash('sha256').update(buildStamp?'stamp:':'html:').update(stable).digest('hex');
 }
 
@@ -87,7 +89,7 @@ export async function perform({step,monitor019=true},station,run,read){
         check(rule.url===url);
         const reader=courseReader(rule);
         const normalized=await reader.normalized(bytes,profile,url);
-        if(monitor019)data.document=documentProof(bytes,data.hash);
+        if(monitor019)data.document=await documentProof(bytes,data.hash);
         data.fields=reader.classified(reader.enriched(normalized));
       }
     }catch{data.issue='evidence';}

@@ -47,6 +47,57 @@ export async function profileCases(ok,deny,base,index,product){
     const baseDoc=await observe('FG2',body),sameDoc=await observe('FG3',body);
     ok(baseDoc.document && baseDoc.document===sameDoc.document && sameDoc.hash===baseDoc.hash,'019 lectura idéntica '+format);
     if(format==='course-faq'){
+      const flight=(id,cut=24,change=s=>s)=>{
+        const data=change('0:["$","main",null,{"detail":"$L'+id+'","again":"$'+id+'"}]\n'+
+          id+':{"price":100,"slots":4,"status":"open","start":"2027-01-16","schedule":"$b"}\nb:["sábado","lunes"]\n');
+        const push=s=>'<script>self.__next_f.push([1,'+JSON.stringify(s)+'])</script>';
+        return body.replace('</body>','<script>(self.__next_f=self.__next_f||[]).push([0])</script>'+push(data.slice(0,cut))+push(data.slice(cut))+'</body>');
+      };
+      const parts=(stream,cuts=[])=>{
+        const push=v=>'<script>self.__next_f.push('+JSON.stringify(v)+')</script>';
+        let pos=0;
+        const chunks=[...cuts,stream.length].map(end=>{
+          const part=push([1,stream.slice(pos,end)]);pos=end;return part;
+        });
+        return body.replace('</body>',()=>'<script>const previous=1</script>'+push([0])+chunks.join('')+'</body>');
+      };
+      const linked=(a,b,x)=>'0:{"x":"$1","y":"$'+a+'","z":"$'+b+'"}\n1:"$'+x+'"\n'+a+':{"price":10}\n'+b+':{"price":20}\n';
+      const graph=linked(2,3,2),renamed=linked('a','f','a');
+      const permute=s=>s.trimEnd().split('\n').reverse().join('\n')+'\n';
+      const initial=await observe('FG2',parts(graph,[9,33]));
+      const compare=async(html,match)=>{
+        const next=await observe('FG3',html);
+        ok(initial.document&&next.document&&initial.hash!==next.hash&&
+          (initial.document===next.document)===match&&Object.keys(next.fields).length===15&&
+          JSON.stringify(initial.fields)===JSON.stringify(next.fields),'019 equivalencia de grafo '+match);
+      };
+      for(const value of [parts(graph),parts(permute(graph)),parts(renamed),parts(permute(renamed),[2,4,11,57])])
+        await compare(value,true);
+      for(const value of [parts(linked(3,2,2)),parts(graph,[0]),parts(graph).replace('previous=1','previous=2'),
+        parts(graph).replace('self.__next_f.push([0])','(self.__next_f=self.__next_f||[]).push([0])')])
+        await compare(value,false);
+      const mixed=':HL["/app.css","style"]\n0:["$","$L1",null,{"price":100}]\n1:I[456,["app.js"],"default"]\n';
+      const mod=await observe('FG2',parts(mixed));
+      for(const flow of [mixed,mixed.replace('456','457'),mixed.replace('100','101'),mixed.replace('css','png')]){
+        const next=await observe('FG3',parts(flow,[3,32,48]));
+        ok(mod.document&&next.document&&mod.hash!==next.hash&&(mod.document===next.document)===(flow===mixed),'019 módulo literal');
+      }
+      const a1=await observe('FG2',flight('a'));
+      for(const html of [flight('a',9),flight('12',71),flight('3')]){
+        const r=await observe('FG3',html);
+        ok(a1.document&&a1.document===r.document&&a1.hash!==r.hash&&
+           JSON.stringify(a1.fields)===JSON.stringify(baseDoc.fields)&&JSON.stringify(r.fields)===JSON.stringify(a1.fields),'019 Flight equivalente');
+      }
+      for(const [from,to] of [['100','101'],[':4',':0'],['open','closed'],['01-16','01-17'],
+          ['sábado','domingo'],['$La','$Lb'],['$a','$c'],['$a','$La'],['"again"','"other"'],['b:[','a:[']]){
+        const r=await observe('FG3',flight('a',24,s=>s.replace(from,to)));
+        ok(r.document&&r.document!==a1.document&&JSON.stringify(r.fields)===JSON.stringify(a1.fields),'019 Flight cambio '+from);
+      }
+      for(const wrap of [s=>s.replaceAll('<script>','<script defer>'),s=>s.replace('</main>','</main><!--').replace('</body>','--></body>'),
+        s=>s.replaceAll('push([1','push([2'),s=>s.replaceAll('])</script>',']);other()</script>')]){
+        const x=await observe('FG2',wrap(flight('a'))),y=await observe('FG3',wrap(flight('3')));
+        ok(x.document&&x.document!==y.document,'019 Flight contexto estricto');
+      }
       for(const html of [body+'\n',body.replaceAll('\n','\r\n').replace('<!doctype html>','<!DOCTYPE HTML>')]){
         const after=await observe('FG3',html);
         ok(after.hash!==baseDoc.hash && after.document===baseDoc.document &&
