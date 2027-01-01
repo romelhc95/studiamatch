@@ -594,12 +594,42 @@ test('019 solo certificación añade prueba del documento y conserva cambios fue
   const changed=await read(project,body.replace('</html>','Inscripción cerrada</html>'));
   assert.deepEqual(changed.fields,first.fields);
   assert.notEqual(changed.document,first.document);
-  const {document,...legacy}=first;
+  assert.equal(changed.terms,first.terms); // texto sin atribución comercial
+  const script=async value=>read(project,body.replace('</html>','<script>'+value+'</script></html>'));
+  const noise=await script('self.__next_f.push([1,"contador:2"])');
+  assert.equal(noise.terms,first.terms);
+  assert.notEqual(noise.document,first.document);
+  const {commercialProof}=await import('../../scripts/certificacion/acciones/routine.mjs');
+  // Node sin HTMLRewriter no atribuye scripts de páginas. El parser real se prueba en workerd.
+  assert.equal((await script('window.course={"price":100}')).terms,undefined);
+  const fragment=value=>({terms:commercialProof('<script>'+value+'</script>',url)??undefined});
+  const original=await fragment('window.course={"price":100,"enrollmentOpen":true}');
+  assert.match(original.terms,/^t2:/);
+  assert.equal((await fragment('window.course={"enrollmentOpen":true,"price":100}')).terms,original.terms);
+  const offers=async (a,b)=> (await fragment('window.course='+JSON.stringify({offers:[{sku:'A',price:a},{sku:'B',price:b}]}))).terms;
+  assert.notEqual(await offers(10,20),await offers(20,10));
+  assert.equal((await fragment('window.ads={"price":999}')).terms,undefined);
+  assert.equal((await fragment('window.course={"price":5,"price":10}')).terms,undefined);
+  assert.equal((await fragment('window.course={"url":"https://otro.invalid","price":5}')).terms,undefined);
+  for(const payload of ['{"price":110,"enrollmentOpen":true}','{"price":100,"enrollmentOpen":false}']){
+    const update=await fragment('window.course='+payload);
+    assert.match(update.terms,/^t2:/);
+    assert.notEqual(update.terms,original.terms);
+  }
+  const {document,terms,...legacy}=first;
   assert.deepEqual(await read('otro',body),legacy);
 });
 
 test('019 · Flight conserva referencias, orden, multiplicidad y valores',async()=>{
   const {models}=await import('../../scripts/certificacion/acciones/flight.mjs');
+  const {commercialProof}=await import('../../scripts/certificacion/acciones/routine.mjs');
+  const proofFor=(price,order=false)=>commercialProof('',null,JSON.stringify(['',models(
+    '0:["$","main",null,'+(order?'{"more":"$2","detail":"$1"}':'{"detail":"$1","more":"$2"}')+']\n'+
+    '1:{"price":"$L3","enrollmentOpen":true}\n2:"extra"\n3:"$4"\n4:'+price+'\n')]));
+  assert.match(proofFor(100),/^t2:/);
+  assert.equal(proofFor(100),proofFor(100,true));
+  assert.notEqual(proofFor(100),proofFor(200));
+  assert.equal(proofFor('{}'),null);
   const sample=id=>'0:{"course":"$L'+id+'","more":"$'+id+'"}\n'+id+':["$b","$b"]\nb:{"price":800,"status":"open"}\n';
   const s=sample('a'),proof=models(s);
   assert.ok(proof);

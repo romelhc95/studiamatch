@@ -42,11 +42,114 @@ function candidates(bytes){
   return [...unique.values()];
 }
 
+// Solo una oferta atribuible. No mezclar anuncios, recomendaciones ni scripts
+// genéricos con el curso. Una señal ausente no demuestra un cambio material.
+const attributes=['id','sku','name','price','priceCurrency','lowPrice','highPrice','precio',
+  'matricula','matrícula','enrollment','enrollmentOpen','enrollmentStatus','registrationOpen',
+  'registrationStatus','availability','disponibilidad','cupos','seats','slots','startDate',
+  'validThrough','inscripción','inscripcion','status','start'];
+// En páginas solo se acepta la asignación de la ficha como hija directa del
+// body activo. Sin parser o si el contexto no es inequívoco, no hay señal.
+async function activeTerms(html,url,stream){
+  if(!stream&&!html.includes('window.course'))return null;
+  try{
+    let invalid=false,script='',body=null,roots=0;
+    const parser=new HTMLRewriter().on('html, html > body',{
+      element(el){
+        roots++;
+        if(['hidden','inert','style'].some(k=>el.hasAttribute(k))||
+           el.getAttribute('aria-hidden')?.toLowerCase()==='true')invalid=true;
+      }
+    }).on('html > body > script',{
+      element(el){
+        body=null;
+        if([...el.attributes].length)return;
+        body='';
+        el.onEndTag(()=>{
+          if(/^\s*window\.course\s*=/.test(body)){
+            if(script)invalid=true;
+            script='<script>'+body+'</script>';
+          }
+          body=null;
+        });
+      },
+      text(chunk){
+        if(body!==null){
+          body+=chunk.text;
+          if(body.length>65536){invalid=true;body=null;}
+        }
+      }
+    });
+    await parser.transform(new Response(html)).arrayBuffer();
+    return invalid||roots!==2||body!==null?null:commercialProof(script,url,stream);
+  }catch{return null;}
+}
+
+// Solo un fragmento ya aislado por el parser o un grafo validado por models.
+export function commercialProof(text,url,stream){
+  try{
+    const sources=[];
+    let graph=null;
+    if(text.startsWith('<script>')&&text.endsWith('</script>')){
+      const body=text.slice(8,-9);
+      if(body.includes('<'))return null;
+      const fragment=/^\s*[\[{]/.test(body);
+      const match=fragment?/^\s*([\[{][\s\S]*[}\]])\s*$/.exec(body):/^\s*window\.course\s*=\s*(\{[\s\S]*\})\s*;?\s*$/.exec(body);
+      if(!match)return null;
+      if(match[1].length>65536)return null;
+      const value=JSON.parse(match[1]);
+      // No interpretar claves repetidas, escapes ambiguos o números redondeados.
+      const compact=match[1].replace(/"(?:[^"\\]|\\.)*"|\s+/g,x=>x.startsWith('"')?x:'');
+      if(JSON.stringify(value)!==compact)return null;
+      sources.push(fragment&&Array.isArray(value)?{offers:value}:value);
+    }
+    // Las etiquetas de Flight son direcciones, no valores de oferta.
+    function resolve(value){
+      for(let n=0;graph&&typeof value==='string'&&value.startsWith('$');n++){
+        if(value.startsWith('$$'))return value.slice(1);
+        const ref=/^\$L?([a-f0-9]+)$/.exec(value);
+        if(!ref||n>=32)throw Error();
+        value=graph[parseInt(ref[1],16)];
+        if(value===undefined)throw Error();
+      }
+      return value;
+    }
+    if(stream){
+      const [, [kind,nodes]]=JSON.parse(stream);
+      if(kind!=='models'||sources.length)return null;
+      graph=nodes;
+      const root=resolve(nodes[0]);
+      if(!Array.isArray(root)||root[0]!=='$'||root[1]!=='main')return null;
+      sources.push(resolve(root[3]?.detail));
+    }
+    if(sources.length!==1)return null;
+    const course=sources[0];
+    if(!course||typeof course!=='object'||Array.isArray(course)||('url' in course&&resolve(course.url)!==url))return null;
+    let count=0;
+    function offer(row){
+      if(!row||typeof row!=='object'||Array.isArray(row))throw Error();
+      const pairs=[];
+      for(const key of attributes){
+        if(!Object.hasOwn(row,key))continue;
+        const value=resolve(row[key]);
+        if(value===null||typeof value==='object'||String(value).length>120)throw Error();
+        pairs.push([key,value]);
+        if(!['id','sku','name'].includes(key))count++;
+      }
+      return pairs;
+    }
+    const offers=Object.hasOwn(course,'offers')?[].concat(resolve(course.offers)).map(resolve):[];
+    if(offers.length>32)return null;
+    const proof=[offer(course),offers.map(offer)];
+    return count?'t2:'+createHash('sha256').update(JSON.stringify(proof)).digest('hex'):null;
+  }catch{return null;}
+}
+
 // Contrato 019 v1. Separar el dominio interno al cambiar la equivalencia
 // del documento. Cambiar el contrato si cambia la semántica de los campos.
-async function documentProof(bytes,raw){
+async function documentProof(bytes,raw,url){
   const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-  if(!text.startsWith('<'))return 'v1:'+raw;
+  if(!text.startsWith('<'))return {document:'v1:'+raw,terms:null};
   let buildStamp=false;
   const stable=text.replace(/\r\n?/g,'\n')
     .replace(/^<!doctype html>/i,'<!doctype html>')
@@ -61,8 +164,12 @@ async function documentProof(bytes,raw){
       })
     .replace(/<\/html>[ \t\n]*$/i,'</html>');
   const stream=await flight(stable);
-  if(stream)return 'v1:'+createHash('sha256').update(buildStamp?'flight2:stamp:':'flight2:html:').update(stream).digest('hex');
-  return 'v1:'+createHash('sha256').update(buildStamp?'stamp:':'html:').update(stable).digest('hex');
+  // Comparar señales del mismo flujo ya unido para que partir un precio
+  // entre dos bloques de hidratación no parezca un cambio de oferta.
+  const domain=stream?(buildStamp?'flight2:stamp:':'flight2:html:'):(buildStamp?'stamp:':'html:');
+  const normalized=stream||stable;
+  return {document:'v1:'+createHash('sha256').update(domain).update(normalized).digest('hex'),
+    terms:await activeTerms(stable,url,stream)};
 }
 
 // Solo literales de una ficha. La agenda no es un resumen ni acredita duración.
@@ -118,7 +225,11 @@ export async function perform({step,monitor019=true,enrich},station,run,read){
         check(rule.url===url);
         const reader=courseReader(rule);
         const normalized=await reader.normalized(bytes,profile,url);
-        if(monitor019)data.document=await documentProof(bytes,data.hash);
+        if(monitor019){
+          const {document,terms}=await documentProof(bytes,data.hash,url);
+          data.document=document;
+          if(terms)data.terms=terms;
+        }
         const output=reader.enriched(normalized);
         if(monitor019)await complete(task,data,station,normalized,output,enrich,began);
         data.fields=reader.classified(output);

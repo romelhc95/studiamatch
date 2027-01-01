@@ -86,9 +86,14 @@ jobs:
           test "$(grep -Fxc '016 PG17 transición exacta y rollback' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '017 PG17 desde 016 sin altas y con retorno' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '017 FG1 3 conocidas y 1 sintética, FG2 tres turnos, FG3 privado dos, sin publicación' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
-          test "$(grep -Fxc '020 metadatos firmados, inventario exacto, sin uso de negocio ni escritura' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '021 metadatos firmados, inventario exacto, sin uso de negocio ni escritura' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '019 desde 018 y retorno exacto' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '021 desde 020 y retorno exacto' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '020 desde 019 y retorno exacto' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '021 publicación inmediata y vigencia editorial' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '021 revisión firmada, publicación y veto auditados' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '021 user con MFA revisa, guarda y publica, veto exclusivo admin' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
+          test "$(grep -Fxc '021 documento inconcluso visible, oferta, matrícula y pérdida de calidad privadas' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '020 UTEC FG2, FG3, Site y Pages 0/1/0, catálogo y veto de contacto' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '019 DataPath equivalente, históricos, edición, cierre y aislamiento' "$RUNNER_TEMP/catalogo-pg17.log")" = 1
           test "$(grep -Fxc '018 Panel y sm_panel PG17, tres capturas privadas y una pendiente' "$RUNNER_TEMP/catalogo-pg17.log")" = 1

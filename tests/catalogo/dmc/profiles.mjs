@@ -87,12 +87,39 @@ export async function profileCases(ok,deny,base,index,product){
       const a1=await observe('FG2',flight('a'));
       for(const html of [flight('a',9),flight('12',71),flight('3')]){
         const r=await observe('FG3',html);
-        ok(a1.document&&a1.document===r.document&&a1.hash!==r.hash&&
+        ok(a1.document&&a1.document===r.document&&a1.terms===r.terms&&a1.hash!==r.hash&&
            JSON.stringify(a1.fields)===JSON.stringify(baseDoc.fields)&&JSON.stringify(r.fields)===JSON.stringify(a1.fields),'019 Flight equivalente');
+      }
+      const assigned='<script>window.course={"price":100,"enrollmentOpen":true}</script>';
+      for(const inert of ['<!-- # -->','<template>#</template>','<noscript>#</noscript>',
+          '<pre><code>#</code></pre>','<div inert>#</div>','<div hidden>#</div>',
+          '<script type="text/plain">window.course={"price":100}</script>',
+          '<script>window.ads={"price":100}</script>', '<script>window.course={"url":"https://otro.invalid","price":100}</script>']){
+        const page=body.replace('</body>',inert.replace('#',assigned)+'</body>');
+        const left=await observe('FG2',page),right=await observe('FG3',page.replace('price":100','price":200'));
+        ok(left.document&&right.document&&left.document!==right.document&&!left.terms&&!right.terms,'021 contexto no atribuible');
+      }
+      const referenced=(price,open,other)=>parts('0:["$","main",null,'+
+        (other?'{"more":"$2","detail":"$1"}':'{"detail":"$1","more":"$2"}')+']\n'+
+        '1:{"price":"$3","enrollmentOpen":"$4"}\n2:"extra"\n3:'+price+'\n4:'+open+'\n');
+      const refBase=await observe('FG2',referenced(100,true,false));
+      for(const [price,open,material] of [[100,true,false],[200,true,true],[100,false,true]]){
+        const next=await observe('FG3',referenced(price,open,true));
+        ok(refBase.terms&&next.terms&&refBase.document!==next.document&&
+           (refBase.terms!==next.terms)===material,'021 referencia Flight resuelta');
+      }
+      const embedded=(price,open,id)=>body.replace('</body>',
+        '<script>window.course='+JSON.stringify({price,enrollmentOpen:open,buildId:id})+'</script></body>');
+      const original=await observe('FG2',embedded(100,true,'a'));
+      for(const [price,open,material] of [[100,true,false],[101,true,true],[100,false,true]]){
+        const update=await observe('FG3',embedded(price,open,'b'));
+        ok(update.document!==original.document && JSON.stringify(update.fields)===JSON.stringify(original.fields)
+          && !!original.terms && (update.terms!==original.terms)===material,'021 ruido y oferta embebida DataPath');
       }
       for(const [from,to] of [['100','101'],[':4',':0'],['open','closed'],['01-16','01-17'],
           ['sábado','domingo'],['$La','$Lb'],['$a','$c'],['$a','$La'],['"again"','"other"'],['b:[','a:[']]){
         const r=await observe('FG3',flight('a',24,s=>s.replace(from,to)));
+        if(['100',':4','open','01-16'].includes(from))ok(r.terms!==a1.terms,'021 oferta Flight '+from);
         ok(r.document&&r.document!==a1.document&&JSON.stringify(r.fields)===JSON.stringify(a1.fields),'019 Flight cambio '+from);
       }
       for(const wrap of [s=>s.replaceAll('<script>','<script defer>'),s=>s.replace('</main>','</main><!--').replace('</body>','--></body>'),

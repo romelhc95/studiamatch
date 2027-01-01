@@ -71,6 +71,16 @@ export async function routineBank(fixture,switchTo,witness,query){
   };
   switchTo('sources_lab');
   await (await import('./sources.mjs')).sourcesBank(fixture,prepare,(op,a)=>JSON.parse(fixture(request(op,a,'sources_lab'))).value);
+  execFileSync('/usr/lib/postgresql/17/bin/createdb',['-w','-U','supabase_admin','-T','sources_lab','-O','postgres','automatic_lab']);
+  switchTo('automatic_lab');
+  let db021='automatic_lab';
+  step.verifyEditorial=await (await import('./sources.mjs')).automaticBank(fixture,prepare,
+    (op,a)=>JSON.parse(fixture(request(op,a,db021))).value,async scenario=>{
+      execFileSync('/usr/lib/postgresql/17/bin/createdb',['-w','-U','supabase_admin','-T',db021,'-O','postgres','retire_lab']);
+      switchTo(db021='retire_lab');
+      await scenario();
+      switchTo(db021='automatic_lab');
+    });
   execFileSync('/usr/lib/postgresql/17/bin/createdb',['-w','-U','supabase_admin','-T','sources_lab','-O','postgres','publication_lab']);
   switchTo('publication_lab');
   await (await import('./sources.mjs')).publicationBank(fixture,prepare,(op,a)=>JSON.parse(fixture(request(op,a,'publication_lab'))).value);

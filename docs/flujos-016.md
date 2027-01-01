@@ -1,5 +1,6 @@
 # Servicio de catálogo y entrega por cambios
 
+Para publicación automática de capturas nuevas en certificación ver [Catálogo 021](catalogo-021.md). Los plazos de publicación de las secciones 016 y 020 corresponden al modo anterior.
 La instalación 016 de certificación deja vacías las fuentes y las capturas del servicio. Ninguna migración previa cambia. Las órdenes históricas se conservan para consulta y regresión. La vía de servicio cierra si encuentra un plan u orden del piloto. Desvincular los lanzadores antiguos antes de montar el servicio.
 
 ## Iniciar y revisar

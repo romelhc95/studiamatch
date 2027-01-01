@@ -374,6 +374,7 @@ export function createCertificationAccess(env: Settings, injected?: Transport, o
         if(!current())return null;
         return {...page,view:{...page.view,memberRole,flowsOnly:true,workName:own?.alias}};
       }
+      if(memberRole==='user'&&request.form?.get('move')==='capture-withdraw')return null;
       const control=request.form?.get('move')?.startsWith('control:');
       if(control && (!editor.command || memberRole!=='admin')) return null;
       if ((request.form?.get('move')?.startsWith('control:catalog:') || request.form?.get('move')==='control:directory') &&
