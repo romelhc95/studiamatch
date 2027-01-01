@@ -90,3 +90,75 @@ export async function sourcesBank(sql,prepare,step){
   assert.equal(check(),before);
   console.log('017 FG1 3 conocidas y 1 sintética, FG2 tres turnos, FG3 privado dos, sin publicación');
 }
+
+// Clon de sources_lab. Solo el reloj de las lecturas históricas del doble se desplaza.
+export async function publicationBank(sql,prepare,step){
+  const {servicePage}=await import('../../scripts/certificacion/routine-site.mjs');
+  const {project,version}=await import('../../scripts/certificacion/services/https.mjs');
+  const {readFileSync}=await import('node:fs');
+  const config=JSON.parse(readFileSync(new URL('../../scripts/certificacion/profiles/facts-es.json',import.meta.url)));
+  const origin='https://posgrado.utec.edu.pe',url=origin+'/cursos/programa-en-python';
+  const hash=s=>createHash('sha256').update(s).digest('hex');
+  const [institution,pair]=sql("SELECT institution,encode(pair_hash,'hex') FROM catalogo_privado.routine_source WHERE seed='"+url+"'").split('|');
+  const until=Date.now()+3600000;
+  const raw=JSON.stringify({mode:'service-016',project,origins:[{institution,pair,origin,since:until-3700000,until}]});
+  const scope=hash(raw),manifest={pilot:'016',scope,mode:'free',lease:{pin:'p',version:'v',until,deadline:until,from:until-3700000}};
+  const worker=createDetailWorker(manifest,hash(JSON.stringify(manifest)));
+  const env={CERT_PERIMETRO:'verificado',CERTIFICACION_MODO:'free',CERT_NUEVA_PERMISO_SHA256:'p',
+    CERT_NUEVA_VERSION:'v',CERT_NUEVA_PILOTO:'016',CERT_NUEVA_EDICIONES_SHA256:scope,
+    SERVICE_SITE:{page:(offset,pin)=>servicePage({project,version,async query(q,[id,key]){
+      const value=JSON.parse(sql("BEGIN; SET LOCAL ROLE sm_cert_site; "+q.replace('$1',"'"+id+"'").replace('$2',"'"+key+"'")+"; COMMIT;"));
+      return {rows:[{value}]};
+    }},raw,pin,offset)}};
+  const view=async n=>{
+    const res=await worker.fetch(new Request('https://certificacion.studiamatch.com/catalog/editions?offset=0'),env);
+    assert.equal(res.status,200);
+    const page=await res.json();
+    assert.equal(page.total,n);
+    if(n){
+      const record=JSON.parse(page.rows[0]);
+      assert.equal(record.proof,null);
+      assert.equal(record.institution[0],institution);
+    }
+  };
+  const rule={topic:'Programa en Python',reader:{type:'traditional_ssr',format:'facts',config}};
+  const permit=`UPDATE routine_source SET enabled=true,spacing=10,daily=2,
+    rules=jsonb_build_array((rules->0)||'${JSON.stringify(rule)}'::jsonb),
+    until_at=now()+interval '2 hours',publish_until=now()+interval '2 hours' WHERE seed='${url}';`;
+  for(const bad of [permit.replaceAll('2 hours','25 hours'),permit.replace('Python','Otro'),permit.replace('daily=2','daily=4')])
+    assert.throws(()=>prepare(bad));
+  sql("UPDATE catalogo_privado.routine_run SET began=began-interval '1 day',finished=finished-interval '1 day'");
+  prepare(permit);
+  await view(0);
+  const take=(station,run,seq=1)=>step('take',{station,run,seq});
+  assert.equal(take('FG3','401'),null);
+  const base=take('FG2','402');
+  assert.equal(base.url,url);
+  assert.equal(base.engine.length,2);
+  const fields={...base.rule,name:'Programa en Python',duration:'94 horas lectivas',mode:'Virtual',start:'2099-02-15',price_status:'consultar'};
+  delete fields.reader;
+  const document='v1:'+hash('contenido');
+  const data={fields,document,status:200,hash:hash('base'),enginePin:base.enginePin,
+    inference:{used:true,duration:true,mode:false,provider:'cloudflare',model:'llama-3.1-8b-instruct',
+      attempts:[{provider:'cloudflare',model:'llama-3.1-8b-instruct',result:'confirmed'}]}};
+  const finish=(station,run,job,data)=>step('finish',{station,run,seq:1,job,data});
+  assert.throws(()=>finish('FG2','402',base.job,{...data,enginePin:hash('otro')}));
+  assert.equal(finish('FG2','402',base.job,data).state,'qualified');
+  assert.equal(take('FG2','402',2),null);
+  await view(0);
+  sql("SELECT pg_sleep(10.1)");
+  const m=take('FG3','403');
+  assert.equal(m.engine,null);
+  assert.deepEqual(m.replay,{document,duration:fields.duration,mode:null});
+  assert.equal(finish('FG3','403',m.job,{fields,document,status:200,hash:hash('actual')}).state,'current');
+  assert.equal(take('FG3','403',2),null);
+  assert.equal(sql("SELECT result->>'policy' FROM catalogo_privado.routine_run WHERE execution='402'"),'quality-011');
+  await view(1);
+  assert.equal((await worker.fetch(new Request('https://certificacion.studiamatch.com/api/informacion',{method:'POST'}),env)).status,403);
+  const catalog=()=>sql("SELECT readings,editable FROM catalogo_privado.routine_catalog WHERE address='"+url+"'");
+  assert.equal(catalog(),'2|f');
+  prepare("UPDATE routine_source SET enabled=false,publish_until=NULL WHERE seed='"+url+"';");
+  await view(0);
+  assert.equal(catalog(),'2|f');
+  console.log('020 UTEC FG2, FG3, Site y Pages 0/1/0, catálogo y veto de contacto');
+}

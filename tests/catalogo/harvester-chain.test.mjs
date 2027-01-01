@@ -61,7 +61,7 @@ function setup(outcomes,timeout,identity={model:ids[0]}){
       enriched:()=>({description_long:'Taller de 4 horas · Viernes',mode:'Virtual',duration}),classified:v=>v},
     enrich:vault.enrich
   });
-  return {calls,adapters,chain,run};
+  return {calls,adapters,chain,run,enrich:vault.enrich};
 }
 
 test('FG2 respeta cada posición, el primer éxito, la desactivación y el agotamiento sin mezclar claves',async()=>{
@@ -367,4 +367,33 @@ test('Groq permite elegir Llama del catálogo sin confundirlo con el alias OSS n
   for(const entry of entries)assert.deepEqual((await vault.enrich(entry,input)).answer,literal);
   response={...literal,duration:'40 horas'};
   assert.equal((await vault.enrich(entries[0],input)).attempts[0].result,'unusable');
+});
+
+test('020 · ejecución FG2, tercer proveedor con literal de título o descripción y FG3 sin consulta',async()=>{
+  const {single}=await import('../../scripts/certificacion/acciones/dispatch.mjs');
+  const {project}=await import('../../scripts/certificacion/services/https.mjs');
+  for(const field of ['name','description']){
+    const {calls,chain,enrich}=setup([429,429]);
+    const rule={url,slug:'datos',edition:'1',institution:'ensayo',category_name:'Datos',authority:'Banco',zone:'America/Lima',topic:'Datos'};
+    const course={'@type':'Course',url,about:'Datos',startDate:'2030-01-01',name:'Curso',courseMode:'Virtual',[field]:'Taller de 4 horas'};
+    const read=async()=>Object.defineProperty(Response.json(course),'url',{value:url});
+    let data,replay;
+    const db={project,enrich,async step(op,a){
+      if(op==='take')return {job:'j',url,origin:new URL(url).origin,spacing:10,rule,profile:{institution_id:'ensayo'},
+        ...a.station==='FG2'?{engine:chain,enginePin:'a'.repeat(64)}:{replay}};
+      data=a.data;
+      return {job:a.job,state:'recorded'};
+    }};
+    await single(db,read,'FG2','1',1);
+    assert.deepEqual(calls,[0,1,2]);
+    assert.equal(data.fields.duration,'4 horas');
+    assert.equal(data.inference.provider,'cloudflare');
+    replay={document:data.document,duration:data.fields.duration,mode:null};
+    await single(db,read,'FG3','2',1);
+    assert.equal(data.fields.duration,'4 horas');
+    course[field]='Taller de 5 horas';
+    await single(db,read,'FG3','3',1);
+    assert.equal(data.fields.duration,null);
+    assert.deepEqual(calls,[0,1,2]);
+  }
 });

@@ -1,3 +1,5 @@
+import {infer} from '../station.mjs';
+import {evidence,validate} from '../extraction.mjs';
 import {flight} from './flight.mjs';
 import {createHash} from 'node:crypto';
 import {discover,courseReader} from '../course.mjs';
@@ -63,10 +65,37 @@ async function documentProof(bytes,raw){
   return 'v1:'+createHash('sha256').update(buildStamp?'stamp:':'html:').update(stable).digest('hex');
 }
 
+// Solo literales de una ficha. La agenda no es un resumen ni acredita duración.
+async function complete(task,data,stage,input,output,enrich,began){
+  const {signals}=input;
+  if(!['duration','mode'].some(k=>output[k]===null)||
+     [signals?.duration,signals?.mode].includes('conflict'))return;
+  const summary=signals?signals.summary:task.rule.reader?null:input.description_long;
+  const text=[input.name,summary].filter(Boolean).join(' · ');
+  let request;
+  try{request=evidence({...output,description_long:text});}catch{return;}
+  if(!request)return;
+  if(stage==='FG3'){
+    const prior=task.replay;
+    if(!prior||!data.document||prior.document!==data.document)return;
+    const verified=validate(request,{duration:prior.duration,mode:prior.mode});
+    for(const k of request.missing)if(verified[k]!==null)output[k]=verified[k];
+  }else if(task.engine&&task.enginePin){
+    data.enginePin=task.enginePin;
+    if(!enrich||Date.now()-began>5000){
+      data.inference={used:false,reason:'unavailable'};
+      return;
+    }
+    try{data.inference=await infer(task.engine,request,enrich,output,true);}
+    catch{data.inference={used:false,reason:'unconfirmed'};}
+  }
+}
+
 // Solo se lee la dirección concedida por PG. Una URL descubierta no otorga
 // autoridad de salida. El despliegue debe limitar la salida a destinos públicos.
-export async function perform({step,monitor019=true},station,run,read){
+export async function perform({step,monitor019=true,enrich},station,run,read){
   check(stations.includes(station)&&whole(run));
+  const began=Date.now();
   const task=await step('take',{station,run});
   if(task===null)return {state:'idle',wait:0};
   if(task?.joined===true&&Object.keys(task).length===1)return {state:'joined',wait:0};
@@ -90,7 +119,9 @@ export async function perform({step,monitor019=true},station,run,read){
         const reader=courseReader(rule);
         const normalized=await reader.normalized(bytes,profile,url);
         if(monitor019)data.document=await documentProof(bytes,data.hash);
-        data.fields=reader.classified(reader.enriched(normalized));
+        const output=reader.enriched(normalized);
+        if(monitor019)await complete(task,data,station,normalized,output,enrich,began);
+        data.fields=reader.classified(output);
       }
     }catch{data.issue='evidence';}
   }else await res.body?.cancel();

@@ -1,3 +1,5 @@
+import {custody} from "../../../scripts/certificacion/custody.mjs";
+import {Rejected} from "../../../scripts/certificacion/providers.mjs";
 import {perform} from '../../../scripts/certificacion/acciones/routine.mjs';
 import vectors from '../../pg17/profiles011.json';
 import {dmc} from '../../../scripts/certificacion/dmc.mjs';
@@ -34,14 +36,14 @@ export async function profileCases(ok,deny,base,index,product){
     rule.slug='ensayo-'+n;
     const origin=new URL(url).origin;
     const profile={seed_urls:[seed],site_type:type,max_courses_per_run:1,institution_id:who};
-    const observe=async(station,html)=>{
+    const observe=async(station,html,options={})=>{
       let data;
       const step=async(op,args)=>{
-        if(op==='take')return {job:'demo',origin,url,rule,profile,spacing:2};
+        if(op==='take')return {job:'demo',origin,url,rule,profile,spacing:2,...options.task};
         data=args.data;
         return {job:'demo',state:'recorded'};
       };
-      await perform({step},station,'1',async()=>Object.defineProperty(new Response(html),'url',{value:url}));
+      await perform({step,enrich:options.enrich},station,'1',async()=>Object.defineProperty(new Response(html),'url',{value:url}));
       return data;
     };
     const baseDoc=await observe('FG2',body),sameDoc=await observe('FG3',body);
@@ -257,6 +259,28 @@ export async function profileCases(ok,deny,base,index,product){
     }
     if(body===four){
       const empty=body.replace('6 semanas','').replace('Representación de datos de ensayo.','4 horas');
+      const engine=[{provider:'openai',model:'gpt-4.1-nano'},{provider:'cloudflare',model:'llama-3.1-8b-instruct'}];
+      let hits=0;
+      const vault=custody(Buffer.alloc(32,1),new Map([
+        ['openai',{extract:async()=>{throw new Rejected();}}],
+        ['cloudflare',{extract:async({request:req,secret})=>{
+          hits++;
+          ok(!secret&&req.description==='4 horas'&&req.missing.join()==='duration','020 solo literal');
+          return {duration:'4 horas',mode:null};
+        }}]
+      ]));
+      engine[0]=vault.seal('openai',engine[0].model,'prueba-local');
+      const options={task:{engine,enginePin:'1'.repeat(64)},enrich:vault.enrich};
+      const filled=await observe('FG2',empty,options);
+      ok(filled.fields.duration==='4 horas'&&filled.inference.provider==='cloudflare'&&filled.inference.attempts[0].result==='rejected'&&!JSON.stringify(filled).includes('cipher'),'020 segundo proveedor');
+      const replay={document:filled.document,duration:'4 horas',mode:null};
+      const watch=html=>observe('FG3',html,{...options,task:{replay}});
+      ok((await watch(empty)).fields.duration==='4 horas'&&(await watch(empty.replace('4 horas','5 horas'))).fields.duration===null,'020 seguimiento sin motor');
+      for(const page of [body,empty.replace('4 horas','4 horas o 6 horas'),empty.replace('carga"></dd>','carga">Inválido</dd>')])
+        await observe('FG2',page,options);
+      ok(hits===1,'020 no repetir ni inferir contradicciones');
+      const failed=await observe('FG2',empty,{...options,enrich:async()=>{throw Error();}});
+      ok(failed.fields.duration===null&&failed.inference.reason==='unconfirmed','020 acuse perdido a revisión');
       for(const selected of [{provider:'openai',model:'gpt-4.1-nano'},{provider:'cloudflare',model:'llama-3.1-8b-instruct'}]){
         port.engine=async()=>selected;
         for(const [name,html,expected,reason] of [

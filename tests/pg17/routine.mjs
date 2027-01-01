@@ -71,6 +71,9 @@ export async function routineBank(fixture,switchTo,witness,query){
   };
   switchTo('sources_lab');
   await (await import('./sources.mjs')).sourcesBank(fixture,prepare,(op,a)=>JSON.parse(fixture(request(op,a,'sources_lab'))).value);
+  execFileSync('/usr/lib/postgresql/17/bin/createdb',['-w','-U','supabase_admin','-T','sources_lab','-O','postgres','publication_lab']);
+  switchTo('publication_lab');
+  await (await import('./sources.mjs')).publicationBank(fixture,prepare,(op,a)=>JSON.parse(fixture(request(op,a,'publication_lab'))).value);
   switchTo('routine_lab');
   const run=(station,id)=>perform({step},station,id,async address=>{
     reads++;

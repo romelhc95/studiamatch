@@ -8,7 +8,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 function check(value){if(!value) throw Error('Ejecución FG no acreditada');}
 // Una sola llamada al custodio. Una cadena sin acuse no permite deducir qué
 // posición llegó a ejecutarse. Nunca volver a empezar ni inventar procedencia.
-async function infer(engine,request,enrich,output,profile){
+export async function infer(engine,request,enrich,output,profile){
   const chain=Array.isArray(engine)?engine:[engine];
   check(chain.length>0 && chain.length<=3 && new Set(chain.map(x=>x.provider)).size===chain.length);
   for(const item of chain)modelName(item.provider,item.model);
