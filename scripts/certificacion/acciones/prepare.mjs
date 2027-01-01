@@ -118,7 +118,7 @@ export async function consistent(env,receipt,profile){
 }
 
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
-async function complete(tx,stage,receipt,phase){
+export async function complete(tx,stage,receipt,phase){
   const {sha,tree,target,proof}=stage,p=await tx.get('pending'),meta=await tx.get('package');
   check(Array.isArray(p?.done)&&p.sha===sha&&p.tree===tree&&p.sent===null&&p.component===p.done.at(-1)&&
     p.done.includes('flows')&&same(p.done,['database',...names].filter(k=>p.done.includes(k)))&&

@@ -253,6 +253,8 @@ for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53
     if(url.startsWith(base)){
       assert.ok(!url.includes('/artifacts'));
       reads++;
+      if(fault==='ok'&&writes.length===7&&storage.get('loading')==='close'&&!env.FINAL_ONLY)
+        return new Response(null,{status:403,headers:{'x-ratelimit-remaining':'0','retry-after':'300'}});
       if(temporary==='timeout'){
         return new Promise((_,reject)=>{
           const keep=setTimeout(()=>reject(Error('Faltó el timeout')),8000);
@@ -830,6 +832,30 @@ for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53
       assert.equal(await gate(),425);break;
     }
     if(!fault.startsWith('resume')||i){await fire();await fire();}
+    if(fault==='ok'&&i){
+      const stop=storage.get('final-stop:'+head);
+      assert.equal(stop.reason,'github-403');assert.equal(await gate(),425);
+      const t=stop.at;
+      try{
+        Date.now=()=>t+310000;
+        const pin={sha:head,tree:root,before:parent,hash,from:t,to:t+1000,expires:t+3600000,
+          versions:Object.fromEntries(names.map(n=>[n,active[n]]))};
+        env.FINAL_ONLY=JSON.stringify(pin);
+        const tip='9'.repeat(40);
+        github['actions/runs/'+ci].run_attempt=1;
+        github['git/commits/'+head].parents=[{sha:parent},{sha:tip}];
+        github['pulls/45'].base.sha=parent;github['pulls/45'].head={sha:tip,repo:repository};
+        github['pulls/45/reviews?per_page=100'][0].commit_id=tip;
+        const pending=storage.get('pending');
+        storage.set('pending',{...pending,sent:'uncertain'});
+        await assert.rejects(fire);assert.equal(await gate(),425);
+        storage.set('pending',pending);
+        await fire();await fire();
+        assert.equal(storage.get('final-only:'+head).state,'done');
+        assert.equal(await gate(),204);assert.equal(writes.length,7);
+        assert.deepEqual(storage.get('final-stop:'+head),stop);
+      }finally{Date.now=clock;delete env.FINAL_ONLY;}
+    }
     if(incident&&i){
       if(seal)assert.equal(storage.get('final-read:'+head).reason,'github-timeout');
       else assert.equal(storage.get('read-wait:promote:'+head).category,'github-timeout');

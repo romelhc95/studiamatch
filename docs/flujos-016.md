@@ -212,3 +212,23 @@ Para Site usar CERT_MODE=service-016 y CERT_PERMIT con mode service-016, project
 **Retirada.** Detener disparos y deshabilitar la fuente quitando publish_until en la misma transacción bajo custodia. Releer Site y el catálogo privado. Retirar enlaces opcionales y renovar pines si procede. Un fallo antes de COMMIT permite ROLLBACK. Tras instalar, conservar historial y corregir con una nueva migración. El parche inverso solo revierte código sin instalar.
 
 **Ensayo sin proveedores.** Ejecutar los dos trabajos de Catálogo. PG17 comprueba 019→020, retorno, Site y Pages con permisos simulados. Ejecutar también `node --test tests/catalogo/harvester-chain.test.mjs tests/catalogo/flows.test.mjs` y `bash tests/catalogo/dmc/run.sh` con los binarios locales indicados arriba.
+
+### Cierre privado después de agotar cuota en el último HEAD
+
+Solo para certificación y con aprobación independiente del módulo. No sirve para recuperar una carga o promoción, una discrepancia de contenido, el caso histórico #50 ni un cierre sin prueba de cuota. Mantener el HEAD protegido quieto. Detener el reloj y acreditar por separado los seis destinos efectivos, el inventario y la hora UTC del último GET. Conservar el Durable Object y su registro original. No repetir el depósito ni iniciar otra preparación.
+
+Instalar únicamente el receptor revisado. Para #57 mantener los cuatro lectores efectivos de ese corte, incluida DATABASE de 019. No instalar los adaptadores 020 hasta confirmar #57 y preparar el corte siguiente. Retirar RECOVER_SHA, RECHECK_TREE, SEAL_SHA, CONTINUE_SHA y CONTINUE_GATEWAY_VERSION. Configurar **FINAL_ONLY** como texto JSON privado de un solo corte. No incluirlo en el descriptor permanente.
+
+| Campo | Comprobación previa |
+|---|---|
+| sha, tree, before | SHA completo de develop, árbol y primer padre directo |
+| hash | SHA-256 del paquete del trabajo de depósito, cotejado con build |
+| versions | Objeto con los UUID efectivos de panel, site, public-source, routine-gateway, dispatch y admin bajo esas seis claves exactas |
+| from, to | Milisegundos Unix del intervalo observado de la parada, inicio incluido y fin excluido, hasta diez segundos |
+| expires | Milisegundos Unix del límite propio de autorización, futuro de hasta 24 horas |
+
+Para #57 acotar al segundo observado desde 2027-01-01T17:21:27Z con margen máximo de seis segundos adicionales. El perfil se reconstruye con los retornos y recibos privados. Debe coincidir con la huella comprobada, el mandato y el cierre. Se exige una ronda, los dos antecedentes de lectura, solo pasarela y Dispatch cambiados y ningún envío incierto. Una discrepancia impide la confirmación. En cortes siguientes solo se acepta la misma clase de parada tipada de HEAD por cuota, con padre directo, PR de dos padres, CI en primer intento y autorización propia.
+
+Restablecer solo el cron habitual de tres minutos. Mientras exista FINAL_ONLY se bloquean depósitos, alarmas y promoción. El cron usa lecturas GitHub y effective de los cuatro grupos. Solo un 403 con saldo cero permite diferir al mayor plazo entre tres minutos, Retry-After y reset más un segundo. El diario admite hasta cuatro rondas totales de lectura con el mismo texto de autorización. Cada ronda comprueba de nuevo toda la evidencia. Si la ejecución queda en checking o held, parar y conciliar sin borrar ni reintentar. Una pérdida de acuse de transacción se comprueba por lectura. La confirmación atómica conserva los antecedentes y aplica la limpieza ordinaria del paquete.
+
+Exigir 204 de ready para SHA y árbol y cotejo independiente de seis versiones. Pausar el cron, retirar FINAL_ONLY y restaurar el reloj ordinario solo con el montaje correspondiente. No cambiar el espacio del diario ni reutilizar el mandato. El retorno al receptor anterior con el reloj parado conserva el registro, sin deshacer una confirmación ya escrita. Pages requiere su propio cotejo.
