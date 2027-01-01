@@ -1,4 +1,4 @@
-import {mandateKey,sealEvidence} from './reconcile.mjs';
+import {activeMandate,sealEvidence} from './reconcile.mjs';
 import {check} from './contrato.mjs';
 import {groups,digest} from './delivery.mjs';
 import {verified} from './receiver.mjs';
@@ -41,7 +41,7 @@ export async function advance(storage,env,read,promote,grant){
     }
     if(env.SEAL_SHA!==undefined)return;
     if(['verify','continue','seal'].includes(next)){
-      if(!sha||env.RECOVER_SHA!==sha||!await tx.get(mandateKey(env,sha))||
+      if(!sha||env.RECOVER_SHA!==sha||!await activeMandate(tx,env,sha)||
         Date.now()<(await tx.get('deferred:'+sha)??0))return;
     }else if(env.BRANCH==='develop'){
       if(env.RECOVER_SHA!==undefined||env.CONTINUE_SHA!==undefined)return;
@@ -61,7 +61,7 @@ export async function advance(storage,env,read,promote,grant){
     return close(storage,env,release,read,phase,record.until);
   }
   const recovering=['verify','continue','seal'].includes(phase);
-  const mandate=recovering?await storage.get(mandateKey(env,release.sha)):null;
+  const mandate=recovering?await activeMandate(storage,env,release.sha):null;
   if(recovering)check(env.RECOVER_SHA===release.sha&&JSON.stringify(mandate.original)===JSON.stringify(stage)&&
     mandate.cut===(await storage.get('profile')).CUT_SHA256);
   const until=recovering?mandate.until:originalUntil;

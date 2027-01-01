@@ -93,20 +93,21 @@ for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sh
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
 const incidentSha='6bfc11f9fe5cf3c9854e5714272dd1986b9a63bc',incidentTree='2c9fd25a1926bf337fabf1a449b5c6473ef25a90';
 const legacy=[base48,merge48,tree48,tip48];
-for(const fault of ['quota53','plain53','head53','lost53','legacy53','gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale017','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53','lost53','legacy53','gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale017','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
   'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','manual','gap48','lostDeposit','ok']){
+  const uncertain=fault==='uncertain53',late=uncertain||fault==='late53';
   const blocked=fault.endsWith('53');
   const modern=fault==='gap51';
   const [base48,merge48,tree48,tip48]=modern?[gap51.base,gap51.merge,gap51.tree,gap51.tip]:legacy;
   const incident=fault.startsWith('cut50'),seal=fault.startsWith('cut50Seal');
-  const gap=modern||incident||fault.startsWith('resume')||['gap48','manual'].includes(fault),before=blocked?'645d08cc40be2e987e74387beb82fe95dcc64f4a':incident?'b94adbfde7cd99354dfc07f8d6d7bc0f09d23df0':gap?base48:base45;
+  const gap=modern||incident||fault.startsWith('resume')||['gap48','manual'].includes(fault),before=late?'22cf3f0177edb3baf8f15922968512f195ae8643':blocked?'645d08cc40be2e987e74387beb82fe95dcc64f4a':incident?'b94adbfde7cd99354dfc07f8d6d7bc0f09d23df0':gap?base48:base45;
   const active={},known={},workers={},policies={},gateway='routine-gateway';
   for(const name of names){
     const v=structuredClone(versions[name]);
     if(name===gateway)v.bindings.find(b=>b.name==='COMMIT').text=before;
     // Primer merge mixto. Solo existen las seis versiones anteriores.
-    if(blocked?[gateway,'admin'].includes(name):!gap||name===gateway)v.modules[0].content_base64=Buffer.alloc(720).toString('base64');
+    if(uncertain?name===gateway:blocked?[gateway,'admin'].includes(name):!gap||name===gateway)v.modules[0].content_base64=Buffer.alloc(720).toString('base64');
     if(fault==='flags'&&name==='public-source')v.compatibility_flags.pop();
     workers[name]=v.worker_id;policies[name]=await policyPin(name,v);
     active[name]=v.id;known[v.id]=v;
@@ -211,6 +212,11 @@ for(const fault of ['quota53','plain53','head53','lost53','legacy53','gap51','cu
         if(phase==='confirm'&&((fault==='cut50Seal'&&!waiting)||fault==='cut50SealTwice'))temporary=429;
         if(phase==='close'&&!waiting)temporary='timeout';
       }
+      if(fault==='limit53'&&phase==='continue')temporary=403;
+      if(fault==='plain53'&&generation===1&&phase==='continue'&&!storage.has('round:'+first))temporary=403;
+      if(late&&generation===1&&phase==='continue'&&!storage.has('round:'+first)){
+        const stamp=Date.now()+5000;Date.now=()=>stamp;temporary=403;
+      }
       if(blocked&&generation===1&&phase==='promote')temporary=403;
       if(fault==='cut50'&&phase==='continue'&&!faultOnce){temporary='timeout';faultOnce=true;}
       if(fault==='cut50'&&phase==='promote'&&generation===2&&!storage.has('normal-wait:'+'4'.repeat(40)))temporary='timeout';
@@ -252,7 +258,7 @@ for(const fault of ['quota53','plain53','head53','lost53','legacy53','gap51','cu
           o.signal.addEventListener('abort',()=>{clearTimeout(keep);reject(o.signal.reason);});
         });
       }
-      if(temporary&&url.endsWith('branches/develop'))return new Response(null,{status:temporary,headers:fault==='quota53'?{'x-ratelimit-remaining':'0','x-ratelimit-reset':String(Math.floor(Date.now()/1000)+3600)}:fault==='resume403'?{'x-ratelimit-remaining':'0'}:{}});
+      if(temporary&&(url.endsWith('branches/develop')||late&&storage.get('loading')==='continue'&&url.endsWith('actions/runs/53012286738')))return new Response(null,{status:temporary,headers:fault==='quota53'?{'x-ratelimit-remaining':'0','x-ratelimit-reset':String(Math.floor(Date.now()/1000)+3600)}:fault==='resume403'?{'x-ratelimit-remaining':'0'}:{}});
       if(seal&&env.SEAL_SHA&&url.endsWith('branches/develop')&&fault==='cut50SealTx'&&!faultOnce){
         faultOnce=true;
         const tx=storage.transaction;
@@ -328,14 +334,14 @@ for(const fault of ['quota53','plain53','head53','lost53','legacy53','gap51','cu
           if(fault==='linkLate')live.bindings.find(b=>b.name==='CERT_ENROL').service='otro';
         }
         if((fault==='panelLate'&&writes.length===6)||(fault==='docsLate'&&writes.length===7))active.panel=versions.panel.id;
-        if((fault==='lost53'&&name===gateway)||fault==='cut50Lost'||fault==='resumeLost'||fault==='lost'||(fault==='lostAdminLate'&&name==='admin'))throw Error('sin acuse');
+        if(((uncertain||fault==='lost53')&&name===gateway)||fault==='cut50Lost'||fault==='resumeLost'||fault==='lost'||(fault==='lostAdminLate'&&name==='admin'))throw Error('sin acuse');
         return ok({id:id()});
       }
     }
     assert.fail('Solicitud inesperada');
   };
-  const first=blocked?'22cf3f0177edb3baf8f15922968512f195ae8643':sha;
-  for(const [i,[head,root,parent]] of [[blocked?first:incident?incidentSha:sha,blocked?'50d2c831ce5ec084c373813e1b437196b7aa3bce':incident?incidentTree:tree,before],['4'.repeat(40),'5'.repeat(40),incident?incidentSha:first]].entries()){
+  const first=late?'d03048a5c515b2dab5832f9082e42d4c14424f3a':blocked?'22cf3f0177edb3baf8f15922968512f195ae8643':sha;
+  for(const [i,[head,root,parent]] of [[blocked?first:incident?incidentSha:sha,late?'2a6d7822b92c620e1a6fa81aae8a188a03dcd04a':blocked?'50d2c831ce5ec084c373813e1b437196b7aa3bce':incident?incidentTree:tree,before],['4'.repeat(40),'5'.repeat(40),incident?incidentSha:first]].entries()){
     const regenerate=fault==='manual'&&i===1,event=regenerate?'workflow_dispatch':'push';
     const priorGateway=active[gateway];
     if(i){
@@ -632,7 +638,7 @@ for(const fault of ['quota53','plain53','head53','lost53','legacy53','gap51','cu
       await fire();
       const stop=storage.get('read-stop:promote:'+head),record='recovery:'+head;
       assert.equal(stop?.category,fault==='quota53'?'github-403':'github-forbidden');
-      assert.equal(await gate(),425);assert.deepEqual(loads,[gateway,'admin']);assert.deepEqual(writes,[]);
+      assert.equal(await gate(),425);assert.deepEqual(loads,uncertain?[gateway]:[gateway,'admin']);assert.deepEqual(writes,[]);
       if(fault==='legacy53')storage.set('read-stop:promote:'+head,{phase:'promote',category:'validation',at:stop.at,retry:false});
       ledger=new ReleaseLedger({storage},env);
       const claim=async()=>{await ledger.process();assert.ok(!alarm&&!storage.has(record));};
@@ -667,14 +673,55 @@ for(const fault of ['quota53','plain53','head53','lost53','legacy53','gap51','cu
           assert.equal(await gate(),425);assert.deepEqual(writes,[]);
           console.log('Deriva previa, cero mandatos y promociones');break;
         }
+        if(late)Date.now=()=>Date.parse('2027-01-01T01:27:37Z');
         console.log('403 previo, sin mandato ni sondeo anticipado',fault);
         await fire();
         const recovered=structuredClone(storage.get(record));
         assert.equal(recovered.until-recovered.claimed,135000);
         assert.ok(recovered.claimed>recovered.original.until);
-        Date.now=()=>tick+5000000;
+        if(fault==='limit53'){
+          const base=Date.now();
+          for(let step=1;step<=4;step++){
+            Date.now=()=>base+step*181000;
+            ledger=new ReleaseLedger({storage},env);await fire();
+            assert.equal(storage.get('round:'+head),Math.min(step,3));
+            assert.equal(writes.length,0);assert.deepEqual(loads,uncertain?[gateway]:[gateway,'admin']);
+          }
+          assert.equal(await gate(),425);
+          console.log('Tres ventanas de lectura agotadas sin activación ni recarga');break;
+        }
+        if(late){
+          const key='read-stop:continue:'+head,fact=storage.get(key),at=Date.now();
+          assert.equal(fact.category,'github-forbidden');assert.equal(fact.at,recovered.claimed+5000);
+          assert.ok(!alarm&&!writes.length);
+          // Forma persistida por v19. El banco diferencial usa directamente el binario previo.
+          const old={phase:'continue',category:fact.category,retry:false,at};
+          storage.set(key,old);
+          ledger=new ReleaseLedger({storage},env);
+          Date.now=()=>at+180001;
+          for(const [k,v] of [[key,{...old,at:at-1}],[key,{...old,at:at+7000}],[key,{...old,category:'validation'}],
+            ['pending',{sent:'uncertain'}],['closing',{}],['deferred:'+head,1]]){
+            storage.set(k,v);await ledger.process();assert.ok(!alarm&&!storage.has('round:'+head));
+            if(k===key)storage.set(key,old);else storage.delete(k);
+          }
+          await fire();
+          assert.equal(storage.get('round:'+head),1);assert.deepEqual(storage.get(key),old);
+          if(uncertain){
+            const terminal=structuredClone(storage.get(key+':1'));
+            assert.equal(terminal.category,'reserved');assert.equal(terminal.retry,false);
+            assert.equal(terminal.notBefore,null);assert.equal(terminal.round,1);
+            for(const elapsed of [400000,800000]){
+              Date.now=()=>at+elapsed;ledger=new ReleaseLedger({storage},env);await fire();
+              assert.deepEqual(storage.get(key),old);assert.deepEqual(storage.get(key+':1'),terminal);
+              assert.equal(storage.get('pending').sent,'uncertain');assert.equal(await gate(),425);
+              assert.deepEqual(loads,[gateway]);assert.deepEqual(writes,[gateway]);assert.ok(!alarm);
+            }
+            console.log('v19 intacta y reserved en ronda 1 tras dos reinicios, una activación y 425');break;
+          }
+          console.log('403 tras HEAD 200, v19 recuperada sin sustituir el mandato');
+        }else Date.now=()=>tick+5000000;
         await fire();assert.deepEqual(storage.get(record),recovered);
-        assert.deepEqual(loads,[gateway,'admin']);
+        assert.deepEqual(loads,uncertain?[gateway]:[gateway,'admin']);
         const failed=fault==='lost53';
         assert.deepEqual(writes,failed?(fault==='lost53'?[gateway]:[]):[gateway,'admin']);
         assert.equal(await gate(),failed?425:204);

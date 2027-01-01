@@ -22,6 +22,9 @@ try{
   }
   symlinkSync(resolve('web'),join(root,'web'),'dir');
   run('admin/cloudflare/compilar-previa.cjs',resolve('web'),'admin/cloudflare');
+  run(resolve('web/node_modules/typescript/bin/tsc'),'--allowJs','--skipLibCheck','--strict',
+    '--target','es2022','--module','commonjs','--moduleResolution','node','--outDir','queue','admin/cloudflare/queue.ts');
+  run(resolve('tests/catalogo/ficha-018.cjs'));
   run(services+'/build.mjs',pack);
   const entries=['admin','approve','custody','enrol','flow','manual','night','panel','site'].map(name=>name+'.mjs');
   assert.deepEqual(readdirSync(pack).sort(),entries);

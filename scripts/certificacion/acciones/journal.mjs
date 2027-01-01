@@ -1,4 +1,4 @@
-import {mandateKey} from './reconcile.mjs';
+import {activeMandate} from './reconcile.mjs';
 import {recovery} from './recovery.mjs';
 import {prepare,queue} from './prepare.mjs';
 import {check,revision,whole} from './contrato.mjs';
@@ -54,7 +54,7 @@ export function publisher(storage,env,packet,resuming=false,grant,mandate){
         if(target==='certification'){
           const stage=await tx.get('staging');
           check(stage?.sha===sha&&stage.tree===tree&&stage.before===request.before&&
-            (mandate?(await tx.get(mandateKey(env,sha)))?.until:stage.until)===prepared.until&&
+            (mandate?(await activeMandate(tx,env,sha))?.until:stage.until)===prepared.until&&
             Date.now()<prepared.until&&await tx.get('loading')===phase&&
             await tx.get('checked')===prepared.cut);
         }

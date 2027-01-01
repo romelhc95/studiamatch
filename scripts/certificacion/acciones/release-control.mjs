@@ -84,13 +84,23 @@ export async function resume(storage,env,read=fetch,grant){
         check(await tx.get('loading')===phase&&(await tx.get('staging'))?.sha===sha);
         const reserved=await tx.get('pending')!==undefined||await tx.get('closing')!==undefined;
         const at=Date.now()+delay;
-        const allowed=!reserved&&category!=='github-forbidden'&&Number.isFinite(at)&&at+30000<until&&await tx.get(key)===undefined&&
+        const renewal=mandate&&env.RECHECK_TREE===stage.tree;
+        const allowed=!renewal&&!reserved&&category!=='github-forbidden'&&Number.isFinite(at)&&at+30000<until&&await tx.get(key)===undefined&&
           await tx.get('phase')===undefined&&await tx.get('checked')===(await tx.get('profile')).CUT_SHA256;
         const fact={phase,category:reserved?'reserved':category,at:Date.now(),retry:allowed};
         if(!reserved&&phase==='promote'&&!allowed)fact.format=2;
         if(!reserved&&phase==='promote'&&!allowed&&rereadable(category)){
           // El plazo antiguo nunca cambia. No anticipar el reset comunicado.
           fact.notBefore=Number.isSafeInteger(at)?at:null;
+        }
+        if(renewal){
+          const round=mandate.round??0;
+          const stop='read-stop:continue:'+sha+(round?':'+round:'');
+          check(await tx.get(stop)===undefined&&await tx.get('phase')===undefined&&
+            await tx.get('checked')===mandate.cut&&(await tx.get('round:'+sha)??0)===round);
+          await tx.put(stop,{...fact,format:3,round,cut:mandate.cut,
+            notBefore:!reserved&&Number.isSafeInteger(at)?Math.max(fact.at+180000,at):null});
+          return false;
         }
         await tx.put((allowed?'read-wait:':'read-stop:')+phase+':'+sha,fact);
         if(!allowed)return false;
