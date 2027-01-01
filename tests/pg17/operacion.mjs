@@ -6,7 +6,7 @@ import {adminBank} from './pilot-admin.mjs';
 import {pilotSQL} from '../../db/free-nueva/conciliar.mjs';
 import {pairSQL,guard012,orderGuard,firstReservationSQL,identifyOwnerSQL} from '../../db/free-nueva/contrato.mjs';
 import {inventorySQL} from '../../db/free-nueva/perfiles.mjs';
-export async function testPilot({sql,copy011,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources,catalog,monitor,receiptSQL}) {
+export async function testPilot({sql,copy011,sha,denied,read,applyNext,inspect,snapshot,pin,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources,catalog,monitor,enrichment,receiptSQL}) {
 // La regresión histórica sobre 012 conserva su inventario exacto.
 const act=pairSQL.replaceAll(orderGuard,()=>guard012);
 const bench=(body,ts=['institutions','institution_profiles','flow_control','flow_batch'])=>`BEGIN;
@@ -93,7 +93,7 @@ assert.equal(stable(),old);
 assert.equal(sql(receiptSQL(pin)),receipt006);
 applyNext(pilot,false,true);
 await (await import('./clientes.mjs')).clients(sql,inspect,sql(witness));
-await (await import('./https.mjs')).transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources,catalog,monitor,denied,read});
+await (await import('./https.mjs')).transition({sql,copy011,inspect,snapshot,stable,applyNext,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources,catalog,monitor,enrichment,denied,read});
 await (await import('./first-race.mjs')).firstRace('replay_lab',witness,first);
 const identify=subject=>`BEGIN; SET LOCAL sm.expected_target='${sql(witness)}';
  SET LOCAL sm.owner_request='${JSON.stringify({subject,workName:first.workName})}';
@@ -105,7 +105,7 @@ const extended=inventory();
 const changed=snapshot();
 changed.layout.serviceScope=false;
 assert.throws(()=>inspect(changed));
-assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version,visibility.version,inspection.version,sources.version,catalog.version,monitor.version]});
+assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version,visibility.version,inspection.version,sources.version,catalog.version,monitor.version,enrichment.version]});
 assert.equal(sql('SET ROLE anon; SELECT version FROM public.studiamatch_version_certificacion'),https.version);
 assert.equal(JSON.parse(sql(receiptSQL(pin))).verified,false);
 assert.throws(()=>applyNext(pilot));
@@ -200,7 +200,7 @@ cycle('Desactivado',true);
 denied(command(off),'Par, origen o estado incompatible');
 denied(command({...order,id:randomUUID()}),'Par, origen o estado incompatible');
 assert.equal(inventory(),extended);
-assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version,visibility.version,inspection.version,sources.version,catalog.version,monitor.version]});
+assert.deepEqual(inspect(),{state:'partial',count:12,pending:[orders.version,night.version,visibility.version,inspection.version,sources.version,catalog.version,monitor.version,enrichment.version]});
   assert.equal(original,others());
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.institutions WHERE is_active'),'0');
   assert.equal(sql('SELECT count(*) FROM catalogo_privado.institution_profiles WHERE is_active'),'0');

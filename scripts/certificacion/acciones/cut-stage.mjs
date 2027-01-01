@@ -4,7 +4,7 @@ import {check,exact,json,revision} from './contrato.mjs';
 
 const uuid=x=>typeof x==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(x);
 export {policyPin} from './delivery.mjs';
-function inherit(b,version,sha){
+function inherit(b,version,sha,worker){
   const {name,type}=b;
   if(type==='secret_text'){
     check(!('text' in b)&&!('value' in b));
@@ -12,7 +12,12 @@ function inherit(b,version,sha){
   }
   if(type==='plain_text')return {name,type,text:name==='COMMIT'?sha:b.text};
   if(type==='service'){
-    check(!b.entrypoint&&(b.environment??'production')==='production');
+    check((b.environment??'production')==='production');
+    if(name==='CERT_ENGINE'){
+      check(['routine-gateway','dispatch'].includes(worker)&&b.entrypoint==='Engine'&&b.service===script('custody'));
+      return {name,type,service:b.service,entrypoint:'Engine'};
+    }
+    check(!b.entrypoint);
     return {name,type,service:b.service};
   }
   check(type==='durable_object_namespace'&&name==='ADMIN_SESSIONS'&&b.class_name==='AdminSession');
@@ -70,7 +75,7 @@ export async function inventory(env,order,artifacts,upload=false,read=fetch,unti
       v.bindings.find(b=>b.name==='COMMIT').text===before);
     const changed=gateway||sha256!==oldHash;
 
-    const bindings=v.bindings.map(b=>inherit(b,previous,sha));
+    const bindings=v.bindings.map(b=>inherit(b,previous,sha,name));
     const body={main_module:v.main_module,compatibility_date:v.compatibility_date,compatibility_flags:v.compatibility_flags,
       bindings,modules:[{name:v.main_module,content_type:'application/javascript+module',content_base64:bytes.toString('base64')}]};
     records[name]={worker,previous,sha256,oldHash,changed};

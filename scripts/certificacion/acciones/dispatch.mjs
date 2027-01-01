@@ -9,7 +9,9 @@ import {perform,stations} from './routine.mjs';
 export function store(env){
   if(env.BRANCH==='develop'){
     check(!env.PRODUCTION);
-    return database(env,'routine');
+    const db=database(env,'routine');
+    if(env.CERT_ENGINE)db.enrich=(config,request)=>env.CERT_ENGINE.enrich(config,request);
+    return db;
   }
   check(env.BRANCH==='main'&&env.PRODUCTION&&!Object.keys(env).some(k=>k.startsWith('CERT_')));
   return {cost:2,async step(op,args){
@@ -31,7 +33,7 @@ export function source(env){
   };
 }
 export function single(db,read,station,run,seq,slot=null,segment=0){
-  return perform({monitor019:db.project===project,step:async(op,a)=>{
+  return perform({enrich:db.enrich,monitor019:db.project===project,step:async(op,a)=>{
     const receipt=await db.step(op,{...a,seq,slot,...segment?{segment}:{}});
     if(op==='finish')check(seq===100?receipt?.closed===true:receipt?.closed===undefined);
     return receipt;
@@ -60,7 +62,8 @@ export async function tick(db,read,wait=ms=>new Promise(resolve=>setTimeout(reso
   for(const [index,claim] of claims.entries()){
     const {station,run,slot,segment}=claim;
     const reserve=(claims.length-index)*cost;
-    const room=()=>left>=reserve+2*cost+2&&captures<10;
+    const perCapture=2*cost+2+(station==='FG2'&&db.enrich?4:0);
+    const room=()=>left>=reserve+perCapture&&captures<10;
     let ready=station!=='FG2';
     if(!ready&&!fg1Deferred){
       for(let n=0;n<30&&room();n++){
@@ -77,7 +80,7 @@ export async function tick(db,read,wait=ms=>new Promise(resolve=>setTimeout(reso
       reports.push({station,state:row.state});
       if(row.state==='idle'){left-=cost;closed=true;break;}
       check(row.state!=='joined');
-      left-=2*cost+2;captures++;
+      left-=perCapture;captures++;
       if(row.closed){closed=true;break;}
       seq++;
       if(row.wait>60||!room()){ready=false;break;}
