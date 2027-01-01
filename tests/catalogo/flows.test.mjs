@@ -597,3 +597,24 @@ test('019 solo certificación añade prueba del documento y conserva cambios fue
   const {document,...legacy}=first;
   assert.deepEqual(await read('otro',body),legacy);
 });
+
+test('019 · Flight conserva referencias, orden, multiplicidad y valores',async()=>{
+  const {models}=await import('../../scripts/certificacion/acciones/flight.mjs');
+  const sample=id=>'0:{"course":"$L'+id+'","more":"$'+id+'"}\n'+id+':["$b","$b"]\nb:{"price":800,"status":"open"}\n';
+  const s=sample('a'),proof=models(s);
+  assert.ok(proof);
+  assert.deepEqual(models(sample('17')),proof);
+  assert.deepEqual(models(s.split('\n').slice(0,3).reverse().join('\n')+'\n'),proof);
+  const alias=(a,b,x)=>models('0:{"x":"$1","y":"$'+a+'","z":"$'+b+'"}\n1:"$'+x+'"\n'+a+':{"price":10}\n'+b+':{"price":20}\n');
+  assert.notDeepEqual(alias(2,3,2),alias(3,2,2));
+  assert.deepEqual(alias(2,3,2),alias(3,2,3));
+  assert.throws(()=>models('0:"$1"\n1:"$0"\n'));
+  assert.notDeepEqual(models('0:["$1","$2"]\n1:1\n2:2\n'),models('0:["$2","$1"]\n1:1\n2:2\n'));
+  for(const variant of [s.replace('800','801'),s.replace('open','closed'),s.replace('"$b",',''),
+    s.replace('$La','$a'),s.replace('$a','$b')])
+    assert.notDeepEqual(models(variant),proof);
+  for(const variant of [s.replace('b:{','b:I{'),s+'a:1\n',s+'d:1\n',s.slice(0,-1),'x'.repeat(262145)])
+    assert.equal(models(variant),null);
+  for(const variant of [s.replaceAll('$b','$c'),s.replace('800','800,"price":800'),s.replace('$a','$@a')])
+    assert.throws(()=>models(variant));
+});
