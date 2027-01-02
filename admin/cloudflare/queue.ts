@@ -140,7 +140,7 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       expected=previous.total;
       recovered=previous.recovered;
     } else {
-    if(/^capture:(0|[1-9][0-9]?)$/.test(action)||['capture-save','capture-preview','capture-older','capture-newer'].includes(action)){
+    if(/^capture:(0|[1-9][0-9]?)$/.test(action)||['capture-publish','capture-withdraw','capture-save','capture-preview','capture-older','capture-newer'].includes(action)){
       const open=action.startsWith('capture:');
       const job=open?previous.captures?.[Number(action.slice(8))]:previous.editingCapture?.job;
       check(job && save);
@@ -159,9 +159,13 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
       let item=await load();
       check(open||item.version===previous.editingCapture?.version);
       let message='';
-      if(action==='capture-save'){
+      if(['capture-publish','capture-withdraw','capture-save'].includes(action)){
         check(item.editable);
         const changes:Record<string,string>={capture:job};
+        if(action!=='capture-save'){
+          check(item.service===true&&!(item.reviewer&&action==='capture-withdraw'));
+          changes.publication=action==='capture-publish'?'publish':'withdraw';
+        }
         for(const key of ['name','mode','duration','description_long']){
           const value=form.get(key)?.trim()??'';
           if(value!==(item.fields[key]??'').trim())changes[key]=value;
@@ -173,8 +177,12 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
         }else{
           const reply=await save({p_course_id:item.course,p_version:item.version,p_manual_overrides:changes,p_reason:reason});
           check(Array.isArray(reply)&&reply[0]?.committed===true&&reply[0].version===item.version+1);
+          // Una publicación confirmada sale del alcance de revisión del usuario.
+          if(item.reviewer===true&&changes.publication==='publish'){
+            return {state:{...previous,editingCapture:undefined},view:{capturePublished:true}};
+          }
           item=await load();check(item.version===reply[0].version);
-          message='Borrador privado guardado.';
+          message=changes.publication?(item.visible?'Ficha publicada.':'Ficha privada. Consulta el estado del curso.'):'Borrador privado guardado.';
         }
       }
       const {fields,institution,source,category,start,author,reason,editable}=item;
@@ -182,7 +190,7 @@ export async function readQueue(read: Read, { previous, form }: QueueRequest, sa
         price_pen:item.price_pen,price_status:item.price_status,course_type:Object.hasOwn(fields,'course_type')?fields.course_type:'course',
         seniority_level:null,brochure_url:null};
       return {state:{...previous,editingCapture:{job,version:item.version,before}},
-        view:{capture:{fields,institution,source,category,start,author,reason,message,display,
+        view:{capture:{reviewer:item.reviewer,service:item.service,visible:item.visible,fields,institution,source,category,start,author,reason,message,display,
         history:item.history,changed:item.changed,older:item.history.at(-1)?.version>1,
         newer:before!==undefined && before<=item.version,preview:older||newer||!editable||action==='capture-preview'}}};
     }

@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { guard,inventorySQL } from './perfiles.mjs';
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8');
-const [,,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources,catalog,monitor,enrichment]=JSON.parse(read('manifiesto.json')).native.migrations;
+const [,,pilot,https,canonical,types,quality,weekly,orders,night,visibility,inspection,sources,catalog,monitor,enrichment,publication]=JSON.parse(read('manifiesto.json')).native.migrations;
 const {version,name,sha256}=pilot;
 const precedent=guard.slice(guard.indexOf(' (SELECT array_agg'),guard.lastIndexOf(' AND (SELECT version'));
 const history=precedent.replace("'20261228045454')","'20261228045454','"+version+"')")
@@ -86,7 +86,11 @@ const history020=history019.replace("'"+monitor.version+"')","'"+monitor.version
   .replace(/'\]\s*$/, "', '"+enrichment.version+':'+enrichment.name+':1:'+enrichment.sha256+"']");
 export const guard020 = `(${httpsScope} AND ${inventorySQL}='cdf4d6ea236a90a399a666c5cb10cdf3250b31039b6a04eb333fa1136b3b0cff' AND ${history020}
  AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
-const releaseGuard = `(${guard015} OR ${guard016} OR ${guard017} OR ${guard018} OR ${guard019} OR ${guard020})`;
+const history021=history020.replace("'"+enrichment.version+"')","'"+enrichment.version+"','"+publication.version+"')")
+  .replace(/'\]\s*$/, "', '"+publication.version+':'+publication.name+':1:'+publication.sha256+"']");
+export const guard021 = `(${httpsScope} AND ${inventorySQL}='b67aa51fd2b3307501139afbb7261be5334b93807d7f76f05f0606e90c745eea' AND ${history021}
+ AND (SELECT version FROM public.studiamatch_version_certificacion)='${https.version}')`;
+const releaseGuard = `(${guard015} OR ${guard016} OR ${guard017} OR ${guard018} OR ${guard019} OR ${guard020} OR ${guard021})`;
 export const nightGuard = `(${guard014} OR ${releaseGuard})`;
 export const orderGuard = `(${guard013} OR ${nightGuard})`;
 export const httpsGuard = `(${guard008} OR ${guard009} OR ${guard010} OR ${guard011} OR ${guard012} OR ${orderGuard})`;

@@ -114,7 +114,7 @@ export function durableSessions({ sessionPort, provider, adapter, now = Date.now
     const previous = navigation?.current;
     if (form && (!previous || previous.consumed || previous.csrf !== form.get('view'))) return reply(409);
     // Reserve once before yielding. An uncertain receipt must never trigger a retry.
-    if (form && (form.get('move')?.startsWith('control:') || ['save','capture-save','publish','withdraw'].includes(form.get('move')))) previous.consumed = true;
+    if (form && (form.get('move')?.startsWith('control:') || ['save','capture-publish','capture-withdraw','capture-save','publish','withdraw'].includes(form.get('move')))) previous.consumed = true;
     const stub = sessionPort(key);
     const revision = await stub.begin(reference.binding);
     if (!Number.isSafeInteger(revision) || revision < 1) {

@@ -64,7 +64,7 @@ export async function metadata(env,send=fetch){
   check(env.COMPONENT==='database'&&!env.EDITOR&&!env.CF_READ_TOKEN&&!env.CF_DELIVERY_TOKEN&&!env.CF_STAGE_TOKEN&&hex(env.RELEASE_KEY)&&
     hex(env.RELEASE_WITNESS)&&env.RELEASE_KEY!==env.RELEASE_WITNESS&&
     await digest(env.CERT_AUTH_PUBLICABLE)===certificationTarget.keyPin);
-  const nonce=randomUUID(),version='20270101030020';
+  const nonce=randomUUID(),version='20270101190021';
   const body=JSON.stringify({version:'20261229032727',target:env.RELEASE_WITNESS,scope:'release',op:'ready',
     args:[],nonce,iat:Math.floor(Date.now()/1000)});
   const signature=createHmac('sha256',Buffer.from(env.RELEASE_KEY,'hex')).update('sm-https-008-v1\n'+body).digest('hex');
@@ -74,8 +74,8 @@ export async function metadata(env,send=fetch){
   check(r.url===url&&!r.redirected&&!r.headers.has('preference-applied'));
   const data=await json(r,512);
   exact(data,['version','nonce','inventory']);
-  check(data.nonce===nonce&&data.version===version&&data.inventory==='cdf4d6ea236a90a399a666c5cb10cdf3250b31039b6a04eb333fa1136b3b0cff');
-  return {account:env.ACCOUNT,schema:{version,count:20,project:await digest(certificationTarget.project),
+  check(data.nonce===nonce&&data.version===version&&data.inventory==='b67aa51fd2b3307501139afbb7261be5334b93807d7f76f05f0606e90c745eea');
+  return {account:env.ACCOUNT,schema:{version,count:21,project:await digest(certificationTarget.project),
     inventory:data.inventory,observation:await digest(JSON.stringify(data))}};
 }
 
@@ -84,8 +84,8 @@ export function databaseReader(env,send=fetch){
   async function database(p){
     const key=env.CERT_AUTH_PUBLICABLE;
     check(!env.CF_DELIVERY_TOKEN&&typeof key==='string'&&await digest(key)===certificationTarget.keyPin);
-    check(p.schema.version==='20270101030020'&&p.schema.inventory==='cdf4d6ea236a90a399a666c5cb10cdf3250b31039b6a04eb333fa1136b3b0cff'&&
-      p.schema.project===await digest(certificationTarget.project)&&p.schema.count===20&&hex(p.schema.observation));
+    check(p.schema.version==='20270101190021'&&p.schema.inventory==='b67aa51fd2b3307501139afbb7261be5334b93807d7f76f05f0606e90c745eea'&&
+      p.schema.project===await digest(certificationTarget.project)&&p.schema.count===21&&hex(p.schema.observation));
     const url='https://'+certificationTarget.project+'.supabase.co/rest/v1/studiamatch_esquema_certificacion?select=version&limit=2';
     for(let i=0;i<2;i++){
       const r=await send(url,{method:'GET',redirect:'error',credentials:'omit',cache:'no-store',

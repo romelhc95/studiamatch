@@ -25,9 +25,9 @@ export function metadata(fixture,witness){
   };
   const {nonce,sql}=signed();
   const [inventory,result,after]=fixture(sql).split('\n');
-  assert.deepEqual(JSON.parse(result),{inventory,nonce,version:'20270101030020'});
+  assert.deepEqual(JSON.parse(result),{inventory,nonce,version:'20270101190021'});
   assert.equal(before,after);
   for(const other of [signed('take'),signed('ready','routine'),{sql:sql.replace(nonce,randomUUID())}])
     assert.throws(()=>fixture(other.sql));
-  console.log('020 metadatos firmados, inventario exacto, sin uso de negocio ni escritura');
+  console.log('021 metadatos firmados, inventario exacto, sin uso de negocio ni escritura');
 }

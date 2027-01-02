@@ -696,3 +696,25 @@ test('018 · en solo lectura el historial separa la captura nueva de sus correcc
   assert.match(html,/Nombre<\/strong> · Captura reciente/);
   assert.doesNotMatch(html,/value="(?:publish|capture-save)"/);
 });
+
+test('021 · revisión de user permite editar y publicar en cola sin ofrecer veto ni administración',async()=>{
+  const {formPage}=await import('./access-forms.mjs');
+  const capture={service:true,reviewer:true,fields:{name:'Ficha de ensayo'},institution:'Ejemplo',
+    source:'https://ejemplo.invalid/curso',display:{name:'Ficha de ensayo'}};
+  function render(memberRole,changes,detail){
+    return formPage('logout','csrf',memberRole,'Ensayo',undefined,false,
+      {memberRole,capture:{...capture,...changes},csrf:'vista'},false,detail);
+  }
+  const body=await render('user',{}).text();
+  for(const move of ['capture-save','capture-preview','capture-publish'])assert.ok(body.includes('value="'+move+'"'));
+  assert.doesNotMatch(body,/capture-withdraw|control:open/);
+  assert.doesNotMatch(await render('user',{visible:true}).text(),/capture-withdraw/);
+  assert.match(await render('admin',{reviewer:false,visible:true}).text(),/capture-withdraw/);
+  const preview=render('user',{preview:true},(display,html)=>{
+    assert.equal(display.name,capture.display.name);
+    return new Response(html);
+  });
+  assert.match(await preview.text(),/Vista previa privada/);
+  assert.match(await formPage('logout','csrf','user','Ensayo',undefined,false,
+    {memberRole:'user',capturePublished:true}).text(),/Ficha publicada/);
+});

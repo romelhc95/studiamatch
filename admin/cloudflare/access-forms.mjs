@@ -411,7 +411,7 @@ function decisionPanel(queue, escape, button) {
 
 function captureInfo(x, i, button) {
   const labels={mode:'modalidad',duration:'duración',name:'nombre',url:'URL',institution_name:'institución',category_name:'categoría',slug:'identificador'};
-  const follow={current:'Coincidencia registrada',date_changed:'Fecha modificada',retired:'Retirado',hold:'En espera',uncertain:'Sin confirmar'};
+  const follow={current:'Coincidencia registrada',date_changed:'Fecha modificada',retired:'Retirado',hold:'Verificación pendiente',uncertain:'Sin confirmar'};
   return '<p>'+original(x.source)+' · '+x.readings+(x.readings===1?' lectura FG2 · ':' lecturas FG2 · ')+(x.private?'Privado':'Apta para Site')+
     '<br>FG3 · '+(Object.hasOwn(follow,x.monitor)?follow[x.monitor]:'Sin seguimiento')+
     (x.changed?'<br>Revisar cambios de origen. El borrador anterior no se aplica.':'')+
@@ -424,17 +424,19 @@ function pendingReview(queue) {
   if (!queue) return '<p role="alert">No se pudo verificar la cola.</p><a href="/admin/">Volver al principio</a>';
   const escape = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
   const button = (action, label) => `<button type="submit" name="move" value="${action}">${label}</button>`;
-  if(queue.capture&&queue.memberRole==='admin'){
+  if(queue.capturePublished&&queue.memberRole==='user')return '<p role="status">Ficha publicada.</p><a href="/admin/">Volver al catálogo</a>';
+  if(queue.capture&&(queue.memberRole==='admin'||(queue.memberRole==='user'&&queue.capture.reviewer===true))){
     const x=queue.capture;
     const fields={name:'Nombre',mode:'Modalidad',duration:'Duración',description_long:'Descripción'};
     return `<section><h2>${x.preview?'Vista previa privada':'Editar borrador privado'}</h2>
+      ${x.service?'<p>Estado público · '+(x.visible?'Publicado':'Privado')+'</p>':''}
       ${original(x.source)}<p>${escape(x.institution)} · ${escape(x.category||'Categoría pendiente')} · Inicio ${escape(x.start||'Por revisar')}</p>
       ${x.changed?'<p role="status">Revisa la nueva evidencia. Las correcciones anteriores quedan en el historial.</p>':''}
       ${x.history?.length?`<details><summary>Historial de correcciones</summary>
         ${x.history.map(h=>`<article><h3>Versión ${h.version} · Edición ${escape(h.edition)} · Inicio ${escape(h.start)}</h3>
           ${original(h.source)}<p>${escape(h.author)} · ${escape(h.role)} · ${escape(h.date)}</p>
           <p>Motivo · ${escape(h.reason)}</p>
-          ${Object.entries(h.changes).map(([k,c])=>`<p><strong>${fields[k]}</strong><br>Antes · ${escape(c.before??'Sin dato')}<br>Después · ${escape(c.after)}</p>`).join('')}</article>`).join('')}
+          ${Object.entries(h.changes).map(([k,c])=>`<p><strong>${k==='publication'?'Decisión editorial':fields[k]}</strong><br>Antes · ${escape(c.before??'Sin dato')}<br>Después · ${escape(c.after)}</p>`).join('')}</article>`).join('')}
         <form method="post" action="/admin/"><input type="hidden" name="view" value="${queue.csrf}">
         ${x.newer?button('capture-newer','Más recientes'):''}${x.older?button('capture-older','Más antiguas'):''}</form></details>`:''}
       ${x.message?'<p role="status">'+escape(x.message)+'</p>':''}
@@ -444,7 +446,8 @@ function pendingReview(queue) {
         '<p><strong>'+label+'</strong> · '+escape(x.fields[k]||'Por revisar')+'</p>':
         '<label>'+label+'<textarea name="'+k+'" maxlength="'+(k==='description_long'?10000:500)+'">'+escape(x.fields[k]??'')+'</textarea></label>').join('')}
       ${x.preview?'':'<label>Motivo (8 a 500 caracteres)<textarea name="reason" maxlength="500"></textarea></label>'+
-        button('capture-save','Guardar sin publicar')+button('capture-preview','Vista previa de lo guardado')}
+        button('capture-save','Guardar sin publicar')+
+        (x.service?(x.visible?(queue.memberRole==='admin'?button('capture-withdraw','Retirar'):''):button('capture-publish','Validar y publicar')):'')+button('capture-preview','Vista previa de lo guardado')}
       ${button('capture-back','Volver al catálogo')}</form></section>`;
   }
   if (queue.controls && queue.memberRole==='admin') return settingsPage(queue,escape,button);
@@ -504,7 +507,7 @@ function identityBlock(role,queue){
 }
 
 export function formPage(action, csrf, role, label, deadline, renew = false, queue, uncertain = false, privateDetail) {
-  if (action==='logout' && role==='admin' && queue?.memberRole==='admin' && queue.capture?.preview && privateDetail && !uncertain) {
+  if (action==='logout' && queue?.memberRole===role && (role==='admin'||(role==='user'&&queue?.capture?.reviewer===true)) && queue?.capture?.preview && privateDetail && !uncertain) {
     const controls=identityBlock(role,queue)+pendingReview(queue)+`<form method="post" action="/access/logout">
       <input type="hidden" name="csrf" value="${csrf}"><button type="submit">Cerrar sesión</button></form>`;
     return privateDetail(queue.capture.display,controls);

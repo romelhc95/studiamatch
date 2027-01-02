@@ -75,7 +75,7 @@ async function parseForm(request, expected, missingCookie = false, panel = false
   const form = new URLSearchParams(text + decoder.decode());
   if(panel)expected=controlFields(form.get('move'),form)??expected;
   if (panel && ['capture-older','capture-newer'].includes(form.get('move'))) expected=['view','move'];
-  if (panel && ['capture-save','capture-preview','capture-back'].includes(form.get('move'))) {
+  if (panel && ['capture-publish','capture-withdraw','capture-save','capture-preview','capture-back'].includes(form.get('move'))) {
     expected=['view','move'];
     if(form.get('move')!=='capture-back'||form.has('reason'))expected.push('reason','name','mode','duration','description_long');
   }
@@ -405,12 +405,12 @@ export function createAccess({ transaction, adapter, provider, sessionPort, firs
         const { role, queue } = await result.json();
         // Solo un resultado checked puede traer null. El dueño ya contrastó
         // identidad, MFA y rol después de la operación y consumió la vista.
-        const uncertainWrite=queue===null && ['publish','save'].includes(form?.get('move'));
+        const uncertainWrite=queue===null && ['publish','save','capture-publish','capture-withdraw','capture-save'].includes(form?.get('move'));
         if (role !== 'admin' && !(role==='user' && privateDetail && (queue || uncertainWrite)) && quota) return empty(401);
         if (queue === null && form && ['publish','withdraw'].includes(form.get('move'))) {
           return formPage('logout', await hash('logout:' + session), role, label, undefined, false, null, 'decision');
         }
-        if (queue === null && ['save','capture-save'].includes(form?.get('move'))) {
+        if (queue === null && ['save','capture-publish','capture-withdraw','capture-save'].includes(form?.get('move'))) {
           return formPage('logout', await hash('logout:' + session), role, label, undefined, false, null, true);
         }
         return formPage('logout', await hash('logout:' + session), role, label, undefined, false, queue, false, privateDetail);

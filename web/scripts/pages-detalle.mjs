@@ -167,18 +167,22 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
           ]};
           return reply(200,head?null:JSON.stringify(directory),'application/ld+json');
         }
+        // Solo la carcasa vacía con lectura en vivo por origen puede sobrevivir al ensayo temporal.
+        const dynamic=!!scope&&manifest.pilot==='021'&&manifest.empty===true&&!manifest.live&&
+          !Object.keys(manifest.offers??{}).length&&!!env.SERVICE_SITE&&!env.INFORMATION&&!env.PILOT_SITE;
+        if(manifest.pilot==='021'&&!dynamic)return unavailable();
         if(scope){
           if(url.host!=='certificacion.studiamatch.com' || scope!==env.CERT_NUEVA_EDICIONES_SHA256 ||
-            !(lease.from<=clock() && clock()<Math.min(lease.until,lease.deadline)))return unavailable();
+            !(lease.from<=clock() && (dynamic||clock()<Math.min(lease.until,lease.deadline))))return unavailable();
           if(url.pathname==='/catalog/editions'){
             if(request.method!=='GET' || request.headers.has('authorization') || request.headers.has('cookie') ||
                !/^\?offset=(0|[1-9]\d{0,3})$/.test(url.search))return reply(403,null,'text/plain');
-            const reading=['015','016'].includes(manifest.pilot);
-            const service=manifest.pilot==='016'?env.SERVICE_SITE:reading?env.PILOT_SITE:env.INFORMATION;
-            if(reading && (env.INFORMATION || (manifest.pilot==='016'?env.PILOT_SITE:env.SERVICE_SITE)))return unavailable();
+            const reading=['015','016','021'].includes(manifest.pilot);
+            const service=(dynamic||manifest.pilot==='016')?env.SERVICE_SITE:reading?env.PILOT_SITE:env.INFORMATION;
+            if(reading && (env.INFORMATION || ((dynamic||manifest.pilot==='016')?env.PILOT_SITE:env.SERVICE_SITE)))return unavailable();
             const data=await service.page(Number(url.search.slice(8)),scope);
             if(!data.rows.every(line=>(JSON.parse(line).proof===null)===reading))return unavailable();
-            if(data.until>lease.deadline || clock()>=data.until || clock()>=lease.until)return unavailable();
+            if(!Number.isSafeInteger(data.until)||clock()>=data.until||(!dynamic&&(data.until>lease.deadline||clock()>=lease.until)))return unavailable();
             return reply(200,JSON.stringify(data),'application/json');
           }
           if(contact && manifest.pilot)return reply(403,null,'text/plain');
@@ -205,11 +209,11 @@ export function createDetailWorker(manifest, pin, clock = Date.now) {
         const asset = Object.hasOwn(assets, path) ? assets[path] : null;
         const current = () => {
           const now = clock();
-          if (!Number.isSafeInteger(now) || !(lease.from <= now && now < lease.until)) return 503;
+          if (!Number.isSafeInteger(now) || !(lease.from <= now && (dynamic || now < lease.until))) return 503;
           if (!asset) return 404;
           if (asset.window && now >= asset.window.until) return 503;
           if (asset.window && !validStart(asset.window.start, asset.window.zone, now)) return 404;
-          return now < lease.deadline ? 200 : 503;
+          return dynamic || now < lease.deadline ? 200 : 503;
         };
         const status = current();
         if (status === 404) return missing(path, manifest.empty, head);

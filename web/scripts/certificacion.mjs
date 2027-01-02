@@ -454,7 +454,7 @@ export function detailArtifacts(files, catalog, id, env, now = Date.now()) {
   if(scope!==undefined)requireValid(/^[0-9a-f]{64}$/.test(scope) && !catalog.routes.size &&
     !permit.approved.length && !env.CERT_NUEVA_CORTE,'No mezclar el permiso por institución con cortes estáticos');
   const pilot=env.CERT_NUEVA_PILOTO;
-  if(pilot!==undefined)requireValid(['015','016'].includes(pilot) && !!scope && mode==='free','Permiso de lectura incompatible');
+  if(pilot!==undefined)requireValid(['015','016','021'].includes(pilot) && !!scope && mode==='free','Permiso de lectura incompatible');
   const manifest = JSON.stringify({ id, mode, host, scope, pilot, lease, assets, offers, live:evidence.get(catalog)?.live, empty:!catalog.routes.size });
   const template = readFileSync(new URL('./pages-detalle.mjs', import.meta.url), 'utf8');
   const service = readFileSync(new URL('./informacion.mjs', import.meta.url), 'utf8');
