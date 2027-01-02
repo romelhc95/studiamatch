@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
-test -s ../compiled/queue.js || { echo "Falta la cola Admin compilada" >&2; exit 1; }
+[[ "${1:-}" == "--pro" ]] || test -s ../compiled/queue.js || { echo "Falta la cola Admin compilada" >&2; exit 1; }
 node=$(command -v node)
 test "$(id -u)" -ne 0
 export PATH=/usr/lib/postgresql/17/bin:/usr/bin:/bin
@@ -54,4 +54,8 @@ CREATE SCHEMA extensions AUTHORIZATION postgres;
 GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role, authenticator;
 CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
 PLATFORM
-localenv "$node" free-nueva.mjs "$cluster"
+if [[ "${1:-}" == "--pro" ]]; then
+  localenv "$node" pro.mjs "$cluster"
+else
+  localenv "$node" free-nueva.mjs "$cluster"
+fi

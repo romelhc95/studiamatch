@@ -30,6 +30,7 @@ export function plan(list, read, initial = false) {
   const files = new Set(list.filter(path => path.startsWith('db/') || path.startsWith('supabase/') ||
     (/\.sql$/i.test(path) && !path.startsWith('tests/pg17/'))));
   files.delete('db/ejecutor.mjs');
+  if(files.delete('db/pro.mjs')) check(digest(read('db/pro.mjs'))==='5cd9f23c893926f9a859c5484e48b625cc8b9b2fd2fd891acac13d032933eea1', 'base Pro distinta');
   if (files.has('db/free-nueva.mjs') || list.some(bundlePath)) {
     check(files.delete('db/free-nueva.mjs'), 'falta verificador Free nueva');
     read('db/free-nueva.mjs'); // mismo cotejo de blob y archivo local que el SQL

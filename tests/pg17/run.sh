@@ -23,3 +23,4 @@ trap stop EXIT
 node ./migraciones.mjs
 echo "H2 PG17 confirmado"
 bash ./free-nueva.sh
+bash ./free-nueva.sh --pro
