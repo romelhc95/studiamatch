@@ -1,3 +1,4 @@
+import {IssuanceWait} from './release-read.mjs';
 // Exclusivo del diario privado. El mandato conserva el plazo y fase vencidos.
 import {check,revision,whole} from './contrato.mjs';
 import {digest,groups} from './delivery.mjs';
@@ -138,7 +139,7 @@ async function state(tx,sha,tree,continuing,version,env){
 
 
 // Un GET por turno del reloj. El marcador de lectura no reclama el mandato.
-async function available(storage,sha){
+async function available(storage,sha,read){
   const key='probe:'+sha,now=Date.now();
   const admitted=await storage.transaction(async tx=>{
     const prior=await tx.get(key);
@@ -150,7 +151,10 @@ async function available(storage,sha){
   let wait;
   try{
     const head=await currentHead(async(url,options)=>{
-      const r=await fetch(url,options);
+      const r=await read(url,options).catch(error=>{
+        if(error instanceof IssuanceWait)wait=error.until;
+        throw error;
+      });
       if([403,429,503].includes(r.status)){
         wait=Math.max(now+180000,Date.now()+Number(r.headers.get('retry-after')??0)*1000,
           Number(r.headers.get('x-ratelimit-reset')??0)*1000+1000);
@@ -172,7 +176,7 @@ async function available(storage,sha){
 
 // Solo si el operador fijó exactamente el SHA. Una única continuación de
 // lecturas tras caducar el intento, sin regresar a ninguna fase de carga.
-export async function reconcile(storage,env){
+export async function reconcile(storage,env,read=fetch){
   const sha=env.RECOVER_SHA;
   check(env.BRANCH==='develop'&&env.TARGET==='certification'&&revision(sha));
   const s=await storage.get('staging');
@@ -180,7 +184,7 @@ export async function reconcile(storage,env){
   const key=mandateKey(env,sha),continuing=env.CONTINUE_SHA!==undefined;
   const phase=await storage.transaction(tx=>state(tx,sha,s.tree,continuing,env.CONTINUE_GATEWAY_VERSION,env));
   if(!['preflight','promote','continue','seal','reread'].includes(phase))return;
-  if(env.RECHECK_TREE!==undefined&&(!['promote','reread'].includes(phase)||!await available(storage,sha)))return;
+  if(env.RECHECK_TREE!==undefined&&(!['promote','reread'].includes(phase)||!await available(storage,sha,read)))return;
   const {run,until,parent,proof,...release}=s;
   const meta=await storage.get('package'),ready=await storage.get('ready');
   check(whole(run)&&revision(parent)&&revision(s.tree)&&Number.isSafeInteger(until)&&until>0&&until<=Date.now()&&
