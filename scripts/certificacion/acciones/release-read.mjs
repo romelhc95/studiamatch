@@ -2,7 +2,7 @@ import {importPKCS8,SignJWT} from 'jose';
 import {check,json,repo,repoId,whole} from './contrato.mjs';
 
 const base='https://api.github.com/repos/'+repo+'/';
-const allowed=/^(?:branches\/develop|git\/commits\/[a-f0-9]{40}|commits\/[a-f0-9]{40}\/pulls\?per_page=100|pulls\/[1-9]\d*(?:\/(?:files|reviews)\?per_page=100)?|actions\/runs\/[1-9]\d*(?:\/attempts\/1\/jobs\?per_page=100)?|actions\/workflows\/catalogo\.yml\/runs\?event=push&status=success&per_page=1&branch=develop|actions\/workflows\/entrega-cert\.yml\/runs\?head_sha=[a-f0-9]{40}&per_page=100|contents\/\.github\/workflows\/entrega-cert\.yml\?ref=[a-f0-9]{40})$/;
+const allowed=/^(?:branches\/develop|git\/commits\/[a-f0-9]{40}|commits\/[a-f0-9]{40}\/pulls\?per_page=100|pulls\/[1-9]\d*(?:\/(?:files|reviews)\?per_page=100)?|actions\/runs\/[1-9]\d*(?:\/attempts\/[1-9]\d*\/jobs\?per_page=100)?|actions\/workflows\/catalogo\.yml\/runs\?event=push&status=success&per_page=1&branch=develop|actions\/workflows\/entrega-cert\.yml\/runs\?head_sha=[a-f0-9]{40}&per_page=100|contents\/\.github\/workflows\/entrega-cert\.yml\?ref=[a-f0-9]{40})$/;
 const permissions={actions:'read',contents:'read',pull_requests:'read'};
 const common={redirect:'error',cache:'no-store',credentials:'omit'};
 const headers=value=>({'User-Agent':'StudiaMatch-Release',Accept:'application/vnd.github+json',Authorization:'Bearer '+value});

@@ -64,6 +64,8 @@ function recheck(stop,s,env){
 // lectura tras acreditar la parada previa, nunca desde una reserva.
 export async function activeMandate(tx,env,sha){
   const original=await tx.get(mandateKey(env,sha));
+  if(original?.phase==='flows')check(env.STAGED_TREE===original.original.tree&&env.STAGED_GATEWAY_VERSION===original.version&&
+    Number.isSafeInteger(original.attempt)&&original.attempt>0&&env.RECHECK_TREE===undefined&&env.CONTINUE_SHA===undefined);
   const round=await tx.get('round:'+sha);
   if(round===undefined)return original;
   check(original&&Number.isInteger(round)&&round>=1&&round<=3&&env.RECHECK_TREE===original.original.tree);

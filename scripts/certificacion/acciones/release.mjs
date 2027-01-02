@@ -1,3 +1,4 @@
+import {stagedRead} from './staged-read.mjs';
 import {reader} from './release-read.mjs';
 import {finishOnly} from './finish-only.mjs';
 import {reconcile} from './reconcile.mjs';
@@ -16,6 +17,7 @@ export class ReleaseLedger extends DurableObject {
     try{await resume(this.ctx.storage,this.env,this.#read(),(act,value)=>new Grant(act,value,this.env));}catch{console.error('Entrega detenida. Conciliar el diario.');}
   }
   async process(){
+    if(this.env.STAGED_TREE!==undefined||this.env.STAGED_GATEWAY_VERSION!==undefined)return stagedRead(this.ctx.storage,this.env,this.#read());
     if(this.env.FINAL_ONLY!==undefined)return finishOnly(this.ctx.storage,this.env,this.#read());
     if(this.env.SEAL_SHA!==undefined){
       try{

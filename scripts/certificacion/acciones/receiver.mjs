@@ -5,7 +5,7 @@ import {check,repo,repoId,whole,revision,json} from './contrato.mjs';
 
 // El evento solo proporciona el ID. Los elementos de Git se vuelven a leer
 // del repositorio fijado. El publicador por entorno recibe únicamente componentes.
-export async function verified(runId,env,read=fetch,prior){
+export async function verified(runId,env,read=fetch,prior,attempt){
   check(whole(runId)&&['develop','main'].includes(env.BRANCH));
   const target=env.BRANCH==='main'?'production':'certification';
 
@@ -28,6 +28,16 @@ export async function verified(runId,env,read=fetch,prior){
     r.head_repository.full_name===repo&&r.path==='.github/workflows/catalogo.yml'&&r.head_branch===env.BRANCH&&
     r.status==='completed'&&r.conclusion==='success'&&r.event==='push'&&r.head_sha===await head(env.BRANCH,r.head_sha));
   const sha=r.head_sha;
+  if(attempt!==undefined){
+    check(target==='certification'&&Number.isSafeInteger(r.run_attempt)&&r.run_attempt>0&&
+      (attempt===null||attempt===r.run_attempt)&&String(r.head_repository.id)===repoId);
+    const list=await get('actions/runs/'+runId+'/attempts/'+r.run_attempt+'/jobs?per_page=100');
+    const jobs=list.jobs;
+    check(list.total_count===2&&jobs.length===2&&jobs[0].id!==jobs[1].id&&
+      ['catalogo-ci','migraciones-free'].every(name=>jobs.some(j=>j.name===name))&&
+      jobs.every(j=>Number.isSafeInteger(j.id)&&j.id>0&&j.run_id===r.id&&j.head_sha===sha&&
+        j.run_attempt===r.run_attempt&&j.status==='completed'&&j.conclusion==='success'));
+  }
   async function reviewed(sha,number){
     const pr=await get('pulls/'+number);
     check(pr.number===number&&pr.merged===true&&pr.merge_commit_sha===sha&&
@@ -54,6 +64,12 @@ export async function verified(runId,env,read=fetch,prior){
   const before=commit.parents[0].sha;
   check(revision(commit.tree.sha)&&revision(before)&&sha!==before);
   const current={commit,before,...await reviewed(sha,prs[0].number)};
+  if(attempt!==undefined){
+    const {pr}=current;
+    check(before===prior&&commit.parents.length===2&&commit.parents[1].sha===pr.head.sha&&
+      pr.base.sha===before&&pr.head.repo.full_name===repo&&
+      components('develop',current.files.flatMap(f=>f.previous_filename?[f.previous_filename,f.filename]:[f.filename])).join(',')==='flows');
+  }
   if(target==='certification'&&[merge48,gap51.merge].includes(before)&&prior!==before){
     const modern=before===gap51.merge;
     const {base,tip,ci:id}=modern?gap51:{base:base48,tip:tip48,ci:52899401500};
@@ -90,7 +106,7 @@ export async function verified(runId,env,read=fetch,prior){
 export async function receive(runId,env,read=fetch){
   const publisher=env.PUBLISHER;
   const prior=await publisher.previous(await publisher.target());
-  const {target,sha,commit,before,files,pr,r,head}=await verified(runId,env,read,prior);
+  const {target,sha,commit,before,files,pr,r,head}=await verified(runId,env,read,prior,env.stageAttempt);
   check(await publisher.target()===target&&await publisher.previous(target)===before);
   if(target==='certification'){
     if(await publisher.preflight({target,sha,tree:commit.tree.sha,before},runId,components(env.BRANCH,files.flatMap(f=>f.previous_filename?[f.previous_filename,f.filename]:[f.filename])),commit.parents[0].sha)===false)return [];
