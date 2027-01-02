@@ -70,6 +70,11 @@ export async function advance(storage,env,read,promote,grant){
   if(phase==='promote'||phase==='continue')return promote(run,mandate,stage);
   if(phase==='preflight'||phase==='verify'){
     const profile=await storage.get('profile');
+    if(mandate?.phase==='flows'){
+      const item=await stored(storage,await storage.get('package'));
+      const fresh=await env.FLOWS.observe(release,group(item,'flows'),mandate.version,stage.until);
+      check(same(fresh.records,(await storage.get('returns')).prior.flows)&&same(fresh.candidate,mandate.candidate));
+    }
     const parts=['database',...names];
     const cuts=await Promise.all(parts.map(k=>env[k.toUpperCase()].preflight({...release,component:k},profile)));
     check(cuts.every((c,i)=>c.component===parts[i]&&c.target===release.target&&c.sha===release.sha&&

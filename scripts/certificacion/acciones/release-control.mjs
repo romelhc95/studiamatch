@@ -73,7 +73,7 @@ export async function resume(storage,env,read=fetch,grant){
       const cut=await packet(storage,observe);
       check(cut&&cut.sha===sha);
       if(mandate)await provenance(cut,env.PIPELINE_SHA256,observe);
-      return await receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant,mandate)},observe);
+      return await receive(run,{BRANCH:env.BRANCH,stageAttempt:mandate?.attempt,PUBLISHER:publisher(storage,env,cut,true,grant,mandate)},observe);
     }catch(error){
       // Emisión denegada antes del GET. Solo admite el relevo ya autorizado.
       if(error instanceof IssuanceWait&&mandate&&env.RECHECK_TREE===stage.tree&&
