@@ -86,6 +86,7 @@ const pipeline=readFileSync(workflow),pipelinePin=await digest(pipeline);
 assert.match(pipeline.toString(),/workflow_dispatch:\n  push:\n    branches: \[develop\]/);
 assert.doesNotMatch(pipeline.toString(),/inputs:|schedule:|secrets\.|refs\/heads\/main/);
 assert.ok(pipeline.toString().includes('  deposit:\n    name: deposit-${{ needs.build.outputs.hash }}\n    needs: build'));
+const {privateKey:appKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const encode=x=>Buffer.from(JSON.stringify(x)).toString('base64url');
 const credential=crypto.randomUUID().replaceAll('-','').repeat(2);
@@ -94,7 +95,7 @@ for(const n of names)artifacts[n]={data:versions[n].modules[0].content_base64,sh
 const packet=(run,sha,tree,before)=>JSON.stringify({run,sha,tree,before,modules:artifacts});
 const incidentSha='6bfc11f9fe5cf3c9854e5714272dd1986b9a63bc',incidentTree='2c9fd25a1926bf337fabf1a449b5c6473ef25a90';
 const legacy=[base48,merge48,tree48,tip48];
-for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53','lost53','legacy53','gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale017','stale018','stale019','stale020','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
+for(const fault of ['post53','post42953','uncertain53','limit53','late53','quota53','plain53','head53','lost53','legacy53','gap51','cut50Seal','cut50SealHead','cut50SealDrift','cut50SealTwice','cut50SealTx','cut50','cut50Drift','cut50Lost','cut50Review','resumeTwice','resumeForbidden','resumePreflight','resume403','resume429','resume503','resumeDrift','resumeLost','resumeReview','DATABASE','SERVICES','FLOWS','ADMIN','sql','stale017','stale018','stale019','stale020','artifact','destination','wrongWorker','deploymentId','versionId','binding','cross','lost','upload','ci','provenance','flags','crossStage','crossActivate','otherGroup','badChannel','duplicateKey','replay','reuseMac','panelLate','dbLate','docsLate','readLate',
   'missingBase','wrongBase','candidateTag','candidateNamespace','candidateLink','preflightTag',
   'lostAdminLate','missingLate','tagLate','namespaceLate','linkLate','manual','gap48','lostDeposit','ok']){
   const uncertain=fault==='uncertain53',late=uncertain||fault==='late53';
@@ -126,6 +127,9 @@ for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53
     storage.set('ready',{sha:before,target:'certification',tree:modern?gap51.baseTree:incident?'43b1f70c3a738d21048964e04cbfbebc666cee64':'4075d849200cdf6c5b8979c68331ea43d454cb56',cut});
   }
   storage.put=storage.set;storage.transaction=fn=>fn(storage);
+  const token='ghs_'+id().replaceAll('-','');
+  Object.assign(env,{READ_APP_ID:'123',READ_INSTALLATION_ID:'987',
+    READ_PKCS8:appKey.export({type:'pkcs8',format:'pem'})});
   let ledger=new ReleaseLedger({storage},env);
   env.LEDGER={getByName:n=>{assert.equal(n,'delivery');return ledger;}};
   let generation=1;
@@ -213,6 +217,9 @@ for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53
         if(phase==='confirm'&&((fault==='cut50Seal'&&!waiting)||fault==='cut50SealTwice'))temporary=429;
         if(phase==='close'&&!waiting)temporary='timeout';
       }
+      if(fault.startsWith('post')&&phase==='continue'&&!storage.has('round:'+first)){
+        ledger=new ReleaseLedger({storage},env);denyIssue=true;
+      }
       if(fault==='limit53'&&phase==='continue')temporary=403;
       if(fault==='plain53'&&generation===1&&phase==='continue'&&!storage.has('round:'+first))temporary=403;
       if(late&&generation===1&&phase==='continue'&&!storage.has('round:'+first)){
@@ -245,9 +252,21 @@ for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53
       peak=Math.max(peak,requests-start);
     }
   };
+  let denyIssue=false,issued=0;
   let github,requests=0,temporary=0,reads=0;
   globalThis.fetch=async(url,o)=>{
     requests++;
+    if(url==='https://api.github.com/app/installations/987/access_tokens'){
+      assert.equal(o.method,'POST');
+      assert.equal(o.redirect,'error');
+      const {permissions,repository_ids}=JSON.parse(o.body);
+      assert.deepEqual(repository_ids,[Number(repoId)]);
+      assert.deepEqual(permissions,{actions:'read',contents:'read',pull_requests:'read'});
+      issued++;
+      if(denyIssue)return new Response(null,{status:fault==='post42953'?429:403,headers:{'retry-after':'300','x-ratelimit-remaining':'0'}});
+      return Response.json({token,permissions,repository_selection:'selected',repositories:[repository],
+        expires_at:new Date(Date.now()+3600000)},{status:201});
+    }
     if(String(url)===issuer+'/.well-known/jwks')return Response.json({keys:[{...publicKey.export({format:'jwk'}),kid:'local',alg:'RS256'}]});
     const reply=(data,headers)=>Object.defineProperty(Response.json(data,{headers}),'url',{value:url});
     if(url.startsWith(base)){
@@ -669,6 +688,15 @@ for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53
         Date.now=()=>tick+179999;await claim();assert.equal(reads,n+1);
         if(fault==='quota53'){Date.now=()=>tick+180000;await claim();assert.equal(reads,n+1);}
         Date.now=()=>tick+(fault==='quota53'?3603000:180000);
+        if(fault==='quota53'){
+          const probe=Date.now(),before=issued;
+          denyIssue=true;await claim();denyIssue=false;
+          assert.equal(storage.get('probe:'+head),probe+300000);
+          ledger=new ReleaseLedger({storage},env);
+          Date.now=()=>probe+299999;await claim();
+          assert.equal(issued,before+1);assert.equal(reads,n+1);assert.equal(writes.length,0);
+          Date.now=()=>probe+300000;
+        }
         if(fault==='head53'){
           github['branches/develop'].commit.sha=parent;
           await claim();github['branches/develop'].commit.sha=head;
@@ -682,6 +710,24 @@ for(const fault of ['uncertain53','limit53','late53','quota53','plain53','head53
         const recovered=structuredClone(storage.get(record));
         assert.equal(recovered.until-recovered.claimed,135000);
         assert.ok(recovered.claimed>recovered.original.until);
+        if(fault.startsWith('post')){
+          denyIssue=false;
+          const key='read-stop:continue:'+head,stop=structuredClone(storage.get(key)),at=Date.now(),count=issued;
+          assert.equal(stop.category,fault==='post42953'?'github-429':'github-403');
+          assert.equal(stop.notBefore,at+300000);assert.equal(stop.retry,false);
+          assert.ok(!alarm&&!writes.length&&!storage.has('pending'));
+          ledger=new ReleaseLedger({storage},env);
+          Date.now=()=>at+299999;await fire();
+          assert.equal(issued,count);assert.equal(await gate(),425);assert.ok(!storage.has('round:'+head));
+          Date.now=()=>at+300000;
+          for(const k of ['pending','closing']){
+            storage.set(k,{sent:'uncertain'});await fire();storage.delete(k);
+            assert.equal(issued,count);assert.ok(!alarm&&!storage.has('round:'+head));
+          }
+          await fire();assert.equal(storage.get('round:'+head),1);
+          assert.deepEqual(storage.get(key),stop);assert.equal(await gate(),204);
+          console.log('Emisión en continue, espera y veto comprobados, una ventana, 204',fault);
+        }
         if(fault==='limit53'){
           const base=Date.now();
           for(let step=1;step<=4;step++){

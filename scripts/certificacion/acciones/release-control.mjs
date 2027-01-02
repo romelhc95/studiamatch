@@ -1,3 +1,4 @@
+import {IssuanceWait} from './release-read.mjs';
 import {advance,consistent} from './prepare.mjs';
 import {packet,provenance} from './packet.mjs';
 import {latest,receive} from './receiver.mjs';
@@ -74,6 +75,12 @@ export async function resume(storage,env,read=fetch,grant){
       if(mandate)await provenance(cut,env.PIPELINE_SHA256,observe);
       return await receive(run,{BRANCH:env.BRANCH,PUBLISHER:publisher(storage,env,cut,true,grant,mandate)},observe);
     }catch(error){
+      // Emisión denegada antes del GET. Solo admite el relevo ya autorizado.
+      if(error instanceof IssuanceWait&&mandate&&env.RECHECK_TREE===stage.tree&&
+        [403,429].includes(error.status)&&Number.isSafeInteger(error.until)){
+        category='github-'+error.status;
+        delay=error.until-Date.now();
+      }
       if(error?.name==='TimeoutError'&&signal?.aborted&&signal.reason?.name==='TimeoutError'&&delay===undefined){
         category='github-timeout';
         delay=5000;
